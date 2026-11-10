@@ -1,0 +1,2 @@
+# Only needed for the deployed (Postgres) version. Running locally needs nothing but Python.
+psycopg[binary]>=3.2,<4

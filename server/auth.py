@@ -1,0 +1,126 @@
+"""Authentication (PBKDF2 + session tokens) and role-based data scoping."""
+import hashlib
+import hmac
+import os
+import secrets
+from datetime import datetime, timedelta
+
+from .db import row, rows
+
+SESSION_HOURS = 12
+ITERATIONS = 200_000
+
+HEAD_ROLES = {"admin", "academic_head"}
+STAFF_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
+TASK_CREATOR_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
+ASSISTANT_ROLES = {"admin", "academic_head", "dept_head", "mentor"}
+# admin: whole Skillage; mentor/faculty: only batches they mentor or teach
+ANNOUNCER_ROLES = {"admin", "mentor", "faculty"}
+# Reports each restricted role may open. Roles not listed (admin, academic head,
+# department head) see every report within their batch scope.
+#   faculty: their own faculty row + students of the batches they teach
+#   mentor:  their own mentor/faculty row + the batches they mentor
+#            + students of the batches they mentor or teach
+REPORT_ACCESS = {
+    "faculty": ("faculty", "students"),
+    "mentor": ("mentors", "faculty", "batches", "students"),
+}
+
+
+class Forbidden(Exception):
+    pass
+
+
+def hash_password(password):
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS)
+    return "pbkdf2${}${}${}".format(ITERATIONS, salt.hex(), dk.hex())
+
+
+def verify_password(password, stored):
+    try:
+        _, it, salt, dk = stored.split("$")
+        test = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(it))
+        return hmac.compare_digest(test.hex(), dk)
+    except Exception:
+        return False
+
+
+def login(conn, email, password):
+    u = row(conn, "SELECT * FROM users WHERE lower(email) = lower(?) AND active = 1", ((email or '').strip(),))
+    if not u or not verify_password(password, u["password_hash"]):
+        return None
+    token = secrets.token_urlsafe(32)
+    exp = (datetime.now() + timedelta(hours=SESSION_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute("DELETE FROM sessions WHERE expires_at < datetime('now','localtime')")
+    conn.execute("INSERT INTO sessions(token, user_id, expires_at) VALUES (?,?,?)",
+                 (token, u["id"], exp))
+    conn.commit()
+    return token, public_user(conn, u)
+
+
+def logout(conn, token):
+    conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    conn.commit()
+
+
+def user_from_token(conn, token):
+    if not token:
+        return None
+    u = row(conn, """SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+                     WHERE s.token = ? AND s.expires_at > datetime('now','localtime')
+                       AND u.active = 1""", (token,))
+    return public_user(conn, u) if u else None
+
+
+def public_user(conn, u):
+    out = {k: u[k] for k in ("id", "name", "email", "role", "department_id", "phone")}
+    if u["role"] == "student":
+        e = row(conn, """SELECT e.batch_id, e.roll_no, b.name batch_name, b.mode
+                         FROM enrollments e JOIN batches b ON b.id = e.batch_id
+                         WHERE e.student_id = ?""", (u["id"],))
+        out.update(e or {})
+    return out
+
+
+# ---------------------------------------------------------------- scoping
+def visible_batch_ids(conn, user):
+    """Batches this user is allowed to see."""
+    role = user["role"]
+    if role in HEAD_ROLES:
+        q, p = "SELECT id FROM batches", ()
+    elif role == "dept_head":
+        q, p = "SELECT id FROM batches WHERE department_id = ?", (user["department_id"],)
+    elif role == "mentor":
+        q = """SELECT id FROM batches WHERE mentor_id = ?
+               UNION SELECT batch_id FROM faculty_batches WHERE faculty_id = ?"""
+        p = (user["id"], user["id"])
+    elif role == "faculty":
+        q, p = "SELECT DISTINCT batch_id id FROM faculty_batches WHERE faculty_id = ?", (user["id"],)
+    else:
+        q, p = "SELECT batch_id id FROM enrollments WHERE student_id = ?", (user["id"],)
+    return {r["id"] for r in rows(conn, q, p)}
+
+
+def visible_department_ids(conn, user):
+    if user["role"] in HEAD_ROLES:
+        return {r["id"] for r in rows(conn, "SELECT id FROM departments")}
+    if user["role"] == "dept_head":
+        return {user["department_id"]}
+    bids = visible_batch_ids(conn, user)
+    if not bids:
+        return set()
+    q = "SELECT DISTINCT department_id FROM batches WHERE id IN (%s)" % ",".join("?" * len(bids))
+    return {r["department_id"] for r in rows(conn, q, tuple(bids))}
+
+
+def can_see_student(conn, user, student_id):
+    if user["role"] == "student":
+        return user["id"] == student_id
+    e = row(conn, "SELECT batch_id FROM enrollments WHERE student_id = ?", (student_id,))
+    return bool(e) and e["batch_id"] in visible_batch_ids(conn, user)
+
+
+def require(cond, msg="You do not have permission for this action."):
+    if not cond:
+        raise Forbidden(msg)

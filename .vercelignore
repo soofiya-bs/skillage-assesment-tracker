@@ -1,0 +1,13 @@
+# never upload local data, credentials or dev-only files
+data/
+*.db
+*.db-wal
+*.db-shm
+.env*
+deploy-logins.csv
+tests/
+.claude/
+__pycache__/
+*.pyc
+start.bat
+run.py

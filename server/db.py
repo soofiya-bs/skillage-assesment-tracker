@@ -1,0 +1,577 @@
+"""Database layer: schema, connection helpers, live reporting views.
+
+Two backends share one set of queries:
+  * SQLite (default) - zero installation, used for local runs and tests.
+  * PostgreSQL - used when DATABASE_URL (or POSTGRES_URL) is set, e.g. on Vercel
+    with Neon. PgConn translates the few SQLite-isms the queries use
+    (? placeholders, INSERT OR IGNORE/REPLACE, lastrowid), and the Postgres
+    schema adds datetime(), julianday() and SUM(boolean) so query text stays the same.
+"""
+import decimal
+import functools
+import os
+import re
+import sqlite3
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = Path(os.environ.get("SKILLAGE_DB", ROOT / "data" / "skillage.db"))
+TIMEZONE = "Asia/Kolkata"
+PG_TZ = "INTERVAL '+05:30' HOUR TO MINUTE"  # India has no DST; works without tz names installed
+
+# Bumped on every write so cached score computations know when to refresh.
+# (On Postgres the counter lives in the database, so every server instance sees it.)
+_version_lock = threading.Lock()
+_data_version = 0
+
+
+def bump_version():
+    global _data_version
+    with _version_lock:
+        _data_version += 1
+
+
+def data_version(conn=None):
+    if conn is not None and isinstance(conn, PgConn):
+        r = conn.execute("SELECT version FROM app_state WHERE id = 1").fetchone()
+        return ("pg", r[0] if r else 0)
+    return _data_version
+
+
+def database_url():
+    return os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or ""
+
+
+def using_postgres():
+    return bool(database_url())
+
+
+# ---------------------------------------------------------------- postgres adapter
+class Row(dict):
+    """A dict that also allows positional access (row[0]), like sqlite3.Row."""
+    def __getitem__(self, k):
+        if isinstance(k, int):
+            return list(self.values())[k]
+        return super().__getitem__(k)
+
+
+def _plain(v):
+    if isinstance(v, decimal.Decimal):
+        return float(v)
+    if isinstance(v, bool):  # comparisons in SELECT lists: SQLite gives 1/0
+        return int(v)
+    return v
+
+
+# tables whose rows get an auto id (INSERTs into these return it as lastrowid)
+_ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events",
+              "announcements", "assistant_log", "referrals"}
+_INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
+
+
+@functools.lru_cache(maxsize=1024)
+def _translate(sql, has_params, many=False):
+    """SQLite-flavoured SQL -> Postgres. Returns (sql, returns_id)."""
+    if re.match(r"^\s*PRAGMA", sql, re.I):
+        return None, False
+    out, quote = [], None
+    for ch in sql:  # ? -> %s outside string literals; escape % when params are bound
+        if quote:
+            out.append("%%" if ch == "%" and has_params else ch)
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+        elif ch == "?":
+            out.append("%s")
+        elif ch == "%" and has_params:
+            out.append("%%")
+        else:
+            out.append(ch)
+    sql = "".join(out).rstrip().rstrip(";")
+    m = _INSERT_RX.match(sql)
+    returns_id = False
+    if m:
+        mode, table = (m.group(1) or "").upper(), m.group(2).lower()
+        sql = _INSERT_RX.sub(f"INSERT INTO {m.group(2)}", sql, count=1)
+        if mode == "IGNORE":
+            sql += " ON CONFLICT DO NOTHING"
+        elif mode == "REPLACE":
+            if table != "settings":
+                raise ValueError("INSERT OR REPLACE is only translated for settings")
+            sql += " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+        if table in _ID_TABLES and not many and "RETURNING" not in sql.upper():
+            sql += " RETURNING id"
+            returns_id = True
+    return sql, returns_id
+
+
+class PgCursor:
+    def __init__(self, cur, returns_id=False):
+        self._cur, self.lastrowid = cur, None
+        self._first = None
+        if returns_id and cur is not None:
+            r = cur.fetchone()
+            self.lastrowid = r[0] if r else None
+
+    def _row(self, r):
+        if r is None:
+            return None
+        names = [d.name for d in self._cur.description]
+        return Row(zip(names, (_plain(v) for v in r)))
+
+    def fetchone(self):
+        if self._cur is None or self._cur.description is None:
+            return None
+        return self._row(self._cur.fetchone())
+
+    def fetchall(self):
+        if self._cur is None or self._cur.description is None:
+            return []
+        return [self._row(r) for r in self._cur.fetchall()]
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class PgConn:
+    """Just enough of the sqlite3.Connection API for this app, on top of psycopg 3."""
+    def __init__(self, url):
+        import psycopg  # only needed when running on Postgres
+        self._c = psycopg.connect(url, autocommit=False, prepare_threshold=None, connect_timeout=10)
+        self._c.execute(f"SET TIME ZONE {PG_TZ}")
+
+    def execute(self, sql, params=()):
+        params = tuple(params or ())
+        q, returns_id = _translate(sql, bool(params))
+        if q is None:
+            return PgCursor(None)
+        cur = self._c.cursor()
+        cur.execute(q, params or None)
+        return PgCursor(cur, returns_id)
+
+    def executemany(self, sql, seq):
+        seq = [tuple(p) for p in seq]
+        if not seq:
+            return PgCursor(None)
+        q, _ = _translate(sql, True, many=True)
+        cur = self._c.cursor()
+        cur.executemany(q, seq)
+        return PgCursor(None)
+
+    def executescript(self, script):
+        self._c.execute(script)
+
+    def commit(self):
+        self._c.commit()
+
+    def rollback(self):
+        self._c.rollback()
+
+    def close(self):
+        self._c.close()
+
+
+PG_SCHEMA = """
+-- SQLite-compatible helpers so the same query text works on both databases
+CREATE OR REPLACE FUNCTION datetime(a text, b text) RETURNS text LANGUAGE sql STABLE AS
+  $f$ SELECT to_char(now() AT TIME ZONE __TZ__, 'YYYY-MM-DD HH24:MI:SS') $f$;
+CREATE OR REPLACE FUNCTION julianday(a text) RETURNS double precision LANGUAGE sql IMMUTABLE AS
+  $f$ SELECT extract(epoch FROM a::timestamp) / 86400.0 + 2440587.5 $f$;
+CREATE OR REPLACE FUNCTION sk_bool_add(acc bigint, v boolean) RETURNS bigint LANGUAGE sql IMMUTABLE AS
+  $f$ SELECT acc + CASE WHEN v THEN 1 ELSE 0 END $f$;
+CREATE OR REPLACE AGGREGATE sum(boolean) (SFUNC = sk_bool_add, STYPE = bigint, INITCOND = '0');
+
+CREATE TABLE IF NOT EXISTS departments (
+    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS users (
+    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student')),
+    department_id BIGINT REFERENCES departments(id), phone TEXT,
+    active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE TABLE IF NOT EXISTS batches (
+    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+    department_id BIGINT NOT NULL REFERENCES departments(id),
+    mode TEXT NOT NULL CHECK (mode IN ('online','offline')), mentor_id BIGINT REFERENCES users(id),
+    start_date TEXT, end_date TEXT, active INTEGER NOT NULL DEFAULT 1, class_days TEXT);
+CREATE TABLE IF NOT EXISTS batch_subjects (
+    batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE, subject TEXT NOT NULL,
+    PRIMARY KEY (batch_id, subject));
+CREATE TABLE IF NOT EXISTS enrollments (
+    student_id BIGINT PRIMARY KEY REFERENCES users(id), batch_id BIGINT NOT NULL REFERENCES batches(id),
+    roll_no TEXT NOT NULL UNIQUE, joined_on TEXT);
+CREATE TABLE IF NOT EXISTS faculty_batches (
+    faculty_id BIGINT NOT NULL REFERENCES users(id), batch_id BIGINT NOT NULL REFERENCES batches(id),
+    subject TEXT NOT NULL, PRIMARY KEY (faculty_id, batch_id, subject));
+CREATE TABLE IF NOT EXISTS tasks (
+    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, description TEXT,
+    kind TEXT NOT NULL CHECK (kind IN ('assignment','class_activity')), category TEXT,
+    batch_id BIGINT NOT NULL REFERENCES batches(id), created_by BIGINT NOT NULL REFERENCES users(id),
+    max_score DOUBLE PRECISION NOT NULL DEFAULT 10 CHECK (max_score > 0),
+    weight DOUBLE PRECISION NOT NULL DEFAULT 1 CHECK (weight > 0),
+    assigned_on TEXT NOT NULL, due_date TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE TABLE IF NOT EXISTS submissions (
+    id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    student_id BIGINT NOT NULL REFERENCES users(id), content TEXT, link TEXT, submitted_at TEXT,
+    score DOUBLE PRECISION, feedback TEXT, evaluated_by BIGINT REFERENCES users(id), evaluated_at TEXT,
+    UNIQUE (task_id, student_id));
+CREATE TABLE IF NOT EXISTS events (
+    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('class','meeting','exam','event')),
+    start_at TEXT NOT NULL, end_at TEXT NOT NULL, batch_id BIGINT REFERENCES batches(id),
+    department_id BIGINT REFERENCES departments(id), host_id BIGINT REFERENCES users(id), mode TEXT,
+    location TEXT, notes TEXT, created_by BIGINT REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (__NOW__), CHECK (end_at > start_at));
+CREATE TABLE IF NOT EXISTS announcements (
+    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('all','department','batch','role')), scope_value TEXT,
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal','high')),
+    created_by BIGINT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (__NOW__), expires_at TEXT);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS assistant_log (
+    id BIGSERIAL PRIMARY KEY, user_id BIGINT REFERENCES users(id), question TEXT NOT NULL, answer TEXT,
+    engine TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE TABLE IF NOT EXISTS referrals (
+    id BIGSERIAL PRIMARY KEY, referrer_id BIGINT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
+    phone TEXT NOT NULL, email TEXT, course TEXT, note TEXT,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','contacted','enrolled','not_interested')),
+    reward DOUBLE PRECISION, paid_at TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__), updated_at TEXT);
+
+CREATE INDEX IF NOT EXISTS ix_ref_referrer ON referrals(referrer_id);
+CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
+CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
+CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
+CREATE INDEX IF NOT EXISTS ix_events_start ON events(start_at);
+CREATE INDEX IF NOT EXISTS ix_enroll_batch ON enrollments(batch_id);
+CREATE INDEX IF NOT EXISTS ix_users_email_lower ON users(lower(email));
+
+-- a shared "data changed" counter, so the score cache refreshes on every server instance
+CREATE TABLE IF NOT EXISTS app_state (id INTEGER PRIMARY KEY, version BIGINT NOT NULL);
+INSERT INTO app_state VALUES (1, 0) ON CONFLICT DO NOTHING;
+CREATE OR REPLACE FUNCTION sk_bump() RETURNS trigger LANGUAGE plpgsql AS
+  $f$ BEGIN UPDATE app_state SET version = version + 1 WHERE id = 1; RETURN NULL; END $f$;
+DO $f$ DECLARE t text; BEGIN
+  FOREACH t IN ARRAY ARRAY['departments','users','batches','batch_subjects','enrollments',
+                           'faculty_batches','tasks','submissions','settings'] LOOP
+    EXECUTE format('CREATE OR REPLACE TRIGGER sk_bump_%1$s AFTER INSERT OR UPDATE OR DELETE ON %1$s
+                    FOR EACH STATEMENT EXECUTE FUNCTION sk_bump()', t);
+  END LOOP; END $f$;
+""".replace("__NOW__", f"to_char(now() AT TIME ZONE {PG_TZ}, 'YYYY-MM-DD HH24:MI:SS')").replace("__TZ__", PG_TZ)
+
+
+SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS departments (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    code        TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL,
+    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN
+                  ('admin','academic_head','dept_head','mentor','faculty','student')),
+    department_id INTEGER REFERENCES departments(id),
+    phone         TEXT,
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS batches (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    department_id INTEGER NOT NULL REFERENCES departments(id),
+    mode          TEXT NOT NULL CHECK (mode IN ('online','offline')),
+    mentor_id     INTEGER REFERENCES users(id),
+    start_date    TEXT,
+    end_date      TEXT,
+    active        INTEGER NOT NULL DEFAULT 1,
+    class_days    TEXT            -- weekdays the batch meets, Mon=0 ... Sun=6, e.g. "0,1,2,3,4"
+);
+
+-- Subjects taught in a batch. Teachers are assigned to one of these (faculty_batches).
+CREATE TABLE IF NOT EXISTS batch_subjects (
+    batch_id    INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    subject     TEXT NOT NULL,
+    PRIMARY KEY (batch_id, subject)
+);
+
+-- One active batch per student.
+CREATE TABLE IF NOT EXISTS enrollments (
+    student_id  INTEGER PRIMARY KEY REFERENCES users(id),
+    batch_id    INTEGER NOT NULL REFERENCES batches(id),
+    roll_no     TEXT NOT NULL UNIQUE,
+    joined_on   TEXT
+);
+
+-- Which faculty teach which subject in which batch.
+CREATE TABLE IF NOT EXISTS faculty_batches (
+    faculty_id  INTEGER NOT NULL REFERENCES users(id),
+    batch_id    INTEGER NOT NULL REFERENCES batches(id),
+    subject     TEXT NOT NULL,
+    PRIMARY KEY (faculty_id, batch_id, subject)
+);
+
+-- kind = 'assignment'      -> students submit, faculty evaluates
+-- kind = 'class_activity'  -> happens in class, no submission; continuous evaluation
+CREATE TABLE IF NOT EXISTS tasks (
+    id          INTEGER PRIMARY KEY,
+    title       TEXT NOT NULL,
+    description TEXT,
+    kind        TEXT NOT NULL CHECK (kind IN ('assignment','class_activity')),
+    category    TEXT,
+    batch_id    INTEGER NOT NULL REFERENCES batches(id),
+    created_by  INTEGER NOT NULL REFERENCES users(id),
+    max_score   REAL NOT NULL DEFAULT 10 CHECK (max_score > 0),
+    weight      REAL NOT NULL DEFAULT 1 CHECK (weight > 0),
+    assigned_on TEXT NOT NULL,
+    due_date    TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- For assignments: a row appears when the student submits.
+-- For class activities: a row appears when the faculty records a score
+-- (absent students get score 0 or no row; both count as 0 once evaluated).
+CREATE TABLE IF NOT EXISTS submissions (
+    id            INTEGER PRIMARY KEY,
+    task_id       INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    student_id    INTEGER NOT NULL REFERENCES users(id),
+    content       TEXT,
+    link          TEXT,
+    submitted_at  TEXT,
+    score         REAL,
+    feedback      TEXT,
+    evaluated_by  INTEGER REFERENCES users(id),
+    evaluated_at  TEXT,
+    UNIQUE (task_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id            INTEGER PRIMARY KEY,
+    title         TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('class','meeting','exam','event')),
+    start_at      TEXT NOT NULL,
+    end_at        TEXT NOT NULL,
+    batch_id      INTEGER REFERENCES batches(id),
+    department_id INTEGER REFERENCES departments(id),
+    host_id       INTEGER REFERENCES users(id),
+    mode          TEXT,
+    location      TEXT,
+    notes         TEXT,
+    created_by    INTEGER REFERENCES users(id),
+    created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    CHECK (end_at > start_at)
+);
+
+CREATE TABLE IF NOT EXISTS announcements (
+    id          INTEGER PRIMARY KEY,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    scope       TEXT NOT NULL CHECK (scope IN ('all','department','batch','role')),
+    scope_value TEXT,
+    priority    TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal','high')),
+    created_by  INTEGER REFERENCES users(id),
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    expires_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token       TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    expires_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Every voice/assistant question is logged: who asked what, about whom.
+CREATE TABLE IF NOT EXISTS assistant_log (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER REFERENCES users(id),
+    question   TEXT NOT NULL,
+    answer     TEXT,
+    engine     TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- Refer & Earn: anyone signed in can refer a friend; admin tracks the lead and pays
+-- the reward once the friend enrols.
+CREATE TABLE IF NOT EXISTS referrals (
+    id          INTEGER PRIMARY KEY,
+    referrer_id INTEGER NOT NULL REFERENCES users(id),
+    name        TEXT NOT NULL,
+    phone       TEXT NOT NULL,
+    email       TEXT,
+    course      TEXT,
+    note        TEXT,
+    status      TEXT NOT NULL DEFAULT 'new'
+                CHECK (status IN ('new','contacted','enrolled','not_interested')),
+    reward      REAL,
+    paid_at     TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_ref_referrer   ON referrals(referrer_id);
+
+CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
+CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);
+CREATE INDEX IF NOT EXISTS ix_sub_student     ON submissions(student_id);
+CREATE INDEX IF NOT EXISTS ix_events_start    ON events(start_at);
+CREATE INDEX IF NOT EXISTS ix_enroll_batch    ON enrollments(batch_id);
+
+-- ---------------------------------------------------------------------
+-- Live view: one row per (task x enrolled student). All reports read from
+-- this, so they are always current -- nothing has to be "generated".
+-- ---------------------------------------------------------------------
+DROP VIEW IF EXISTS v_student_task;
+CREATE VIEW v_student_task AS
+SELECT
+    t.id            AS task_id,
+    t.title         AS title,
+    t.kind          AS kind,
+    t.category      AS category,
+    t.batch_id      AS batch_id,
+    t.created_by    AS created_by,
+    t.weight        AS weight,
+    t.max_score     AS max_score,
+    t.assigned_on   AS assigned_on,
+    t.due_date      AS due_date,
+    e.student_id    AS student_id,
+    s.id            AS submission_id,
+    s.submitted_at  AS submitted_at,
+    s.score         AS score,
+    s.evaluated_at  AS evaluated_at,
+    CASE WHEN s.score IS NOT NULL THEN 100.0 * s.score / t.max_score END AS pct,
+    CASE WHEN s.submitted_at IS NOT NULL THEN 1 ELSE 0 END AS submitted,
+    CASE WHEN s.submitted_at IS NOT NULL
+              AND (t.due_date IS NULL OR s.submitted_at <= t.due_date)
+         THEN 1 ELSE 0 END AS on_time,
+    CASE
+        WHEN t.kind = 'assignment'
+            THEN CASE WHEN t.due_date IS NOT NULL
+                           AND t.due_date < datetime('now','localtime') THEN 1 ELSE 0 END
+        ELSE CASE WHEN EXISTS (SELECT 1 FROM submissions x
+                               WHERE x.task_id = t.id AND x.score IS NOT NULL)
+                  THEN 1 ELSE 0 END
+    END AS closed
+FROM tasks t
+JOIN enrollments e ON e.batch_id = t.batch_id
+                  AND (e.joined_on IS NULL OR e.joined_on <= substr(t.assigned_on,1,10))
+LEFT JOIN submissions s ON s.task_id = t.id AND s.student_id = e.student_id;
+"""
+
+DEFAULT_SETTINGS = {
+    # Composite score weights (re-normalised if a component has no data).
+    "w_assignment": "0.45",
+    "w_class_activity": "0.40",
+    "w_timeliness": "0.15",
+    # Cross-batch fairness: blend of absolute score and rank inside own batch.
+    "w_absolute": "0.70",
+    "w_percentile": "0.30",
+    # Eligibility for "best student" titles.
+    "min_closed_tasks": "3",
+    "min_completion": "0.6",
+    "at_risk_below": "45",
+    "institute_name": "Skillage",
+    # Refer & Earn reward (in rupees) credited when a referred friend enrols.
+    "referral_reward": "1000",
+}
+
+
+def connect():
+    """Postgres when DATABASE_URL is set, otherwise the local SQLite file."""
+    if using_postgres():
+        return PgConn(database_url())
+    return connect_sqlite()
+
+
+def connect_sqlite(path=None):
+    path = Path(path or DB_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
+_pg_ready = False
+
+
+def ensure_schema(conn):
+    """Create/upgrade the Postgres schema once per server process."""
+    global _pg_ready
+    if isinstance(conn, PgConn) and not _pg_ready:
+        init_db(conn)
+        _pg_ready = True
+
+
+def init_db(conn=None):
+    own = conn is None
+    conn = conn or connect()
+    if isinstance(conn, PgConn):
+        conn.executescript(PG_SCHEMA)
+        conn.executescript(_view_sql())
+        for k, v in DEFAULT_SETTINGS.items():
+            conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+        backfill_batches(conn)
+        conn.commit()
+        if own:
+            conn.close()
+        return
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batches'").fetchone():
+        # databases created before class days existed
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(batches)")}
+        if "class_days" not in cols:
+            conn.execute("ALTER TABLE batches ADD COLUMN class_days TEXT")
+    conn.executescript(SCHEMA)
+    for k, v in DEFAULT_SETTINGS.items():
+        conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+    backfill_batches(conn)
+    conn.commit()
+    if own:
+        conn.close()
+
+
+def _view_sql():
+    """The live reporting view, shared by both databases (it is plain SQL)."""
+    return "DROP VIEW IF EXISTS v_student_task;" + SCHEMA.split("DROP VIEW IF EXISTS v_student_task;", 1)[1]
+
+
+def backfill_batches(conn):
+    """Give older batches class days and a subject list (taken from current teacher assignments)."""
+    conn.execute("""UPDATE batches SET class_days = CASE mode WHEN 'offline' THEN '0,1,2,3,4,5' ELSE '0,1,2,3,4' END
+                    WHERE class_days IS NULL OR class_days = ''""")
+    conn.execute("""INSERT OR IGNORE INTO batch_subjects(batch_id, subject)
+                    SELECT DISTINCT batch_id, subject FROM faculty_batches""")
+
+
+def rows(conn, sql, params=()):
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def row(conn, sql, params=()):
+    r = conn.execute(sql, params).fetchone()
+    return dict(r) if r else None
+
+
+def get_settings(conn):
+    s = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+    out = {}
+    for k, v in s.items():
+        try:
+            out[k] = float(v)
+        except ValueError:
+            out[k] = v
+    return out
