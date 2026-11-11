@@ -1,2 +1,6 @@
-# Only needed for the deployed (Postgres) version. Running locally needs nothing but Python.
+# Web framework (needed everywhere): pip install -r requirements.txt
+fastapi>=0.115,<1
+pydantic>=2.7,<3
+uvicorn>=0.30,<1      # local server (python run.py); Vercel runs the ASGI app itself
+# Only needed for the deployed (Postgres) version.
 psycopg[binary]>=3.2,<4

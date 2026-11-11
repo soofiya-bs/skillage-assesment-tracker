@@ -1,0 +1,94 @@
+"""Refer & earn: anyone (except the admin account) refers friends; heads track and pay rewards."""
+import re
+
+from .. import auth
+from ..db import get_settings, row, rows
+from ..schemas import ReferralIn, ReferralUpdateIn, given
+from .common import ApiError, Ctx, DbRouter, Depends, _now, require_roles, signed_in
+
+router = DbRouter(tags=["referrals"])
+
+REF_STATUSES = ("new", "contacted", "enrolled", "not_interested")
+
+
+def referral_code(uid):
+    return f"SK{uid:04d}"
+
+
+def _digits(phone):
+    return re.sub(r"\D", "", phone or "")[-10:]
+
+
+@router.get("/api/referrals/mine")
+def my_referrals(ctx: Ctx = Depends(signed_in)):
+    c, u = ctx.conn, ctx.user
+    items = rows(c, "SELECT * FROM referrals WHERE referrer_id = ? ORDER BY id DESC", (u["id"],))
+    earned = sum(r["reward"] or 0 for r in items if r["status"] == "enrolled")
+    paid = sum(r["reward"] or 0 for r in items if r["paid_at"])
+    return {"code": referral_code(u["id"]), "reward": get_settings(c).get("referral_reward", 1000),
+            "courses": [d["name"] for d in rows(c, "SELECT name FROM departments ORDER BY name")],
+            "items": items,
+            "stats": {"referred": len(items), "enrolled": sum(1 for r in items if r["status"] == "enrolled"),
+                      "earned": earned, "paid": paid, "pending": earned - paid}}
+
+
+@router.post("/api/referrals")
+def create_referral(b: ReferralIn, ctx: Ctx = Depends(signed_in)):
+    c, u = ctx.conn, ctx.user
+    if u["role"] == "admin":
+        raise ApiError(403, "The admin account manages referrals rather than making them.")
+    name = (b.name or "").strip()
+    phone = _digits(b.phone)
+    email = (b.email or "").strip().lower() or None
+    if not name:
+        raise ApiError(400, "Enter your friend's name.")
+    if len(phone) != 10:
+        raise ApiError(400, "Enter a 10-digit mobile number.")
+    if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise ApiError(400, "Enter a valid email address, or leave it blank.")
+    for r in rows(c, "SELECT phone, email, status FROM referrals WHERE status != 'not_interested'"):
+        if _digits(r["phone"]) == phone or (email and r["email"] == email):
+            raise ApiError(400, "This person has already been referred.")
+    if email and row(c, "SELECT 1 x FROM users WHERE lower(email) = lower(?)", (email,)):
+        raise ApiError(400, "This person is already part of Skillage.")
+    cur = c.execute("""INSERT INTO referrals(referrer_id, name, phone, email, course, note)
+                       VALUES (?,?,?,?,?,?)""", (u["id"], name, phone, email,
+                                                 (b.course or "").strip() or None, (b.note or "").strip() or None))
+    c.commit()
+    return {"id": cur.lastrowid}
+
+
+@router.get("/api/admin/referrals")
+def all_referrals(ctx: Ctx = Depends(require_roles(auth.HEAD_ROLES))):
+    items = rows(ctx.conn, """SELECT r.*, u.name referrer_name, u.role referrer_role, u.email referrer_email
+                              FROM referrals r JOIN users u ON u.id = r.referrer_id ORDER BY r.id DESC""")
+    for r in items:
+        r["referrer_code"] = referral_code(r["referrer_id"])
+    return items
+
+
+@router.put("/api/referrals/{rid:int}")
+def update_referral(rid: int, b: ReferralUpdateIn, ctx: Ctx = Depends(require_roles(auth.HEAD_ROLES))):
+    c = ctx.conn
+    r = row(c, "SELECT * FROM referrals WHERE id = ?", (int(rid),))
+    if not r:
+        raise ApiError(404, "Referral not found.")
+    status, reward, paid_at = r["status"], r["reward"], r["paid_at"]
+    if given(b, "status"):
+        if b.status not in REF_STATUSES:
+            raise ApiError(400, "Unknown status.")
+        if paid_at and b.status != "enrolled":
+            raise ApiError(400, "The reward is already paid, so this referral must stay enrolled.")
+        status = b.status
+        if status == "enrolled" and reward is None:
+            reward = get_settings(c).get("referral_reward", 1000)
+        if status != "enrolled":
+            reward = None
+    if b.paid:
+        if status != "enrolled":
+            raise ApiError(400, "Only enrolled referrals can be paid.")
+        paid_at = paid_at or _now()
+    c.execute("UPDATE referrals SET status = ?, reward = ?, paid_at = ?, updated_at = ? WHERE id = ?",
+              (status, reward, paid_at, _now(), r["id"]))
+    c.commit()
+    return {"ok": True}

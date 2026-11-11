@@ -1,0 +1,213 @@
+"""Request bodies (Pydantic models).
+
+The models are deliberately lenient: every field is optional and loosely typed, and the
+handlers keep their own checks and friendly error messages (e.g. "Title is required."), so the
+API answers exactly as it did before the FastAPI port. Use `given(body, "field")` where a
+handler needs to know whether a field was sent at all (partial updates).
+
+Types:
+    Text  a string; numbers are accepted and turned into text
+    Id    an integer id; anything that isn't a whole number (e.g. "") becomes None
+    Any   passed through as sent (the handler converts it)
+"""
+from typing import Annotated, Any, List, Optional
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict
+
+
+def _to_text(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return v
+
+
+def _to_id(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+Text = Annotated[Optional[str], BeforeValidator(_to_text)]
+Id = Annotated[Optional[int], BeforeValidator(_to_id)]
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+def given(body, field):
+    """True when the request included `field` (even as null)."""
+    return field in body.model_fields_set
+
+
+# ---------------------------------------------------------------- account
+class LoginIn(Body):
+    email: Text = None
+    password: Text = ""
+    want_token: Any = None  # API clients and tests get a bearer token instead of cookies
+
+
+class PasswordChangeIn(Body):
+    current: Text = None
+    new: Text = None
+
+
+class ForgotPasswordIn(Body):
+    email: Text = None
+
+
+class ResetPasswordIn(Body):
+    token: Text = None
+    password: Text = None
+
+
+# ---------------------------------------------------------------- tasks
+class TaskIn(Body):
+    title: Text = None
+    description: Text = None
+    kind: Text = "assignment"  # assignment | class_activity
+    category: Text = None
+    batch_id: Id = None
+    max_score: Any = None
+    weight: Any = None
+    assigned_on: Text = None
+    due_date: Text = None  # "YYYY-MM-DD", "YYYY-MM-DDTHH:MM" or with seconds
+
+
+class SubmissionIn(Body):
+    content: Text = None
+    link: Text = None
+
+
+class Grade(Body):
+    student_id: Id = None
+    score: Any = None  # blank / null = not graded
+    feedback: Text = None
+
+
+class EvaluateIn(Body):
+    grades: List[Grade] = []
+
+
+# ---------------------------------------------------------------- schedule & announcements
+class EventIn(Body):
+    model_config = ConfigDict(extra="allow")  # passed on to scheduler.create_event as sent
+    title: Any = None
+    kind: Any = None
+    start_at: Any = None
+    end_at: Any = None
+    batch_id: Any = None
+    department_id: Any = None
+    host_id: Any = None
+    mode: Any = None
+    location: Any = None
+    notes: Any = None
+    force: Any = None
+
+
+class TimetableIn(Body):
+    batch_id: Id = None
+    week_start: Text = None
+    days: Any = None
+    slots: Any = None
+    requirements: Any = None
+    commit: Any = None
+
+
+class AnnouncementIn(Body):
+    title: Text = None
+    body: Text = None
+    scope: Text = "all"  # all | department | batch | role
+    scope_value: Any = None
+    priority: Text = None
+    expires_at: Text = None
+
+
+# ---------------------------------------------------------------- referrals & assistant
+class ReferralIn(Body):
+    name: Text = None
+    phone: Text = None
+    email: Text = None
+    course: Text = None
+    note: Text = None
+
+
+class ReferralUpdateIn(Body):
+    status: Any = None  # new | contacted | enrolled | not_interested
+    paid: Any = None
+
+
+class AskIn(Body):
+    question: Text = ""
+
+
+class SettingsIn(Body):
+    w_assignment: Any = None
+    w_class_activity: Any = None
+    w_timeliness: Any = None
+    w_absolute: Any = None
+    w_percentile: Any = None
+    min_closed_tasks: Any = None
+    min_completion: Any = None
+    at_risk_below: Any = None
+    institute_name: Any = None
+    referral_reward: Any = None
+    ai_daily_limit: Any = None
+
+
+# ---------------------------------------------------------------- people & structure
+class NewUserIn(Body):
+    role: Text = None  # student (default) or a staff role
+    name: Text = None
+    email: Text = None
+    phone: Text = None
+    password: Text = None  # blank = generate a temporary one
+    batch_id: Any = None
+    roll_no: Text = None
+    department_id: Any = None
+    subject: Text = None
+
+
+class UserUpdateIn(Body):
+    name: Text = None
+    email: Text = None
+    phone: Text = None
+    active: Any = None
+    role: Text = None
+    department_id: Any = None
+    batch_id: Any = None
+    roll_no: Text = None
+
+
+class AdminPasswordIn(Body):
+    password: Text = None
+
+
+class ImportIn(Body):
+    csv: Text = None
+    batch_id: Id = None
+    line_offset: Any = None
+    password: Text = None
+
+
+class DepartmentIn(Body):
+    name: Text = None
+    code: Text = None
+    modes: Any = "online,offline"  # "online,offline" or a list
+
+
+class BatchIn(Body):
+    name: Text = None
+    department_id: Any = None
+    mode: Any = None
+    mentor_id: Any = None
+    class_days: Any = None  # [0..6] or "0,2,4"
+    start_date: Any = None
+    end_date: Any = None
+    subjects: Any = None  # list or comma-separated
+
+
+class FacultyAssignIn(Body):
+    faculty_id: Any = None
+    subject: Text = None

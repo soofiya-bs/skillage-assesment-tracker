@@ -1,7 +1,8 @@
-"""Vercel entry point: every request (pages and /api/*) is handled by the app's own HTTP handler.
+"""Vercel entry point: the FastAPI (ASGI) `app` handles every /api/* request.
 
-Vercel's Python runtime serves a BaseHTTPRequestHandler subclass named `handler`.
-Data lives in Postgres (DATABASE_URL, added by the Neon integration); see DEPLOY.md.
+Vercel's Python runtime serves an ASGI application named `app`. Pages and assets in public/
+are served by Vercel's CDN. Data lives in Postgres (DATABASE_URL, added by the Neon
+integration); see DEPLOY.md.
 """
 import os
 import sys
@@ -15,18 +16,27 @@ os.environ.setdefault("SKILLAGE_QUIET", "1")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from urllib.parse import parse_qsl, urlencode, urlsplit  # noqa: E402
+from urllib.parse import parse_qsl, urlencode  # noqa: E402
 
-from server.app import Handler  # noqa: E402
+from server.app import app  # noqa: E402
 
 
-class handler(Handler):
-    def _dispatch(self, method):
-        # vercel.json rewrites every URL to /api/index?__path=<original path>; put the original back
-        u = urlsplit(self.path)
-        q = parse_qsl(u.query, keep_blank_values=True)
-        orig = [v for k, v in q if k == "__path"]
-        if orig:
-            rest = [(k, v) for k, v in q if k != "__path"]
-            self.path = (orig[0] or "/") + ("?" + urlencode(rest) if rest else "")
-        return super()._dispatch(method)
+class RestoreRewrittenPath:
+    """vercel.json rewrites /api/<x> to /api/index?__path=/api/<x>; put the original path back."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            q = parse_qsl(scope.get("query_string", b"").decode("latin-1"), keep_blank_values=True)
+            orig = [v for k, v in q if k == "__path"]
+            if orig:
+                path = orig[0] or "/"
+                rest = urlencode([(k, v) for k, v in q if k != "__path"])
+                scope = {**scope, "path": path, "raw_path": path.encode("utf-8"),
+                         "query_string": rest.encode("latin-1")}
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(RestoreRewrittenPath)

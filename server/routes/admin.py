@@ -1,0 +1,575 @@
+"""Settings and people & structure management (departments, batches, students, staff).
+
+Admin and academic head manage everything here. Every write bumps the data version, so
+dashboards, rankings and reports pick it up at once.
+"""
+import csv
+import io
+import re
+import secrets
+from datetime import datetime
+
+from .. import auth, security
+from ..db import bump_version, get_settings, row, rows
+from ..schemas import (AdminPasswordIn, BatchIn, DepartmentIn, FacultyAssignIn, ImportIn, NewUserIn,
+                       SettingsIn, UserUpdateIn, given)
+from .common import ApiError, Ctx, DbRouter, Depends, _int, require_roles
+
+router = DbRouter(tags=["admin"])
+
+
+# ================================================================ admin
+@router.put("/api/settings")
+def put_settings(b: SettingsIn, ctx: Ctx = Depends(require_roles("admin", "academic_head"))):
+    allowed_keys = {"w_assignment", "w_class_activity", "w_timeliness", "w_absolute", "w_percentile",
+                    "min_closed_tasks", "min_completion", "at_risk_below", "institute_name",
+                    "referral_reward", "ai_daily_limit"}
+    for k, v in b.model_dump(exclude_unset=True).items():
+        if k in allowed_keys:
+            ctx.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, str(v)))
+    ctx.conn.commit()
+    bump_version()
+    return get_settings(ctx.conn)
+
+
+# ================================================================ people & structure management
+MANAGERS = {"admin", "academic_head"}
+STAFF_KINDS = ("faculty", "mentor", "dept_head", "academic_head", "admin")
+EMAIL_RX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _temp_password():
+    return "Sk-" + secrets.token_urlsafe(6)
+
+
+def _clean_email(v):
+    v = (v or "").strip().lower()
+    if not EMAIL_RX.match(v):
+        raise ApiError(400, "Enter a valid email address.")
+    return v
+
+
+def _guard_admin_target(ctx, role):
+    if role == "admin" and ctx.user["role"] != "admin":
+        raise ApiError(403, "Only an admin can create or change admin accounts.")
+
+
+def _email_free(c, email, uid=None):
+    ex = row(c, "SELECT id FROM users WHERE lower(email) = lower(?)", (email,))
+    if ex and ex["id"] != uid:
+        raise ApiError(400, f"{email} is already registered.")
+
+
+def _batch(c, bid):
+    b = row(c, "SELECT * FROM batches WHERE id = ?", (_int(bid),))
+    if not b:
+        raise ApiError(400, "Choose a valid batch.")
+    return b
+
+
+def _next_roll(c, batch):
+    code = row(c, "SELECT code FROM departments WHERE id = ?", (batch["department_id"],))["code"]
+    n = row(c, "SELECT COUNT(*) n FROM enrollments WHERE batch_id = ?", (batch["id"],))["n"]
+    while True:
+        n += 1
+        roll = f"{code}{batch['id']:02d}{n:03d}"
+        if not row(c, "SELECT 1 x FROM enrollments WHERE roll_no = ?", (roll,)):
+            return roll
+
+
+def _check_mentor(c, mid):
+    if mid in (None, ""):
+        return None
+    m = row(c, "SELECT id FROM users WHERE id = ? AND role = 'mentor' AND active = 1", (_int(mid),))
+    if not m:
+        raise ApiError(400, "Choose an active mentor.")
+    return m["id"]
+
+
+def _add_student(c, b: NewUserIn):
+    name = (b.name or "").strip()
+    if not name:
+        raise ApiError(400, "Name is required.")
+    email = _clean_email(b.email)
+    _email_free(c, email)
+    batch = _batch(c, b.batch_id)
+    roll = (b.roll_no or "").strip() or _next_roll(c, batch)
+    if row(c, "SELECT 1 x FROM enrollments WHERE roll_no = ?", (roll,)):
+        raise ApiError(400, f"Roll number {roll} is already used.")
+    pw = (b.password or "").strip() or _temp_password()
+    uid = c.execute("""INSERT INTO users(name, email, password_hash, role, department_id, phone)
+                       VALUES (?,?,?,?,?,?)""", (name, email, auth.hash_password(pw), "student",
+                                                 batch["department_id"], (b.phone or "").strip() or None)).lastrowid
+    c.execute("INSERT INTO enrollments(student_id, batch_id, roll_no, joined_on) VALUES (?,?,?,?)",
+              (uid, batch["id"], roll, datetime.now().strftime("%Y-%m-%d")))
+    c.execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (uid,))  # choose own at first login
+    return {"id": uid, "email": email, "roll_no": roll, "password": pw,
+            "generated": not (b.password or "").strip()}
+
+
+@router.get("/api/admin/overview")
+def admin_overview(ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    counts = row(c, """SELECT
+        (SELECT COUNT(*) FROM users u JOIN enrollments e ON e.student_id=u.id WHERE u.active=1) students,
+        (SELECT COUNT(*) FROM users WHERE role='faculty' AND active=1) faculty,
+        (SELECT COUNT(*) FROM users WHERE role='mentor' AND active=1) mentors,
+        (SELECT COUNT(*) FROM users WHERE role IN ('dept_head','academic_head','admin') AND active=1) leaders,
+        (SELECT COUNT(*) FROM batches) batches,
+        (SELECT COUNT(*) FROM departments) departments""")
+    issues = []
+    for b in rows(c, "SELECT id, name FROM batches WHERE mentor_id IS NULL ORDER BY name"):
+        issues.append({"kind": "no_mentor", "batch_id": b["id"], "text": f"{b['name']} has no mentor"})
+    for r in rows(c, """SELECT b.id, b.name, bs.subject FROM batch_subjects bs JOIN batches b ON b.id = bs.batch_id
+                        WHERE NOT EXISTS (SELECT 1 FROM faculty_batches fb
+                                          WHERE fb.batch_id = bs.batch_id AND fb.subject = bs.subject)
+                        ORDER BY b.name, bs.subject"""):
+        issues.append({"kind": "no_faculty", "batch_id": r["id"], "subject": r["subject"],
+                       "text": f"{r['name']}: {r['subject']} has no teacher"})
+    for b in rows(c, """SELECT id, name FROM batches WHERE id NOT IN
+                        (SELECT e.batch_id FROM enrollments e JOIN users u ON u.id=e.student_id WHERE u.active=1)
+                        ORDER BY name"""):
+        issues.append({"kind": "no_students", "batch_id": b["id"], "text": f"{b['name']} has no students yet"})
+    for u in rows(c, """SELECT id, name FROM users WHERE role='faculty' AND active=1
+                        AND id NOT IN (SELECT faculty_id FROM faculty_batches) ORDER BY name"""):
+        issues.append({"kind": "idle_faculty", "user_id": u["id"], "text": f"{u['name']} is not teaching any batch"})
+    for u in rows(c, """SELECT id, name FROM users WHERE role='mentor' AND active=1
+                        AND id NOT IN (SELECT mentor_id FROM batches WHERE mentor_id IS NOT NULL) ORDER BY name"""):
+        issues.append({"kind": "idle_mentor", "user_id": u["id"], "text": f"{u['name']} is not mentoring any batch"})
+    recent = rows(c, """SELECT u.id, u.name, u.role, u.created_at, b.name batch_name FROM users u
+                        LEFT JOIN enrollments e ON e.student_id=u.id LEFT JOIN batches b ON b.id=e.batch_id
+                        ORDER BY u.id DESC LIMIT 8""")
+    return {"counts": counts, "issues": issues, "recent": recent, "batches": _batches_full(c)}
+
+
+def _batches_full(c):
+    out = rows(c, """SELECT b.*, d.name department_name, d.code department_code, m.name mentor_name,
+                     (SELECT COUNT(*) FROM enrollments e JOIN users u ON u.id=e.student_id
+                        WHERE e.batch_id=b.id AND u.active=1) students,
+                     (SELECT COUNT(*) FROM tasks t WHERE t.batch_id=b.id) tasks
+                     FROM batches b JOIN departments d ON d.id=b.department_id
+                     LEFT JOIN users m ON m.id=b.mentor_id ORDER BY d.name, b.name""")
+    teach = rows(c, """SELECT fb.batch_id, fb.faculty_id, fb.subject, u.name faculty_name FROM faculty_batches fb
+                       JOIN users u ON u.id=fb.faculty_id ORDER BY fb.subject""")
+    subs = rows(c, "SELECT batch_id, subject FROM batch_subjects ORDER BY subject")
+    for b in out:
+        b["teachers"] = [t for t in teach if t["batch_id"] == b["id"]]
+        b["subjects"] = [{"subject": x["subject"], "teachers": [t for t in b["teachers"] if t["subject"] == x["subject"]]}
+                         for x in subs if x["batch_id"] == b["id"]]
+        b["class_days"] = _days_list(b["class_days"])
+    return out
+
+
+@router.get("/api/admin/batches")
+def admin_batches(ctx: Ctx = Depends(require_roles(MANAGERS))):
+    return _batches_full(ctx.conn)
+
+
+@router.get("/api/admin/users")
+def admin_users(ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    if ctx.q("kind") == "students":
+        # searched and paged on the server (50 a page), so the page stays fast with thousands of students
+        where, params = ["u.role='student'"], []
+        if ctx.q("q"):
+            where.append("(lower(u.name) LIKE ? OR lower(u.email) LIKE ? OR lower(e.roll_no) LIKE ?)")
+            params += [f"%{ctx.q('q').strip().lower()}%"] * 3
+        if _int(ctx.q("batch_id")):
+            where.append("e.batch_id = ?")
+            params.append(_int(ctx.q("batch_id")))
+        if ctx.q("status") in ("0", "1"):
+            where.append("u.active = ?")
+            params.append(int(ctx.q("status")))
+        base = f"""FROM users u JOIN enrollments e ON e.student_id=u.id
+                   JOIN batches b ON b.id=e.batch_id JOIN departments d ON d.id=b.department_id
+                   WHERE {' AND '.join(where)}"""
+        cols = """SELECT u.id, u.name, u.email, u.phone, u.active, u.created_at, e.roll_no, e.batch_id,
+                  b.name batch_name, b.mode, d.name department_name """
+        if ctx.q("page") is None:  # full list (scripts and older callers)
+            return rows(c, cols + base + " ORDER BY u.active DESC, b.name, u.name", params)
+        page, per = max(1, _int(ctx.q("page"), 1)), min(200, max(10, _int(ctx.q("per"), 50)))
+        total = row(c, "SELECT COUNT(*) n " + base, params)["n"]
+        items = rows(c, cols + base + f" ORDER BY u.active DESC, b.name, u.name LIMIT {per} OFFSET {(page - 1) * per}", params)
+        return {"items": items, "total": total, "page": page, "per": per}
+    staff = rows(c, f"""SELECT u.id, u.name, u.email, u.phone, u.role, u.active, u.department_id, u.created_at,
+                        d.name department_name FROM users u LEFT JOIN departments d ON d.id=u.department_id
+                        WHERE u.role IN ({",".join("'%s'" % r for r in STAFF_KINDS)})
+                        ORDER BY u.active DESC, u.role, u.name""")
+    teach = rows(c, """SELECT fb.faculty_id, fb.batch_id, fb.subject, b.name batch_name FROM faculty_batches fb
+                       JOIN batches b ON b.id=fb.batch_id ORDER BY b.name""")
+    ment = rows(c, "SELECT id, name, mentor_id FROM batches WHERE mentor_id IS NOT NULL ORDER BY name")
+    for s in staff:
+        s["teaches"] = [t for t in teach if t["faculty_id"] == s["id"]]
+        s["mentoring"] = [{"id": b["id"], "name": b["name"]} for b in ment if b["mentor_id"] == s["id"]]
+    return staff
+
+
+@router.post("/api/users")
+def create_user(b: NewUserIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    role = b.role or "student"
+    try:
+        if role == "student":
+            res = _add_student(c, b)
+        else:
+            if role not in STAFF_KINDS:
+                raise ApiError(400, "Unknown role.")
+            _guard_admin_target(ctx, role)
+            name = (b.name or "").strip()
+            if not name:
+                raise ApiError(400, "Name is required.")
+            email = _clean_email(b.email)
+            _email_free(c, email)
+            dept = _int(b.department_id)
+            if role == "dept_head" and not dept:
+                raise ApiError(400, "A department head needs a department.")
+            pw = (b.password or "").strip() or _temp_password()
+            uid = c.execute("""INSERT INTO users(name, email, password_hash, role, department_id, phone)
+                               VALUES (?,?,?,?,?,?)""", (name, email, auth.hash_password(pw), role, dept,
+                                                         (b.phone or "").strip() or None)).lastrowid
+            # optional first teaching assignment for faculty / mentors
+            if role in ("faculty", "mentor") and b.batch_id and (b.subject or "").strip():
+                _batch(c, b.batch_id)
+                _require_batch_subject(c, _int(b.batch_id), b.subject.strip())
+                c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)",
+                          (uid, _int(b.batch_id), b.subject.strip()))
+            c.execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (uid,))
+            res = {"id": uid, "email": email, "password": pw, "generated": not (b.password or "").strip()}
+        c.commit()
+    except ApiError:
+        c.rollback()
+        raise
+    bump_version()
+    return res
+
+
+@router.put("/api/users/{uid:int}")
+def update_user(uid: int, b: UserUpdateIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    u = row(c, "SELECT * FROM users WHERE id = ?", (uid,))
+    if not u:
+        raise ApiError(404, "User not found.")
+    _guard_admin_target(ctx, u["role"])
+    fields = {}
+    if given(b, "name"):
+        if not (b.name or "").strip():
+            raise ApiError(400, "Name is required.")
+        fields["name"] = b.name.strip()
+    if given(b, "email"):
+        fields["email"] = _clean_email(b.email)
+        _email_free(c, fields["email"], uid)
+    if given(b, "phone"):
+        fields["phone"] = (b.phone or "").strip() or None
+    if given(b, "active"):
+        active = 1 if b.active in (True, 1, "1", "true") else 0
+        if uid == ctx.user["id"] and not active:
+            raise ApiError(400, "You cannot deactivate your own account.")
+        fields["active"] = active
+    if u["role"] != "student":
+        if given(b, "role") and b.role != u["role"]:
+            if b.role not in STAFF_KINDS:
+                raise ApiError(400, "Staff cannot be changed into students.")
+            _guard_admin_target(ctx, b.role)
+            if uid == ctx.user["id"]:
+                raise ApiError(400, "You cannot change your own role.")
+            if u["role"] == "mentor" and row(c, "SELECT 1 x FROM batches WHERE mentor_id = ?", (uid,)):
+                raise ApiError(400, "Reassign this mentor's batches before changing the role.")
+            fields["role"] = b.role
+        if given(b, "department_id"):
+            fields["department_id"] = _int(b.department_id)
+        if fields.get("role", u["role"]) == "dept_head" and not fields.get("department_id", u["department_id"]):
+            raise ApiError(400, "A department head needs a department.")
+    else:
+        if given(b, "batch_id") and _int(b.batch_id):
+            batch = _batch(c, b.batch_id)
+            c.execute("UPDATE enrollments SET batch_id = ? WHERE student_id = ?", (batch["id"], uid))
+            fields["department_id"] = batch["department_id"]
+        if given(b, "roll_no") and (b.roll_no or "").strip():
+            roll = b.roll_no.strip()
+            ex = row(c, "SELECT student_id FROM enrollments WHERE roll_no = ?", (roll,))
+            if ex and ex["student_id"] != uid:
+                raise ApiError(400, f"Roll number {roll} is already used.")
+            c.execute("UPDATE enrollments SET roll_no = ? WHERE student_id = ?", (roll, uid))
+    if fields:
+        c.execute("UPDATE users SET " + ", ".join(f"{k} = ?" for k in fields) + " WHERE id = ?",
+                  (*fields.values(), uid))
+    if fields.get("active") == 0:
+        c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+    c.commit()
+    bump_version()
+    return {"ok": True}
+
+
+@router.post("/api/users/{uid:int}/password")
+def reset_password(uid: int, b: AdminPasswordIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    u = row(c, "SELECT * FROM users WHERE id = ?", (uid,))
+    if not u:
+        raise ApiError(404, "User not found.")
+    _guard_admin_target(ctx, u["role"])
+    pw = (b.password or "").strip() or _temp_password()
+    if b.password:
+        problem = security.check_password_rules(pw, u["email"])
+        if problem:
+            raise ApiError(400, problem)
+    # a password the admin knows is temporary: the person must choose their own at next login
+    security.set_password(c, uid, pw, must_change=True, keep_session=ctx.token if uid == ctx.user["id"] else None)
+    c.commit()
+    return {"email": u["email"], "password": pw}
+
+
+IMPORT_CHUNK = 50
+
+
+@router.post("/api/users/import")
+def import_students(b: ImportIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    """CSV lines: name, email, batch (name or id), roll_no (optional), phone (optional).
+    A header line is skipped. Each line is added on its own; bad lines are reported.
+    Big lists are sent in chunks (IMPORT_CHUNK rows per request, so each request stays well
+    inside the hosting time limit); line_offset keeps the reported line numbers right."""
+    c = ctx.conn
+    batches = {r["name"].lower(): r["id"] for r in rows(c, "SELECT id, name FROM batches")}
+    default_batch = b.batch_id
+    offset = max(0, _int(b.line_offset, 0))
+    lines = list(csv.reader(io.StringIO(b.csv or "")))
+    if len([x for x in lines if any(cell.strip() for cell in x)]) > IMPORT_CHUNK + 1:
+        raise ApiError(400, f"Send at most {IMPORT_CHUNK} rows per request.")
+    created, errors = [], []
+    for n, line in enumerate(lines, 1 + offset):
+        cells = [x.strip() for x in line]
+        if not any(cells):
+            continue
+        if n == 1 and cells[0].lower() == "name":
+            continue
+        cells += [""] * (5 - len(cells))
+        name, email, batch, roll, phone = cells[:5]
+        bid = default_batch if not batch else (_int(batch) or batches.get(batch.lower()))
+        try:
+            if not bid:
+                raise ApiError(400, f"unknown batch '{batch}'")
+            res = _add_student(c, NewUserIn(name=name, email=email, batch_id=bid, roll_no=roll,
+                                             phone=phone, password=b.password))
+            c.commit()
+            created.append({"line": n, "name": name, **res})
+        except ApiError as e:
+            c.rollback()
+            errors.append({"line": n, "text": ",".join(line), "error": e.msg})
+    if created:
+        bump_version()
+    return {"created": created, "errors": errors}
+
+
+@router.post("/api/departments")
+def create_department(b: DepartmentIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    name, code = (b.name or "").strip(), (b.code or "").strip().upper()
+    if not name or not code:
+        raise ApiError(400, "Name and short code are required.")
+    if row(c, "SELECT 1 x FROM departments WHERE name = ? OR code = ?", (name, code)):
+        raise ApiError(400, "A department with that name or code already exists.")
+    cur = c.execute("INSERT INTO departments(name, code, modes) VALUES (?,?,?)",
+                    (name, code, _clean_modes(b.modes)))
+    c.commit()
+    bump_version()
+    return {"id": cur.lastrowid}
+
+
+def _clean_modes(v):
+    if isinstance(v, str):
+        v = v.split(",")
+    modes = [m for m in ("online", "offline") if m in {str(x).strip().lower() for x in (v or [])}]
+    if not modes:
+        raise ApiError(400, "Pick at least one mode (online or offline) for the department.")
+    return ",".join(modes)
+
+
+def _check_mode_allowed(c, dept_id, mode):
+    d = row(c, "SELECT name, modes FROM departments WHERE id = ?", (dept_id,))
+    if d and mode not in (d["modes"] or "online,offline").split(","):
+        raise ApiError(400, f"{d['name']} runs {' and '.join((d['modes'] or '').split(','))} batches only.")
+
+
+@router.put("/api/departments/{did:int}")
+def update_department(did: int, b: DepartmentIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    name, code = (b.name or "").strip(), (b.code or "").strip().upper()
+    if not name or not code:
+        raise ApiError(400, "Name and short code are required.")
+    if row(c, "SELECT 1 x FROM departments WHERE (name = ? OR code = ?) AND id != ?", (name, code, int(did))):
+        raise ApiError(400, "A department with that name or code already exists.")
+    modes = _clean_modes(b.modes) if given(b, "modes") else \
+        (row(c, "SELECT modes FROM departments WHERE id = ?", (int(did),)) or {}).get("modes", "online,offline")
+    clash = row(c, "SELECT name, mode FROM batches WHERE department_id = ? AND mode NOT IN (" +
+                ",".join("?" * len(modes.split(","))) + ") LIMIT 1", (int(did), *modes.split(",")))
+    if clash:
+        raise ApiError(400, f"{clash['name']} is an {clash['mode']} batch. Change or remove it before dropping that mode.")
+    c.execute("UPDATE departments SET name = ?, code = ?, modes = ? WHERE id = ?", (name, code, modes, int(did)))
+    c.commit()
+    bump_version()
+    return {"ok": True}
+
+
+@router.delete("/api/departments/{did:int}")
+def delete_department(did: int, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    if row(c, "SELECT 1 x FROM batches WHERE department_id = ?", (did,)) or \
+       row(c, "SELECT 1 x FROM users WHERE department_id = ? AND role != 'student'", (did,)):
+        raise ApiError(400, "Move or remove this department's batches and staff first.")
+    c.execute("UPDATE events SET department_id = NULL WHERE department_id = ?", (did,))
+    c.execute("DELETE FROM departments WHERE id = ?", (did,))
+    c.commit()
+    bump_version()
+    return {"ok": True}
+
+
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _days_list(v):
+    return [int(x) for x in str(v or "").split(",") if x.strip().isdigit()]
+
+
+def _clean_days(v):
+    if isinstance(v, str):
+        v = v.split(",")
+    try:
+        days = sorted({int(x) for x in (v or []) if str(x).strip() != ""})
+    except (TypeError, ValueError):
+        raise ApiError(400, "Class days are invalid.")
+    if not days or any(d < 0 or d > 6 for d in days):
+        raise ApiError(400, "Pick at least one class day.")
+    return ",".join(map(str, days))
+
+
+def _clean_subjects(v):
+    if isinstance(v, str):
+        v = v.split(",")
+    out = []
+    for x in v or []:
+        x = str(x).strip()
+        if x and x.lower() not in [o.lower() for o in out]:
+            out.append(x)
+    if not out:
+        raise ApiError(400, "Add at least one subject.")
+    return out
+
+
+def _require_batch_subject(c, bid, subject):
+    if not row(c, "SELECT 1 x FROM batch_subjects WHERE batch_id = ? AND subject = ?", (bid, subject)):
+        raise ApiError(400, f"{subject} is not a subject of this batch. Add it to the batch first.")
+
+
+def _batch_fields(c, b: BatchIn, partial=False):
+    f = {}
+    if not partial or given(b, "class_days"):
+        f["class_days"] = _clean_days(b.class_days)
+    if not partial or given(b, "name"):
+        f["name"] = (b.name or "").strip()
+        if not f["name"]:
+            raise ApiError(400, "Batch name is required.")
+    if not partial or given(b, "department_id"):
+        f["department_id"] = _int(b.department_id)
+        if not row(c, "SELECT 1 x FROM departments WHERE id = ?", (f["department_id"],)):
+            raise ApiError(400, "Choose a department.")
+    if not partial or given(b, "mode"):
+        f["mode"] = b.mode
+        if f["mode"] not in ("online", "offline"):
+            raise ApiError(400, "Mode must be online or offline.")
+    if not partial or given(b, "mentor_id"):
+        f["mentor_id"] = _check_mentor(c, b.mentor_id)
+    for k in ("start_date", "end_date"):
+        if not partial or given(b, k):
+            f[k] = getattr(b, k) or None
+    if f.get("start_date") and f.get("end_date") and f["end_date"] < f["start_date"]:
+        raise ApiError(400, "End date must be after the start date.")
+    return f
+
+
+@router.post("/api/batches")
+def create_batch(b: BatchIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    f = _batch_fields(c, b)
+    _check_mode_allowed(c, f["department_id"], f["mode"])
+    if row(c, "SELECT 1 x FROM batches WHERE name = ?", (f["name"],)):
+        raise ApiError(400, f"A batch named {f['name']} already exists.")
+    subjects = _clean_subjects(b.subjects)
+    cur = c.execute("INSERT INTO batches(" + ", ".join(f) + ") VALUES (" + ",".join("?" * len(f)) + ")",
+                    tuple(f.values()))
+    c.executemany("INSERT INTO batch_subjects(batch_id, subject) VALUES (?,?)", [(cur.lastrowid, x) for x in subjects])
+    c.commit()
+    bump_version()
+    return {"id": cur.lastrowid}
+
+
+@router.put("/api/batches/{bid:int}")
+def update_batch(bid: int, b: BatchIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    cur_b = _batch(c, bid)
+    f = _batch_fields(c, b, partial=True)
+    _check_mode_allowed(c, f.get("department_id", cur_b["department_id"]), f.get("mode", cur_b["mode"]))
+    if "name" in f and row(c, "SELECT 1 x FROM batches WHERE name = ? AND id != ?", (f["name"], bid)):
+        raise ApiError(400, f"A batch named {f['name']} already exists.")
+    if given(b, "subjects"):
+        new = _clean_subjects(b.subjects)
+        old = [r["subject"] for r in rows(c, "SELECT subject FROM batch_subjects WHERE batch_id = ?", (bid,))]
+        gone = [x for x in old if x not in new]
+        busy_ = [x for x in gone if row(c, "SELECT 1 x FROM faculty_batches WHERE batch_id = ? AND subject = ?", (bid, x))]
+        if busy_:
+            raise ApiError(400, f"Remove the teacher from {', '.join(busy_)} before taking it off this batch.")
+        c.executemany("DELETE FROM batch_subjects WHERE batch_id = ? AND subject = ?", [(bid, x) for x in gone])
+        c.executemany("INSERT OR IGNORE INTO batch_subjects(batch_id, subject) VALUES (?,?)", [(bid, x) for x in new])
+    if f:
+        c.execute("UPDATE batches SET " + ", ".join(f"{k} = ?" for k in f) + " WHERE id = ?", (*f.values(), bid))
+        if "department_id" in f:
+            c.execute("""UPDATE users SET department_id = ? WHERE id IN
+                         (SELECT student_id FROM enrollments WHERE batch_id = ?)""", (f["department_id"], bid))
+    c.commit()
+    bump_version()
+    return {"ok": True}
+
+
+@router.delete("/api/batches/{bid:int}")
+def delete_batch(bid: int, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    if row(c, "SELECT 1 x FROM enrollments WHERE batch_id = ?", (bid,)) or \
+       row(c, "SELECT 1 x FROM tasks WHERE batch_id = ?", (bid,)):
+        raise ApiError(400, "Only empty batches can be deleted. Move its students and remove its tasks first.")
+    c.execute("DELETE FROM faculty_batches WHERE batch_id = ?", (bid,))
+    c.execute("DELETE FROM batch_subjects WHERE batch_id = ?", (bid,))
+    c.execute("DELETE FROM events WHERE batch_id = ?", (bid,))
+    c.execute("DELETE FROM batches WHERE id = ?", (bid,))
+    c.commit()
+    bump_version()
+    return {"ok": True}
+
+
+@router.post("/api/batches/{bid:int}/faculty")
+def assign_faculty(bid: int, b: FacultyAssignIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    batch = _batch(c, bid)
+    f = row(c, "SELECT id FROM users WHERE id = ? AND role IN ('faculty','mentor') AND active = 1",
+            (_int(b.faculty_id),))
+    subject = (b.subject or "").strip()
+    if not f:
+        raise ApiError(400, "Choose an active faculty member.")
+    if not subject:
+        raise ApiError(400, "Subject is required.")
+    _require_batch_subject(c, batch["id"], subject)
+    if row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id=? AND batch_id=? AND subject=?",
+           (f["id"], batch["id"], subject)):
+        raise ApiError(400, "This teacher already teaches that subject in this batch.")
+    c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)",
+              (f["id"], batch["id"], subject))
+    c.commit()
+    bump_version()
+    return {"ok": True}
+
+
+@router.delete("/api/batches/{bid:int}/faculty")
+def unassign_faculty(bid: int, ctx: Ctx = Depends(require_roles(MANAGERS))):
+    c = ctx.conn
+    c.execute("DELETE FROM faculty_batches WHERE batch_id = ? AND faculty_id = ? AND subject = ?",
+              (int(bid), _int(ctx.q("faculty_id")), ctx.q("subject") or ""))
+    c.commit()
+    bump_version()
+    return {"ok": True}
