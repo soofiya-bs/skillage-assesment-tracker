@@ -1,8 +1,9 @@
 /* Skillage Assessment Tracker - single page app (no build step, no libraries). */
 (() => {
   "use strict";
-  const S = { token: null, user: null, meta: null };
-  try { S.token = localStorage.getItem("sk_token"); } catch (e) { /* storage blocked */ }
+  const S = { user: null, meta: null, config: {} };
+  try { localStorage.removeItem("sk_token"); } catch (e) { /* older versions kept the login token here */ }
+  const cookie = (n) => decodeURIComponent((document.cookie.split("; ").find((c) => c.startsWith(n + "=")) || "").split("=").slice(1).join("="));
 
   // ------------------------------------------------------------ helpers
   const $ = (sel, el = document) => el.querySelector(sel);
@@ -31,6 +32,8 @@
     chart: '<path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3"/>',
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M14 9l2 2"/>',
     logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/>',
     users: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/>',
     layers: '<path d="M12 3l9 5-9 5-9-5 9-5zM3 13l9 5 9-5"/>',
@@ -44,6 +47,8 @@
     x: '<path d="M6 6l12 12M18 6L6 18"/>',
     check: '<path d="M5 12l5 5 9-10"/>',
     left: '<path d="M15 6l-6 6 6 6"/>',
+    down: '<path d="M6 9l6 6 6-6"/>',
+    up2: '<path d="M6 15l6-6 6 6"/>',
     right: '<path d="M9 6l6 6-6 6"/>',
     bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
@@ -84,13 +89,14 @@
   }
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      method: opts.method || "GET",
-      headers: { "Content-Type": "application/json", ...(S.token ? { Authorization: "Bearer " + S.token } : {}) },
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-    });
+    const method = opts.method || "GET";
+    const headers = { "Content-Type": "application/json" };
+    if (method !== "GET") headers["X-CSRF-Token"] = cookie("sk_csrf");  // proves the request came from this page
+    const res = await fetch(path, { method, headers, credentials: "same-origin", body: opts.body ? JSON.stringify(opts.body) : undefined });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && path !== "/api/login") { logout(); throw new Error("Session expired"); }
+    if (res.status === 401 && !opts.quiet401 && !path.startsWith("/api/login")) {
+      S.user = S.meta = null; renderLogin(); throw new Error("Please sign in again.");
+    }
     if (!res.ok) throw new Error(data.error || "Request failed");
     return data;
   }
@@ -120,15 +126,105 @@
 
   // ------------------------------------------------------------ auth
   function logout() {
-    if (S.token) fetch("/api/logout", { method: "POST", headers: { Authorization: "Bearer " + S.token } }).catch(() => {});
-    S.token = S.user = S.meta = null;
-    try { localStorage.removeItem("sk_token"); } catch (e) {}
+    api("/api/logout", { method: "POST" }).catch(() => {});
+    S.user = S.meta = null;
     renderLogin();
+  }
+
+  const PW_HINT = "At least 8 characters, with letters and numbers.";
+
+  function authShell(inner) {
+    return `<div class="login"><div class="login-hero">
+        <div class="login-brand"><span class="logo-mark">${LOGO}</span><b>skillage</b></div>
+        <div class="eyebrow">Assign, evaluate and rank, all live</div>
+        <h1>AI integrated<br>Assessment Tracker</h1>
+        <div class="login-points"><span>${icon("tasks")}Assign</span><span>${icon("check")}Evaluate</span><span>${icon("trophy")}Rank</span></div>
+      </div><div class="card">${inner}</div></div>`;
+  }
+
+  // first login (or after an admin reset): choose your own password before anything else
+  function renderForcePassword(current = "") {
+    document.title = "Choose a password · Skillage";
+    $("#app").innerHTML = authShell(`<h2>Choose your password</h2>
+      <p class="muted" style="margin-top:0">Hi ${esc(S.user.name.split(" ")[0])}, please replace the password you were given with one only you know.</p>
+      <form id="fpf">
+        <div class="field"><label for="fp0">Current (temporary) password</label><input id="fp0" name="current" type="password" required autocomplete="current-password" value="${esc(current)}"></div>
+        <div class="field"><label for="fp1">New password</label><input id="fp1" name="new" type="password" required autocomplete="new-password"><div class="small muted" style="margin-top:4px">${PW_HINT}</div></div>
+        <div class="field"><label for="fp2">Repeat new password</label><input id="fp2" name="again" type="password" required autocomplete="new-password"></div>
+        <button class="primary" style="width:100%">${icon("check")}Save and continue</button>
+      </form><div class="divider"></div><button type="button" class="ghost" id="fpout" style="width:100%">Sign out</button>`);
+    $(current ? "#fp1" : "#fp0").focus();
+    $("#fpout").onclick = logout;
+    $("#fpf").onsubmit = (e) => {
+      e.preventDefault();
+      const v = formData(e.target);
+      if (v.new !== v.again) return toast("The two new passwords don't match.", "error");
+      busy(e.submitter, async () => {
+        try { await api("/api/me/password", { method: "POST", body: { current: v.current, new: v.new } }); S.user.must_change_password = false; toast("Password saved"); boot(); }
+        catch (err) { toast(err.message, "error"); }
+      });
+    };
+  }
+
+  function changePasswordModal() {
+    modal(`<h2>Change password</h2><form id="cpf">
+      <div class="field"><label>Current password</label><input name="current" type="password" required autocomplete="current-password"></div>
+      <div class="field"><label>New password</label><input name="new" type="password" required autocomplete="new-password"><div class="small muted" style="margin-top:4px">${PW_HINT}</div></div>
+      <div class="field"><label>Repeat new password</label><input name="again" type="password" required autocomplete="new-password"></div>
+      <div class="infobox mb">You'll stay signed in here; other devices are signed out.</div>
+      <div class="modal-actions"><button type="button" id="cx">Cancel</button><button class="primary">${icon("check")}Change password</button></div></form>`, (bg, close) => {
+      $("#cx", bg).onclick = close;
+      $("#cpf", bg).onsubmit = (e) => {
+        e.preventDefault();
+        const v = formData(e.target);
+        if (v.new !== v.again) return toast("The two new passwords don't match.", "error");
+        busy(e.submitter, async () => {
+          try { await api("/api/me/password", { method: "POST", body: { current: v.current, new: v.new } }); close(); toast("Password changed"); }
+          catch (err) { toast(err.message, "error"); }
+        });
+      };
+    }, "sm");
+  }
+
+  function forgotModal(email = "") {
+    modal(`<h2>Forgot your password?</h2><p class="muted">Enter your email and we'll send you a link to choose a new one. The link works once, for an hour.</p>
+      <form id="fgf"><div class="field"><label>Email</label><input name="email" type="email" required value="${esc(email)}" autocomplete="username"></div>
+      <div class="modal-actions"><button type="button" id="cx">Cancel</button><button class="primary">${icon("check")}Send link</button></div></form>`, (bg, close) => {
+      $("#cx", bg).onclick = close;
+      $("#fgf", bg).onsubmit = (e) => {
+        e.preventDefault();
+        busy(e.submitter, async () => {
+          try { const r = await api("/api/password/forgot", { method: "POST", body: formData(e.target) }); close(); toast(r.message); }
+          catch (err) { toast(err.message, "error"); }
+        });
+      };
+    }, "sm");
+  }
+
+  // the link from the reset email: #/reset?token=...
+  function renderReset() {
+    const token = new URLSearchParams(location.hash.split("?")[1] || "").get("token") || "";
+    document.title = "New password · Skillage";
+    $("#app").innerHTML = authShell(`<h2>Choose a new password</h2><p class="muted" style="margin-top:0">${PW_HINT}</p>
+      <form id="rsf">
+        <div class="field"><label>New password</label><input name="password" type="password" required autocomplete="new-password"></div>
+        <div class="field"><label>Repeat new password</label><input name="again" type="password" required autocomplete="new-password"></div>
+        <button class="primary" style="width:100%">${icon("check")}Save new password</button>
+      </form>`);
+    $("#rsf").onsubmit = (e) => {
+      e.preventDefault();
+      const v = formData(e.target);
+      if (v.password !== v.again) return toast("The two passwords don't match.", "error");
+      busy(e.submitter, async () => {
+        try { await api("/api/password/reset", { method: "POST", body: { token, password: v.password } }); toast("Password saved. Please sign in."); location.hash = ""; renderLogin(); }
+        catch (err) { toast(err.message, "error"); }
+      });
+    };
   }
 
   function renderLogin() {
     const demos = [
-      ["Academic head", "head@skillage.in", "head123"], ["FSD dept head", "fsd.head@skillage.in", "staff123"],
+      ["Academic head", "head@skillage.in", "head123"], ["DM dept head", "dm.head@skillage.in", "staff123"],
       ["Mentor", "suresh.mentor@skillage.in", "staff123"], ["Faculty", "ravi@skillage.in", "staff123"],
       ["Student", "diya.chopra@student.skillage.in", "student123"], ["Admin", "admin@skillage.in", "admin123"],
     ];
@@ -148,6 +244,7 @@
             <div class="field"><label for="lp">Password</label><input id="lp" name="password" type="password" required autocomplete="current-password"></div>
             <button class="primary" id="lb" style="width:100%">Sign in</button>
           </form>
+          <div class="center small" id="forgotBox" hidden style="margin-top:12px"><a href="#" id="forgot">Forgot password?</a></div>
           <div id="demoBox" hidden><div class="divider">or try a demo account</div>
           <div class="demo">${demos.map((d) => `<button type="button" data-e="${d[1]}" data-p="${d[2]}">${d[0]}</button>`).join("")}</div></div>
         </div>
@@ -155,14 +252,20 @@
     const f = $("#lf");
     $$(".demo button").forEach((b) => b.onclick = () => { f.email.value = b.dataset.e; f.password.value = b.dataset.p; f.requestSubmit(); });
     // demo logins only appear where the server allows them (local runs), never on the live site
-    fetch("/api/config").then((r) => r.json()).then((c) => { const box = $("#demoBox"); if (box && c.demo) box.hidden = false; }).catch(() => {});
+    fetch("/api/config").then((r) => r.json()).then((c) => {
+      S.config = c;
+      if ($("#demoBox") && c.demo) $("#demoBox").hidden = false;
+      if ($("#forgotBox") && c.password_reset) $("#forgotBox").hidden = false;
+    }).catch(() => {});
+    $("#forgot").onclick = (e) => { e.preventDefault(); forgotModal(f.email.value); };
     f.onsubmit = (e) => {
       e.preventDefault();
       busy($("#lb"), async () => {
         try {
-          const r = await api("/api/login", { method: "POST", body: formData(f) });
-          S.token = r.token; S.user = r.user;
-          try { localStorage.setItem("sk_token", r.token); } catch (e2) {}
+          const v = formData(f);
+          const r = await api("/api/login", { method: "POST", body: v });
+          S.user = r.user;
+          if (S.user.must_change_password) return renderForcePassword(v.password);
           await boot();
         } catch (err) { toast(err.message, "error"); }
       });
@@ -170,9 +273,12 @@
   }
 
   async function boot() {
-    if (!S.token) return renderLogin();
+    if (location.hash.startsWith("#/reset")) return renderReset();
     try {
-      if (!S.user) S.user = await api("/api/me");
+      S.user = await api("/api/me", { quiet401: true });
+    } catch (e) { return renderLogin(); }
+    if (S.user.must_change_password) return renderForcePassword();
+    try {
       S.meta = await api("/api/meta");
     } catch (e) { return renderLogin(); }
     if (!location.hash) location.hash = "#/dashboard";
@@ -203,11 +309,13 @@
           <nav class="nav">${NAV.filter((n) => n[3]()).map((n) => `<a href="#/${n[0]}" class="${active === n[0] ? "active" : ""}" title="${n[1]}" ${active === n[0] ? 'aria-current="page"' : ""}>${icon(n[2])}<span>${n[1]}</span></a>`).join("")}</nav>
           <div class="whoami"><div class="avatar">${esc(initials(u.name))}</div>
             <div class="who"><b>${esc(u.name)}</b>${esc(label(u.role))}${u.batch_name ? " · " + esc(u.batch_name) : ""}</div>
+            <button id="pw" title="Change password" aria-label="Change password">${icon("key")}</button>
             <button id="lo" title="Sign out" aria-label="Sign out">${icon("logout")}</button></div>
         </aside>
         <main class="main" id="main">${content || SKELETON}</main>
       </div>`;
     $("#lo").onclick = () => logout();
+    $("#pw").onclick = () => changePasswordModal();
     const n = NAV.find((x) => x[0] === active);
     document.title = (n ? n[1] + " · " : "") + "Skillage";
     return $("#main");
@@ -260,7 +368,9 @@
 
   // ------------------------------------------------------------ router
   async function route() {
-    if (!S.token) return renderLogin();
+    if (location.hash.startsWith("#/reset")) return renderReset();
+    if (!S.user) return renderLogin();
+    if (S.user.must_change_password) return renderForcePassword();
     const parts = location.hash.replace(/^#\/?/, "").split("?")[0].split("/");
     const [page, arg, arg2] = parts;
     const pages = { dashboard, tasks, task, leaderboard, schedule, announcements, reports, student, assistant: assistantPage, settings, manage, refer: referPage };
@@ -279,17 +389,61 @@
       <div class="small muted">${esc(sub || s.batch_name)} · score ${num(s.score)}</div></div></div>`;
   }
 
-  function lbTable(list, showDept = true) {
+  // page numbers for server-side paged lists
+  function pagerHtml(total, page, per, what) {
+    const pages = Math.max(1, Math.ceil(total / per));
+    if (total <= per) return `<div class="pager"><span class="small muted">${total} ${what}</span></div>`;
+    const from = (page - 1) * per + 1, to = Math.min(total, page * per);
+    return `<div class="pager"><span class="small muted">${from}–${to} of ${total} ${what}</span><span class="spacer"></span>
+      <button class="sm" data-page="${page - 1}" ${page <= 1 ? "disabled" : ""} aria-label="Previous page">${icon("left")}</button>
+      <span class="small">Page ${page} of ${pages}</span>
+      <button class="sm" data-page="${page + 1}" ${page >= pages ? "disabled" : ""} aria-label="Next page">${icon("right")}</button></div>`;
+  }
+  const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+  // long lists sit in a short scrolling panel; "View more" opens the full list on the page
+  const scrollMore = (id, n, what) => `<div class="lb-toggle" data-for="${id}" hidden><button class="sm" data-sbmore="${id}" aria-expanded="false">${icon("down")}<span>View all ${n} ${what}</span></button></div>`;
+  function fitScrollBox(id) {
+    const box = document.getElementById(id), bar = document.querySelector(`.lb-toggle[data-for="${id}"]`);
+    if (box && bar) bar.hidden = box.scrollHeight <= box.clientHeight + 4;  // no button when everything already fits
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sbmore]");
+    if (!b) return;
+    const box = document.getElementById(b.dataset.sbmore), open = box.classList.toggle("expanded");
+    b.setAttribute("aria-expanded", String(open));
+    b.dataset.label = b.dataset.label || b.querySelector("span").textContent;
+    b.innerHTML = open ? `${icon("up2")}<span>Show less</span>` : `${icon("down")}<span>${b.dataset.label}</span>`;
+    if (!open) box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+
+  // collapse: show only the first N ranks, with a "View more" button for the rest
+  function lbTable(list, showDept = true, collapse = 0) {
     if (!list.length) return emptyState("No eligible students yet.", "trophy");
-    return `<div class="tablewrap"><table class="lb"><thead><tr><th>#</th><th>Student</th><th>Batch</th>${showDept ? "<th>Department</th>" : ""}
+    const extra = collapse && list.length > collapse ? list.length - collapse : 0;
+    const more = extra ? `<div class="lb-toggle"><button class="sm" data-lbmore aria-expanded="false">${icon("down")}<span>View more · ranks ${collapse + 1}–${list.length}</span></button></div>` : "";
+    return `<div class="lbwrap ${extra ? "collapsed" : ""}" data-n="${collapse}" data-total="${list.length}"><div class="tablewrap"><table class="lb"><thead><tr><th>#</th><th>Student</th><th>Batch</th>${showDept ? "<th>Department</th>" : ""}
       <th class="num">Score</th><th class="num">Assign.</th><th class="num">Class act.</th><th class="num">On time</th><th class="num">Trend</th></tr></thead><tbody>
-      ${list.map((s) => `<tr><td><span class="pos p${s.position}">${s.position}</span></td>
+      ${list.map((s, i) => `<tr class="${extra && i >= collapse ? "lb-extra" : ""}"><td><span class="pos p${s.position}">${s.position}</span></td>
         <td><a href="#/student/${s.id}">${esc(s.name)}</a><div class="small muted">${esc(s.roll_no)}</div></td>
         <td>${esc(s.batch_name)} ${badge(s.mode)}</td>${showDept ? `<td>${esc(s.department_name)}</td>` : ""}
         <td class="num"><b>${num(s.score)}</b></td><td class="num">${pct(s.assignment_pct)}</td><td class="num">${pct(s.class_activity_pct)}</td>
         <td class="num">${pct(s.timeliness_pct)}</td><td class="num">${trend(s.trend)}</td></tr>`).join("")}
-      </tbody></table></div>`;
+      </tbody></table></div>${more}</div>`;
   }
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-print]")) { window.print(); }
+    if (e.target.closest("[data-back]")) { e.preventDefault(); history.back(); }
+  });
+
+  // one listener for every ranking table's View more / Show less button
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-lbmore]");
+    if (!b) return;
+    const w = b.closest(".lbwrap"), open = w.classList.toggle("collapsed") === false;
+    b.setAttribute("aria-expanded", String(open));
+    b.innerHTML = open ? `${icon("up2")}<span>Show top ${w.dataset.n} only</span>` : `${icon("down")}<span>View more · ranks ${+w.dataset.n + 1}–${w.dataset.total}</span>`;
+  });
   const trend = (t) => (t === null || t === undefined ? "–" : t >= 3 ? `<span style="color:var(--ok)">▲ ${num(t, 0)}</span>` : t <= -3 ? `<span style="color:var(--danger)">▼ ${num(Math.abs(t), 0)}</span>` : "●");
 
   // activities grouped under a date chip per day
@@ -313,6 +467,7 @@
 
   async function dashboard(main) {
     const d = await api("/api/dashboard");
+    S.dashSig = dashSig(d);  // the auto-refresh compares against this
     if (S.user.role === "student") return studentDashboard(main, d);
     if (S.user.role === "admin") return adminDashboard(main, d);
     const st = d.stats, b = d.best;
@@ -341,7 +496,7 @@
       </div>
       <div class="grid g-21">
         <div class="grid" style="align-content:start">
-          <div class="card"><div class="card-h"><h2>${icon("trophy")}Top 10 across ${esc(S.meta.settings.institute_name || "Skillage")}</h2><span class="spacer"></span><a href="#/leaderboard">All rankings →</a></div>${lbTable(d.leaderboard)}</div>
+          <div class="card"><div class="card-h"><h2>${icon("trophy")}Top 10 across ${esc(S.meta.settings.institute_name || "Skillage")}</h2><span class="spacer"></span><a href="#/leaderboard">All rankings →</a></div>${lbTable(d.leaderboard, true, 3)}</div>
           <div class="grid g2">
             <div class="card"><div class="card-h"><h2>${icon("cap")}Best per department</h2></div>${b.departments.map((x) => `<div class="list-row"><div class="grow">${esc(x.department_name)}</div>${x.student ? `<a href="#/student/${x.student.id}">${esc(x.student.name)}</a><b>${num(x.student.score)}</b>` : '<span class="muted">–</span>'}</div>`).join("")}</div>
             <div class="card"><div class="card-h"><h2>${icon("layers")}Best per batch</h2></div>${b.batches.map((x) => `<div class="list-row"><div class="grow">${esc(x.batch_name)} ${badge(x.mode)}</div>${x.student ? `<a href="#/student/${x.student.id}">${esc(x.student.name)}</a><b>${num(x.student.score)}</b>` : '<span class="muted">–</span>'}</div>`).join("")}</div>
@@ -407,8 +562,8 @@
   async function student(main, id) {
     const m = await api("/api/students/" + id);
     main.innerHTML = `
-      <div class="head"><div><a class="back" href="javascript:history.back()">${icon("left")}Back</a><h1>${esc(m.name)}</h1><div class="muted">${esc(m.roll_no)} · ${esc(m.batch_name)} · ${esc(m.department_name)} ${badge(m.mode)}</div></div>
-        <div class="row noprint"><button onclick="window.print()">${icon("printer")}Print / PDF</button></div></div>
+      <div class="head"><div><a class="back" href="#" data-back>${icon("left")}Back</a><h1>${esc(m.name)}</h1><div class="muted">${esc(m.roll_no)} · ${esc(m.batch_name)} · ${esc(m.department_name)} ${badge(m.mode)}</div></div>
+        <div class="row noprint"><button data-print>${icon("printer")}Print / PDF</button></div></div>
       <div class="grid g-21">
         <div class="grid">${profileCard(m)}
           <div class="card"><div class="card-h"><h2>${icon("activity")}All activities</h2><span class="badge">${m.tasks.length}</span></div><div class="tablewrap"><table><thead><tr><th>Activity</th><th>Type</th><th>Given by</th><th>Date</th><th>Status</th><th class="num">Score</th></tr></thead><tbody>
@@ -433,12 +588,23 @@
   const batchOptions = (sel, all = false) => (all ? `<option value="">All batches</option>` : "") +
     S.meta.batches.map((b) => `<option value="${b.id}" ${String(sel) === String(b.id) ? "selected" : ""}>${esc(b.name)} (${b.mode})</option>`).join("");
 
+  function taskRow(t) {
+    const needs = t.kind === "assignment" ? t.submitted - t.evaluated : (t.evaluated ? 0 : 1);
+    return `<tr><td><a href="#/task/${t.id}">${esc(t.title)}</a></td><td>${badge(t.kind)}</td><td>${esc(t.batch_name)}</td><td>${esc(t.created_by_name)}</td>
+      <td>${fmtDate(t.assigned_on)}</td><td>${t.due_date ? fmtDT(t.due_date) : "–"}</td>
+      <td class="num">${t.kind === "assignment" ? `${t.submitted}/${t.roster}` : "in class"}</td><td class="num">${t.evaluated}/${t.kind === "assignment" ? t.submitted : t.roster}</td>
+      <td>${needs > 0 ? `<a class="btn primary" href="#/task/${t.id}">Evaluate${t.kind === "assignment" ? ` (${needs})` : ""}</a>` : ""}</td></tr>`;
+  }
+
   async function tasks(main) {
     if (S.user.role === "student") return studentTasks(main);
     const qs = new URLSearchParams(location.hash.split("?")[1] || "");
     const params = new URLSearchParams();
     ["batch_id", "kind", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)));
-    const list = await api("/api/tasks?" + params);
+    params.set("limit", 101);  // one extra tells us whether there are more
+    let list = await api("/api/tasks?" + params);
+    const hasMore = list.length > 100;
+    list = list.slice(0, 100);
     const canCreate = S.user.role !== "student";
     main.innerHTML = `
       <div class="head"><div><h1>${S.user.role === "faculty" ? "My tasks & evaluation" : "Tasks & evaluation"}</h1><div class="muted">${S.user.role === "faculty" ? "Tasks and class activities you have given. " : S.user.role === "mentor" ? "Every task given in your batches, by any teacher. " : ""}Assignments are submitted by students; class activities are scored in class.</div></div>
@@ -446,17 +612,24 @@
       <div class="card mb"><div class="filters">
         <select id="fb">${batchOptions(qs.get("batch_id"), true)}</select>
         <select id="fk"><option value="">All types</option><option value="assignment" ${qs.get("kind") === "assignment" ? "selected" : ""}>Assignments</option><option value="class_activity" ${qs.get("kind") === "class_activity" ? "selected" : ""}>Class activities</option></select>
-        ${S.user.role === "faculty" ? "" : `<label class="check"><input type="checkbox" id="fm" ${qs.get("mine") ? "checked" : ""}> Only mine</label>`}<span class="spacer"></span><span class="small muted">${list.length} ${list.length === 1 ? "task" : "tasks"}</span>
+        ${S.user.role === "faculty" ? "" : `<label class="check"><input type="checkbox" id="fm" ${qs.get("mine") ? "checked" : ""}> Only mine</label>`}<span class="spacer"></span><span class="small muted" id="taskCount">${list.length}${hasMore ? "+" : ""} ${list.length === 1 ? "task" : "tasks"}</span>
       </div></div>
-      <div class="card"><div class="tablewrap"><table><thead><tr><th>Title</th><th>Type</th><th>Batch</th><th>Given by</th><th>Date</th><th>Due</th><th class="num">Submitted</th><th class="num">Evaluated</th><th></th></tr></thead><tbody>
-        ${list.map((t) => {
-          const needs = t.kind === "assignment" ? t.submitted - t.evaluated : (t.evaluated ? 0 : 1);
-          return `<tr><td><a href="#/task/${t.id}">${esc(t.title)}</a></td><td>${badge(t.kind)}</td><td>${esc(t.batch_name)}</td><td>${esc(t.created_by_name)}</td>
-          <td>${fmtDate(t.assigned_on)}</td><td>${t.due_date ? fmtDT(t.due_date) : "–"}</td>
-          <td class="num">${t.kind === "assignment" ? `${t.submitted}/${t.roster}` : "in class"}</td><td class="num">${t.evaluated}/${t.kind === "assignment" ? t.submitted : t.roster}</td>
-          <td>${needs > 0 ? `<a class="btn primary" href="#/task/${t.id}">Evaluate${t.kind === "assignment" ? ` (${needs})` : ""}</a>` : ""}</td></tr>`;
-        }).join("") || `<tr><td colspan="9">${emptyState("No tasks match these filters.", "tasks")}</td></tr>`}
-      </tbody></table></div></div>`;
+      <div class="card"><div class="tablewrap scrollbox" id="taskBox"><table><thead><tr><th>Title</th><th>Type</th><th>Batch</th><th>Given by</th><th>Date</th><th>Due</th><th class="num">Submitted</th><th class="num">Evaluated</th><th></th></tr></thead><tbody id="taskRows">
+        ${list.map(taskRow).join("") || `<tr><td colspan="9">${emptyState("No tasks match these filters.", "tasks")}</td></tr>`}
+      </tbody></table></div>
+      ${hasMore ? `<div class="lb-toggle"><button class="sm" id="moreTasks">${icon("down")}<span>Load 100 more</span></button></div>` : ""}
+      ${scrollMore("taskBox", list.length, "tasks")}</div>`;
+    fitScrollBox("taskBox");
+    let shown = list.length;
+    $("#moreTasks") && ($("#moreTasks").onclick = (e) => busy(e.currentTarget, async () => {
+      const p = new URLSearchParams(params); p.set("offset", shown); p.set("limit", 101);
+      const more = await api("/api/tasks?" + p);
+      $("#taskRows").insertAdjacentHTML("beforeend", more.slice(0, 100).map(taskRow).join(""));
+      shown += Math.min(100, more.length);
+      $("#taskCount").textContent = `${shown} tasks`;
+      if (more.length <= 100) e.currentTarget.closest(".lb-toggle").remove();
+      fitScrollBox("taskBox");
+    }));
     const apply = () => {
       const p = new URLSearchParams();
       if ($("#fb").value) p.set("batch_id", $("#fb").value);
@@ -545,10 +718,11 @@
     const status = (t) => t.kind === "class_activity" ? (t.my_score !== null ? "evaluated" : t.evaluated ? "absent" : "not_yet_held")
       : t.my_score !== null ? "evaluated" : t.my_submitted_at ? "awaiting_evaluation" : (t.due_date && t.due_date < new Date().toISOString().replace("T", " ") ? "missed" : "pending");
     main.innerHTML = `<div class="head"><div><h1>My tasks</h1><div class="muted">${esc(S.user.batch_name)} · ${list.length} tasks</div></div></div>
-      <div class="card"><div class="tablewrap"><table><thead><tr><th>Title</th><th>Type</th><th>Given by</th><th>Due</th><th>Status</th><th class="num">Score</th></tr></thead><tbody>
+      <div class="card"><div class="tablewrap scrollbox" id="taskBox"><table><thead><tr><th>Title</th><th>Type</th><th>Given by</th><th>Due</th><th>Status</th><th class="num">Score</th></tr></thead><tbody>
       ${list.map((t) => `<tr><td><a href="#/task/${t.id}">${esc(t.title)}</a></td><td>${badge(t.kind)}</td><td>${esc(t.created_by_name)}</td><td>${t.due_date ? fmtDT(t.due_date) : "in class"}</td>
         <td>${badge(status(t))}</td><td class="num">${t.my_score !== null ? `${num(t.my_score)}/${num(t.max_score)}` : "–"}</td></tr>`).join("") || `<tr><td colspan="6">${emptyState("No tasks yet.", "tasks")}</td></tr>`}
-      </tbody></table></div></div>`;
+      </tbody></table></div>${scrollMore("taskBox", list.length, "tasks")}</div>`;
+    fitScrollBox("taskBox");
   }
 
   function studentTask(main, t) {
@@ -787,17 +961,26 @@
       students: S.user.role === "mentor" ? "Students in the batches you mentor and the batches you teach." : "Students in the batches you teach.",
     }[kind] || "";
     const qs = new URLSearchParams(location.hash.split("?")[1] || "");
-    const bid = qs.get("batch_id") || "";
-    const r = await api(`/api/reports/${kind}${bid && def.filter ? "?batch_id=" + bid : ""}`);
+    const bid = qs.get("batch_id") || "", rq = qs.get("q") || "", rpage = Math.max(1, +qs.get("page") || 1);
+    const rp = new URLSearchParams();
+    if (bid && def.filter) rp.set("batch_id", bid);
+    if (kind === "students") { rp.set("page", rpage); rp.set("per", 50); if (rq) rp.set("q", rq); }
+    const r = await api(`/api/reports/${kind}${rp.toString() ? "?" + rp : ""}`);
     main.innerHTML = `
       <div class="head"><div><h1>Reports</h1><div class="muted"><span class="live-dot"></span>Always current, nothing to generate · as of ${fmtDT(r.generated_at)}</div></div>
-        <div class="row noprint"><a class="btn" href="/api/reports/${kind}.csv?token=${encodeURIComponent(S.token)}${bid && def.filter ? "&batch_id=" + bid : ""}">${icon("download")}Excel / CSV</a><button onclick="window.print()">${icon("printer")}Print / PDF</button></div></div>
+        <div class="row noprint"><a class="btn" href="/api/reports/${kind}.csv${bid && def.filter ? "?batch_id=" + bid : ""}">${icon("download")}Excel / CSV</a><button data-print>${icon("printer")}Print / PDF</button></div></div>
       <div class="tabs noprint">${kinds.map((k) => `<a href="#/reports/${k}" class="${k === kind ? "active" : ""}">${own && (k === "faculty" || k === "mentors") ? "My " + REPORT_DEFS[k].title.replace(" report", "").toLowerCase() + " report" : REPORT_DEFS[k].title.replace(" report", "")}</a>`).join("")}</div>
       <div class="card"><div class="row mb"><div><h2 style="margin:0 0 2px">${def.title}</h2><div class="small muted">${scopeNote ? `<b>${scopeNote}</b> ` : ""}${def.desc}</div></div><span class="spacer"></span>
+        ${kind === "students" ? `<input id="rq" type="search" class="noprint" placeholder="Search name or roll number" style="width:auto;min-width:220px" value="${esc(rq)}">` : ""}
         ${def.filter ? `<select id="rb" style="width:auto;min-width:200px" class="noprint">${batchOptions(bid, true)}</select>` : ""}</div>
         <div class="tablewrap"><table><thead><tr>${def.cols.map((c) => `<th class="${c[2] ? "num" : ""}">${c[0]}</th>`).join("")}</tr></thead>
-        <tbody>${r.rows.map((row) => `<tr>${def.cols.map((c) => `<td class="${c[2] ? "num" : ""}">${c[1](row)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${def.cols.length}">${emptyState("No data in your scope yet.", "chart")}</td></tr>`}</tbody></table></div></div>`;
-    $("#rb") && ($("#rb").onchange = (e) => { location.hash = `#/reports/${kind}` + (e.target.value ? "?batch_id=" + e.target.value : ""); });
+        <tbody>${r.rows.map((row) => `<tr>${def.cols.map((c) => `<td class="${c[2] ? "num" : ""}">${c[1](row)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${def.cols.length}">${emptyState(rq ? "No students match." : "No data in your scope yet.", "chart")}</td></tr>`}</tbody></table></div>
+        ${r.total !== undefined ? `<div class="noprint">${pagerHtml(r.total, r.page, r.per, "students")}</div>` : ""}</div>`;
+    const go = (o) => { const n = new URLSearchParams({ ...(bid ? { batch_id: bid } : {}), ...(rq ? { q: rq } : {}), ...o }); [...n.keys()].forEach((k) => !n.get(k) && n.delete(k)); location.hash = `#/reports/${kind}` + (n.toString() ? "?" + n : ""); };
+    $("#rb") && ($("#rb").onchange = (e) => go({ batch_id: e.target.value, page: "" }));
+    $("#rq") && ($("#rq").oninput = debounce((e) => go({ q: e.target.value.trim(), page: "" }), 500));
+    $$("[data-page]", main).forEach((b) => b.onclick = () => go({ page: b.dataset.page }));
+    if (rq && $("#rq")) { const i = $("#rq"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
   }
 
   // ------------------------------------------------------------ voice assistant
@@ -860,7 +1043,7 @@
         <button class="mic" id="mic" title="Tap to speak" aria-label="Tap to speak">${icon("mic")}</button>
         <form id="qf" style="flex:1;display:flex;gap:8px;min-width:240px"><input id="q" placeholder="${SR ? "Listening fills this in… or type here" : "Voice needs Chrome or Edge - type your question"}" autocomplete="off"><button class="primary">Ask</button></form>
       </div>
-      <div class="chips" style="margin-top:14px">${["Who is the best student in Skillage?", "Best offline student", "Top students in FSD Online 1", "Students at risk in Data Science", "Tell me about Diya Chopra", "Pending evaluations", "How is Ravi Shankar doing?", "Tell me about mentor Suresh Babu", "What is the schedule today?", "How is the Digital Marketing department?"].map((q) => `<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
+      <div class="chips" style="margin-top:14px">${["Who is the best student in Skillage?", "Best offline student", "Top students in DM Online 1", "Students at risk in Accounting", "Tell me about Diya Chopra", "Pending evaluations", "How is Ravi Shankar doing?", "Tell me about mentor Suresh Babu", "What is the schedule today?", "How is the Accounting department?"].map((q) => `<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
     renderChat();
     $$(".chips > [data-q]", main).forEach((b) => b.onclick = () => askQ(b.dataset.q));
     $("#spk").onchange = (e) => { speakOn = e.target.checked; try { localStorage.setItem("sk_speak", speakOn ? "1" : "0"); } catch (x) {} if (!speakOn) speechSynthesis.cancel(); };
@@ -1122,10 +1305,10 @@
     const count = edit ? (b.students ?? (S.meta.batches.find((x) => x.id === b.id) || {}).students ?? 0) : 0;
     modal(`<h2>${edit ? "Edit " + esc(b.name) : "Create batch"}</h2><form id="bmf" novalidate>
       <div class="form-grid">
-        <div class="field" style="grid-column:1/-1"><label>Batch name</label><input name="name" required value="${esc(b?.name || "")}" placeholder="e.g. FSD Online 3"></div>
+        <div class="field" style="grid-column:1/-1"><label>Batch name</label><input name="name" required value="${esc(b?.name || "")}" placeholder="e.g. DM Online 2"></div>
         <div class="field"><label>Department</label><select name="department_id" required>${deptOptions(b?.department_id || "")}</select></div>
         <div class="field"><label>Mode</label><div class="seg" id="modeSeg"><button type="button" data-m="offline">${icon("users")}Offline</button><button type="button" data-m="online">${icon("spark")}Online</button></div>
-          <input type="hidden" name="mode" value="${esc(b?.mode || "offline")}"></div>
+          <input type="hidden" name="mode" value="${esc(b?.mode || "offline")}"><div class="small muted" id="modeNote" style="margin-top:4px"></div></div>
         <div class="field" style="grid-column:1/-1"><label>Active class days</label>
           <div class="daypick" id="days">${DAYS.map((d, i) => `<label><input type="checkbox" value="${i}" ${days0.includes(i) ? "checked" : ""}><span>${d}</span></label>`).join("")}</div>
           <div class="small muted" style="margin-top:4px"><a href="#" data-preset="0,1,2,3,4">Mon–Fri</a> · <a href="#" data-preset="0,1,2,3,4,5">Mon–Sat</a> · <a href="#" data-preset="5,6">Weekends</a></div></div>
@@ -1159,7 +1342,14 @@
       $("#subjIn", bg).onkeydown = (e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addSubj(); } };
       $("#subjIn", bg).onchange = addSubj;
       $("#subjBox", bg).onclick = () => $("#subjIn", bg).focus();
-      f.department_id.onchange = sugg; sugg(); drawSubj();
+      const syncModes = () => {
+        const dep = S.meta.departments.find((x) => String(x.id) === f.department_id.value);
+        const ok = String(dep?.modes || "online,offline").split(",");
+        $$("#modeSeg button", bg).forEach((x) => { const allowed = ok.includes(x.dataset.m); x.disabled = !allowed; x.title = allowed ? "" : `${dep ? dep.name : "This department"} doesn't run ${x.dataset.m} batches`; });
+        if (!ok.includes(f.mode.value)) setMode(ok[0]);
+        $("#modeNote", bg).textContent = ok.length === 1 ? `${dep.name} runs ${ok[0]} batches only.` : "";
+      };
+      f.department_id.onchange = () => { sugg(); syncModes(); }; sugg(); syncModes(); drawSubj();
       $("#cx", bg).onclick = close;
       f.onsubmit = (e) => {
         e.preventDefault(); addSubj();
@@ -1219,9 +1409,13 @@
     modal(`<h2>${d ? "Edit department" : "Add department"}</h2><form id="dmf">
       <div class="field"><label>Department name</label><input name="name" required value="${esc(d?.name || "")}" placeholder="e.g. Cloud Computing"></div>
       <div class="field"><label>Short code</label><input name="code" required maxlength="6" value="${esc(d?.code || "")}" placeholder="e.g. CC (used in roll numbers)"></div>
+      <div class="field"><label>Batch modes this department runs</label><div class="daypick" id="dmodes">${["online", "offline"].map((m) => `<label><input type="checkbox" value="${m}" ${String(d?.modes || "online,offline").split(",").includes(m) ? "checked" : ""}><span>${m === "online" ? "Online" : "Offline"}</span></label>`).join("")}</div>
+        <div class="small muted" style="margin-top:4px">New batches in this department can only use these modes.</div></div>
       <div class="modal-actions"><button type="button" id="cx">Cancel</button><button class="primary">${icon("check")}${d ? "Save" : "Add department"}</button></div></form>`, (bg, close) => {
       $("#cx", bg).onclick = close;
       adminForm(bg, "#dmf", async (v) => {
+        v.modes = $$("#dmodes input", bg).filter((c) => c.checked).map((c) => c.value);
+        if (!v.modes.length) return toast("Pick at least one mode.", "error");
         await api(d ? "/api/departments/" + d.id : "/api/departments", { method: d ? "PUT" : "POST", body: v }); close(); changed(d ? "Department updated" : `${v.name} added`);
       });
     }, "sm");
@@ -1235,12 +1429,25 @@
           <div class="field"><label>Batch for rows without one</label><select name="batch_id"><option value="">None (batch column required)</option>${batchOptions()}</select></div>
           <div class="field"><label>Password for everyone (optional)</label><input name="password" placeholder="Blank = a different one each"></div>
         </div>
-        <div class="field"><label>Rows</label><textarea name="csv" required rows="8" style="font-family:ui-monospace,Consolas,monospace;font-size:12px" placeholder="name,email,batch\nRiya Sen,riya@student.skillage.in,FSD Online 1\nAmit Roy,amit@student.skillage.in"></textarea></div>
+        <div class="field"><label>Rows</label><textarea name="csv" required rows="8" style="font-family:ui-monospace,Consolas,monospace;font-size:12px" placeholder="name,email,batch\nRiya Sen,riya@student.skillage.in,DM Online 1\nAmit Roy,amit@student.skillage.in"></textarea></div>
         <div id="imr"></div>
         <div class="modal-actions"><button type="button" id="cx">Close</button><button class="primary" id="imgo">${icon("download")}Import</button></div></form>`, (bg, close) => {
       $("#cx", bg).onclick = close;
       adminForm(bg, "#imf", async (v) => {
-        const r = await api("/api/users/import", { method: "POST", body: { ...v, csv: v.csv.replace(/\t/g, ",") } });
+        // send 50 rows per request (each new account's password takes real time to secure),
+        // with a progress bar, so a list of 1,000 never hits the hosting time limit
+        const all = v.csv.replace(/\t/g, ",").split(/\r?\n/);
+        const header = all.length && /^\s*name\s*,/i.test(all[0]) ? 1 : 0;
+        const lines = all.slice(header);
+        const CHUNK = 50, r = { created: [], errors: [] };
+        const total = lines.filter((x) => x.trim()).length;
+        $("#imr", bg).innerHTML = `<div class="progress mb"><i style="width:0%"></i></div><div class="small muted mb" id="imp-n">Importing 0 of ${total}…</div>`;
+        for (let i = 0; i < lines.length; i += CHUNK) {
+          const part = await api("/api/users/import", { method: "POST", body: { ...v, csv: lines.slice(i, i + CHUNK).join("\n"), line_offset: i + header } });
+          r.created.push(...part.created); r.errors.push(...part.errors);
+          const done = Math.min(total, r.created.length + r.errors.length);
+          if ($(".progress i", bg)) { $(".progress i", bg).style.width = `${total ? (100 * done / total) : 100}%`; $("#imp-n", bg).textContent = `Importing ${done} of ${total}…`; }
+        }
         if (r.created.length) S.meta = await api("/api/meta");
         const csv = "name,email,roll_no,password\n" + r.created.map((c) => [c.name, c.email, c.roll_no, c.password].join(",")).join("\n");
         $("#imr", bg).innerHTML = `<div class="${r.errors.length ? "warnbox" : "infobox"} mb"><b>${r.created.length} added</b>${r.errors.length ? `, ${r.errors.length} skipped:` : "."}
@@ -1343,35 +1550,39 @@
   }
 
   async function manageStudents(main, head) {
-    const list = await api("/api/admin/users?kind=students");
     const qs = new URLSearchParams(location.hash.split("?")[1] || "");
     main.innerHTML = head(`<button id="imp">${icon("download")}Import</button><button class="primary" id="add">${icon("plus")}Add student</button>`) + `
       <div class="card mb"><div class="filters">
         <input id="q" type="search" placeholder="Search name, email or roll number" style="max-width:300px" value="${esc(qs.get("q") || "")}">
         <select id="fb">${batchOptions(qs.get("batch_id") || "", true)}</select>
         <div class="seg" id="fs"><button data-s="1" class="on">Active</button><button data-s="0">Inactive</button><button data-s="">All</button></div>
-        <span class="spacer"></span><span class="small muted" id="cnt"></span></div></div>
-      <div class="card"><div class="tablewrap"><table><thead><tr><th>Student</th><th>Roll no.</th><th>Batch</th><th>Phone</th><th>Status</th><th class="num">Actions</th></tr></thead><tbody id="tb"></tbody></table></div></div>`;
-    let status = "1";
-    const draw = () => {
-      const q = $("#q").value.trim().toLowerCase(), bid = $("#fb").value;
-      const rowsF = list.filter((s) => (!bid || String(s.batch_id) === bid) && (status === "" || String(s.active) === status) &&
-        (!q || (s.name + " " + s.email + " " + s.roll_no).toLowerCase().includes(q)));
-      $("#cnt").textContent = `${rowsF.length} of ${list.length} students`;
-      $("#tb").innerHTML = rowsF.map((s) => `<tr><td><a href="#/student/${s.id}">${esc(s.name)}</a><div class="small muted">${esc(s.email)}</div></td>
+        </div></div>
+      <div class="card"><div class="tablewrap"><table><thead><tr><th>Student</th><th>Roll no.</th><th>Batch</th><th>Phone</th><th>Status</th><th class="num">Actions</th></tr></thead><tbody id="tb"><tr><td colspan="6"><div class="skel" style="height:120px"></div></td></tr></tbody></table></div><div id="pg"></div></div>`;
+    let status = "1", page = 1, seq = 0;
+    const load = async () => {
+      const mine = ++seq;
+      const p = new URLSearchParams({ kind: "students", page, per: 50, status });
+      if ($("#q").value.trim()) p.set("q", $("#q").value.trim());
+      if ($("#fb").value) p.set("batch_id", $("#fb").value);
+      const r = await api("/api/admin/users?" + p);
+      if (mine !== seq || !$("#tb")) return;  // a newer search already started
+      const by = Object.fromEntries(r.items.map((s) => [s.id, s]));
+      $("#tb").innerHTML = r.items.map((s) => `<tr><td><a href="#/student/${s.id}">${esc(s.name)}</a><div class="small muted">${esc(s.email)}</div></td>
         <td>${esc(s.roll_no)}</td><td>${esc(s.batch_name)} ${badge(s.mode)}</td><td>${esc(s.phone || "–")}</td><td>${statusBadge(s.active)}</td>
         <td class="num"><div class="acts"><button class="sm" data-e="${s.id}">Edit</button><button class="sm ghost" data-p="${s.id}" title="Reset password">Password</button><button class="sm ghost ${s.active ? "danger" : ""}" data-a="${s.id}">${s.active ? "Deactivate" : "Reactivate"}</button></div></td></tr>`).join("")
-        || `<tr><td colspan="6">${emptyState(list.length ? "No students match." : "No students yet. Add one or import a list.", "cap")}</td></tr>`;
-      const by = Object.fromEntries(list.map((s) => [s.id, s]));
-      $$("[data-e]").forEach((b) => b.onclick = () => studentModal(by[b.dataset.e]));
-      $$("[data-p]").forEach((b) => b.onclick = () => resetPassword(by[b.dataset.p]));
-      $$("[data-a]").forEach((b) => b.onclick = () => toggleActive({ ...by[b.dataset.a], role: "student" }));
+        || `<tr><td colspan="6">${emptyState(r.total || $("#q").value ? "No students match." : "No students yet. Add one or import a list.", "cap")}</td></tr>`;
+      $("#pg").innerHTML = pagerHtml(r.total, r.page, r.per, "students");
+      $$("#pg [data-page]").forEach((b) => b.onclick = () => { page = +b.dataset.page; load(); });
+      $$("[data-e]", main).forEach((b) => b.onclick = () => studentModal(by[b.dataset.e]));
+      $$("[data-p]", main).forEach((b) => b.onclick = () => resetPassword(by[b.dataset.p]));
+      $$("[data-a]", main).forEach((b) => b.onclick = () => toggleActive({ ...by[b.dataset.a], role: "student" }));
     };
-    $("#q").oninput = draw; $("#fb").onchange = draw;
-    $$("#fs button").forEach((b) => b.onclick = () => { status = b.dataset.s; $$("#fs button").forEach((x) => x.classList.toggle("on", x === b)); draw(); });
+    $("#q").oninput = debounce(() => { page = 1; load(); });
+    $("#fb").onchange = () => { page = 1; load(); };
+    $$("#fs button").forEach((b) => b.onclick = () => { status = b.dataset.s; page = 1; $$("#fs button").forEach((x) => x.classList.toggle("on", x === b)); load(); });
     $("#add").onclick = () => studentModal(null, $("#fb").value);
     $("#imp").onclick = () => importModal();
-    draw();
+    load();
   }
 
   async function manageStaff(main, head) {
@@ -1455,11 +1666,11 @@
   async function manageDepartments(main, head) {
     const [staff, batches] = await Promise.all([api("/api/admin/users?kind=staff"), api("/api/admin/batches")]);
     main.innerHTML = head(`<button class="primary" id="add">${icon("plus")}Add department</button>`) + `
-      <div class="card"><div class="tablewrap"><table><thead><tr><th>Department</th><th>Code</th><th class="num">Batches</th><th class="num">Students</th><th class="num">Staff</th><th>Head</th><th class="num">Actions</th></tr></thead><tbody>
+      <div class="card"><div class="tablewrap"><table><thead><tr><th>Department</th><th>Code</th><th>Modes</th><th class="num">Batches</th><th class="num">Students</th><th class="num">Staff</th><th>Head</th><th class="num">Actions</th></tr></thead><tbody>
       ${S.meta.departments.map((d) => {
         const bs = batches.filter((b) => b.department_id === d.id), st = staff.filter((s) => s.department_id === d.id && s.active);
         const headU = st.find((s) => s.role === "dept_head");
-        return `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.code)}</td><td class="num">${bs.length}</td><td class="num">${bs.reduce((a, b) => a + b.students, 0)}</td><td class="num">${st.length}</td>
+        return `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.code)}</td><td>${String(d.modes || "online,offline").split(",").map((m) => badge(m)).join(" ")}</td><td class="num">${bs.length}</td><td class="num">${bs.reduce((a, b) => a + b.students, 0)}</td><td class="num">${st.length}</td>
           <td>${headU ? esc(headU.name) : '<span class="warn-text">None</span>'}</td>
           <td class="num"><div class="acts"><button class="sm" data-e="${d.id}">Edit</button>${bs.length || st.length ? "" : `<button class="sm ghost danger" data-d="${d.id}">Delete</button>`}</div></td></tr>`;
       }).join("") || `<tr><td colspan="7">${emptyState("No departments yet.", "dashboard")}</td></tr>`}
@@ -1491,9 +1702,27 @@
           <div class="field"><label>At-risk below</label><input name="at_risk_below" type="number" value="${s.at_risk_below}"></div>
           <div class="field"><label>Institute name</label><input name="institute_name" value="${esc(s.institute_name)}"></div>
           <div class="field"><label>Refer &amp; Earn reward (₹)</label><input name="referral_reward" type="number" min="0" step="100" value="${esc(s.referral_reward ?? 1000)}"></div>
+          <div class="field"><label>Voice questions per person per day</label><input name="ai_daily_limit" type="number" min="0" step="10" value="${esc(s.ai_daily_limit ?? 100)}"><div class="small muted" style="margin-top:4px">0 = no limit</div></div>
         </div><button class="primary">${icon("check")}Save settings</button></form></div>
-      <div class="card"><div class="card-h"><h2>${icon("mic")}Voice assistant audit log</h2></div><div class="tablewrap" style="max-height:480px"><table><thead><tr><th>When</th><th>Who</th><th>Question</th></tr></thead><tbody>
-        ${log.map((l) => `<tr><td class="small">${fmtDT(l.created_at)}</td><td>${esc(l.user_name)}</td><td>${esc(l.question)}</td></tr>`).join("") || '<tr><td colspan="3" class="empty">No questions yet.</td></tr>'}</tbody></table></div></div></div>`;
+      <div class="card"><div class="card-h"><h2>${icon("mic")}Voice assistant log</h2></div><div class="tablewrap" style="max-height:480px"><table><thead><tr><th>When</th><th>Who</th><th>Question</th></tr></thead><tbody>
+        ${log.map((l) => `<tr><td class="small">${fmtDT(l.created_at)}</td><td>${esc(l.user_name)}</td><td>${esc(l.question)}</td></tr>`).join("") || '<tr><td colspan="3" class="empty">No questions yet.</td></tr>'}</tbody></table></div></div></div>
+      <div class="card" style="margin-top:18px"><div class="card-h"><h2>${icon("shield")}Activity log</h2><span class="small muted">Every change made by staff: who, what, when and from where.</span><span class="spacer"></span>
+        <input id="aq" type="search" placeholder="Search action or person" style="width:auto;min-width:220px"></div>
+        <div class="tablewrap"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Details</th><th>From</th></tr></thead><tbody id="atb"></tbody></table></div><div id="apg"></div></div>`;
+    let apage = 1;
+    const loadAudit = async () => {
+      const p = new URLSearchParams({ page: apage }); if ($("#aq").value.trim()) p.set("q", $("#aq").value.trim());
+      const r = await api("/api/admin/audit?" + p);
+      if (!$("#atb")) return;
+      $("#atb").innerHTML = r.items.map((a) => `<tr><td class="small">${fmtDT(a.created_at)}</td><td>${esc(a.user_name || "–")}${a.user_role ? " " + roleBadge(a.user_role) : ""}</td>
+        <td><b>${esc(label(a.action))}</b><div class="small muted">${esc(a.target || "")}</div></td>
+        <td class="small muted" style="max-width:360px;overflow-wrap:anywhere">${esc((a.detail || "").slice(0, 160))}</td><td class="small muted">${esc(a.ip || "")}</td></tr>`).join("")
+        || `<tr><td colspan="5">${emptyState("No changes recorded yet.", "shield")}</td></tr>`;
+      $("#apg").innerHTML = pagerHtml(r.total, r.page, r.per, "changes");
+      $$("#apg [data-page]").forEach((b) => b.onclick = () => { apage = +b.dataset.page; loadAudit(); });
+    };
+    $("#aq").oninput = debounce(() => { apage = 1; loadAudit(); });
+    loadAudit();
     $("#sf").onsubmit = (e) => {
       e.preventDefault();
       busy(e.submitter, async () => {
@@ -1501,6 +1730,27 @@
       });
     };
   }
+
+  // installable app (PWA): the service worker keeps the app shell for quick reopening
+  if ("serviceWorker" in navigator && location.protocol !== "file:") {
+    window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+  }
+
+  // light auto-refresh: every minute, if the dashboard is open and the person isn't busy with it,
+  // re-check its data and redraw only when something actually changed (new announcement, scores...)
+  const dashSig = (d) => JSON.stringify([d.stats || (d.me && [d.me.composite, d.me.tasks.length]), (d.announcements || []).map((a) => a.id), (d.upcoming || []).length]);
+  setInterval(async () => {
+    if (document.hidden || !S.user || S.user.must_change_password || $(".modal-bg")) return;
+    if (!/^(#\/dashboard)?$/.test((location.hash || "").split("?")[0])) return;
+    const el = document.activeElement;
+    if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+    try {
+      const d = await api("/api/dashboard");
+      const sig = dashSig(d);
+      if (S.dashSig && sig !== S.dashSig) { const y = scrollY; await route(); scrollTo(0, y); }
+      S.dashSig = sig;
+    } catch (e) { /* offline or signed out: try again next minute */ }
+  }, 60000);
 
   boot();
 })();

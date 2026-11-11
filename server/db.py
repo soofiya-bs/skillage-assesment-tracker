@@ -65,7 +65,7 @@ def _plain(v):
 
 
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
-_ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events",
+_ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
@@ -178,20 +178,33 @@ PG_SCHEMA = """
 -- SQLite-compatible helpers so the same query text works on both databases
 CREATE OR REPLACE FUNCTION datetime(a text, b text) RETURNS text LANGUAGE sql STABLE AS
   $f$ SELECT to_char(now() AT TIME ZONE __TZ__, 'YYYY-MM-DD HH24:MI:SS') $f$;
-CREATE OR REPLACE FUNCTION julianday(a text) RETURNS double precision LANGUAGE sql IMMUTABLE AS
+CREATE OR REPLACE FUNCTION julianday(a text) RETURNS double precision LANGUAGE sql STABLE AS
   $f$ SELECT extract(epoch FROM a::timestamp) / 86400.0 + 2440587.5 $f$;
 CREATE OR REPLACE FUNCTION sk_bool_add(acc bigint, v boolean) RETURNS bigint LANGUAGE sql IMMUTABLE AS
   $f$ SELECT acc + CASE WHEN v THEN 1 ELSE 0 END $f$;
 CREATE OR REPLACE AGGREGATE sum(boolean) (SFUNC = sk_bool_add, STYPE = bigint, INITCOND = '0');
 
 CREATE TABLE IF NOT EXISTS departments (
-    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE);
+    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE,
+    modes TEXT NOT NULL DEFAULT 'online,offline');
+ALTER TABLE departments ADD COLUMN IF NOT EXISTS modes TEXT NOT NULL DEFAULT 'online,offline';
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student')),
     department_id BIGINT REFERENCES departments(id), phone TEXT,
-    active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (__NOW__));
+    active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (__NOW__),
+    must_change_password INTEGER NOT NULL DEFAULT 0);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS login_attempts (key TEXT NOT NULL, at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_login_attempts ON login_attempts(key, at);
+CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+    expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id BIGSERIAL PRIMARY KEY, user_id BIGINT REFERENCES users(id), action TEXT NOT NULL,
+    target TEXT, detail TEXT, ip TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_log(created_at);
 CREATE TABLE IF NOT EXISTS batches (
     id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE,
     department_id BIGINT NOT NULL REFERENCES departments(id),
@@ -248,6 +261,39 @@ CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
 CREATE INDEX IF NOT EXISTS ix_events_start ON events(start_at);
 CREATE INDEX IF NOT EXISTS ix_enroll_batch ON enrollments(batch_id);
+CREATE INDEX IF NOT EXISTS ix_tasks_due ON tasks(due_date);
+
+-- Per-batch change counters (row 0 = scoring settings) and the saved per-batch scores,
+-- so only changed batches are recalculated and every server instance shares the results.
+CREATE TABLE IF NOT EXISTS batch_state (batch_id BIGINT PRIMARY KEY, version BIGINT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS batch_scores (batch_id BIGINT PRIMARY KEY, signature TEXT NOT NULL, data TEXT NOT NULL);
+CREATE OR REPLACE FUNCTION sk_bump_batch(b bigint) RETURNS void LANGUAGE sql AS
+  $f$ INSERT INTO batch_state(batch_id, version) VALUES (b, 1)
+      ON CONFLICT (batch_id) DO UPDATE SET version = batch_state.version + 1 $f$;
+CREATE OR REPLACE FUNCTION sk_tr_batch_col() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  -- tables with a batch_id column (tasks, enrollments)
+  IF TG_OP <> 'INSERT' THEN PERFORM sk_bump_batch(OLD.batch_id); END IF;
+  IF TG_OP <> 'DELETE' THEN PERFORM sk_bump_batch(NEW.batch_id); END IF;
+  RETURN NULL; END $f$;
+CREATE OR REPLACE FUNCTION sk_tr_submissions() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  IF TG_OP = 'DELETE' THEN PERFORM sk_bump_batch(batch_id) FROM tasks WHERE id = OLD.task_id;
+  ELSE PERFORM sk_bump_batch(batch_id) FROM tasks WHERE id = NEW.task_id; END IF;
+  RETURN NULL; END $f$;
+CREATE OR REPLACE FUNCTION sk_tr_users() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  PERFORM sk_bump_batch(batch_id) FROM enrollments WHERE student_id = NEW.id; RETURN NULL; END $f$;
+CREATE OR REPLACE FUNCTION sk_tr_batches() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  PERFORM sk_bump_batch(NEW.id); RETURN NULL; END $f$;
+CREATE OR REPLACE FUNCTION sk_tr_departments() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  PERFORM sk_bump_batch(id) FROM batches WHERE department_id = NEW.id; RETURN NULL; END $f$;
+CREATE OR REPLACE FUNCTION sk_tr_settings() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+  PERFORM sk_bump_batch(0); RETURN NULL; END $f$;
+CREATE OR REPLACE TRIGGER bs_tasks AFTER INSERT OR UPDATE OR DELETE ON tasks FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
+CREATE OR REPLACE TRIGGER bs_enrollments AFTER INSERT OR UPDATE OR DELETE ON enrollments FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
+CREATE OR REPLACE TRIGGER bs_submissions AFTER INSERT OR UPDATE OR DELETE ON submissions FOR EACH ROW EXECUTE FUNCTION sk_tr_submissions();
+CREATE OR REPLACE TRIGGER bs_users AFTER UPDATE ON users FOR EACH ROW EXECUTE FUNCTION sk_tr_users();
+CREATE OR REPLACE TRIGGER bs_batches AFTER UPDATE ON batches FOR EACH ROW EXECUTE FUNCTION sk_tr_batches();
+CREATE OR REPLACE TRIGGER bs_departments AFTER UPDATE ON departments FOR EACH ROW EXECUTE FUNCTION sk_tr_departments();
+CREATE OR REPLACE TRIGGER bs_settings AFTER INSERT OR UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION sk_tr_settings();
 CREATE INDEX IF NOT EXISTS ix_users_email_lower ON users(lower(email));
 
 -- a shared "data changed" counter, so the score cache refreshes on every server instance
@@ -270,7 +316,8 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS departments (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
-    code        TEXT NOT NULL UNIQUE
+    code        TEXT NOT NULL UNIQUE,
+    modes       TEXT NOT NULL DEFAULT 'online,offline'   -- batch modes this department runs
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -283,8 +330,22 @@ CREATE TABLE IF NOT EXISTS users (
     department_id INTEGER REFERENCES departments(id),
     phone         TEXT,
     active        INTEGER NOT NULL DEFAULT 1,
-    created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    must_change_password INTEGER NOT NULL DEFAULT 0   -- 1 after an admin sets/resets the password
 );
+
+-- failed logins and reset requests, for rate limiting (key = 'email:x' or 'ip:x')
+CREATE TABLE IF NOT EXISTS login_attempts (key TEXT NOT NULL, at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_login_attempts ON login_attempts(key, at);
+-- one-time password reset links (only a hash of the token is stored)
+CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+    expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+-- who changed what, for admins
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), action TEXT NOT NULL,
+    target TEXT, detail TEXT, ip TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_log(created_at);
 
 CREATE TABLE IF NOT EXISTS batches (
     id            INTEGER PRIMARY KEY,
@@ -429,6 +490,47 @@ CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student     ON submissions(student_id);
 CREATE INDEX IF NOT EXISTS ix_events_start    ON events(start_at);
 CREATE INDEX IF NOT EXISTS ix_enroll_batch    ON enrollments(batch_id);
+CREATE INDEX IF NOT EXISTS ix_tasks_due       ON tasks(due_date);
+
+-- Per-batch change counters: scores are recalculated only for batches whose counter moved.
+-- Row 0 is the global counter (scoring settings).
+CREATE TABLE IF NOT EXISTS batch_state (batch_id INTEGER PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS batch_scores (batch_id INTEGER PRIMARY KEY, signature TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS bs_tasks_i AFTER INSERT ON tasks BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_tasks_u AFTER UPDATE ON tasks BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1;
+  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_tasks_d AFTER DELETE ON tasks BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_sub_i AFTER INSERT ON submissions BEGIN
+  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM tasks WHERE id = NEW.task_id
+    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_sub_u AFTER UPDATE ON submissions BEGIN
+  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM tasks WHERE id = NEW.task_id
+    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_sub_d AFTER DELETE ON submissions BEGIN
+  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM tasks WHERE id = OLD.task_id
+    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_enr_i AFTER INSERT ON enrollments BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_enr_u AFTER UPDATE ON enrollments BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1;
+  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_enr_d AFTER DELETE ON enrollments BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_users_u AFTER UPDATE ON users BEGIN
+  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM enrollments WHERE student_id = NEW.id
+    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_batches_u AFTER UPDATE ON batches BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_depts_u AFTER UPDATE ON departments BEGIN
+  INSERT INTO batch_state(batch_id, version) SELECT id, 1 FROM batches WHERE department_id = NEW.id
+    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_settings_i AFTER INSERT ON settings BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (0, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_settings_u AFTER UPDATE ON settings BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (0, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
 
 -- ---------------------------------------------------------------------
 -- Live view: one row per (task x enrolled student). All reports read from
@@ -486,6 +588,8 @@ DEFAULT_SETTINGS = {
     "institute_name": "Skillage",
     # Refer & Earn reward (in rupees) credited when a referred friend enrols.
     "referral_reward": "1000",
+    # Voice assistant questions per person per day (0 = unlimited).
+    "ai_daily_limit": "100",
 }
 
 
@@ -494,6 +598,59 @@ def connect():
     if using_postgres():
         return PgConn(database_url())
     return connect_sqlite()
+
+
+_pool, _pool_lock = [], threading.Lock()
+_POOL_MAX = 4
+
+
+def acquire():
+    """A connection for one request. Postgres connections are reused between requests
+    (opening one costs a TLS handshake); SQLite connections are cheap and per request."""
+    if not using_postgres():
+        return connect_sqlite()
+    import time as _t
+    while True:
+        with _pool_lock:
+            c = _pool.pop() if _pool else None
+        if c is None:
+            return PgConn(database_url())
+        if c._c.closed or c._c.broken:
+            continue
+        if _t.monotonic() - getattr(c, "_last", 0) > 60:  # idle a while: make sure it's still alive
+            try:
+                c._c.execute("SELECT 1")
+                c._c.rollback()
+            except Exception:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                continue
+        return c
+
+
+def release(c):
+    if not isinstance(c, PgConn):
+        c.close()
+        return
+    import time as _t
+    try:
+        c.rollback()  # end whatever the request left open
+    except Exception:
+        try:
+            c.close()
+        except Exception:
+            pass
+        return
+    if c._c.closed or c._c.broken:
+        return
+    c._last = _t.monotonic()
+    with _pool_lock:
+        if len(_pool) < _POOL_MAX:
+            _pool.append(c)
+            return
+    c.close()
 
 
 def connect_sqlite(path=None):
@@ -535,6 +692,12 @@ def init_db(conn=None):
         cols = {r[1] for r in conn.execute("PRAGMA table_info(batches)")}
         if "class_days" not in cols:
             conn.execute("ALTER TABLE batches ADD COLUMN class_days TEXT")
+        dcols = {r[1] for r in conn.execute("PRAGMA table_info(departments)")}
+        if "modes" not in dcols:
+            conn.execute("ALTER TABLE departments ADD COLUMN modes TEXT NOT NULL DEFAULT 'online,offline'")
+        ucols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+        if "must_change_password" not in ucols:
+            conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
     conn.executescript(SCHEMA)
     for k, v in DEFAULT_SETTINGS.items():
         conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))

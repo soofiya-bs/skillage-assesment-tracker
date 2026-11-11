@@ -26,7 +26,7 @@ SERIAL_TABLES = [t for t in TABLES if t in db._ID_TABLES]
 
 def _reset(pg):
     pg.execute("DROP VIEW IF EXISTS v_student_task")
-    for t in reversed(TABLES + ["sessions", "app_state"]):
+    for t in reversed(TABLES + ["sessions", "app_state", "batch_state", "batch_scores"]):
         pg.execute(f"DROP TABLE IF EXISTS {t} CASCADE")
     pg.commit()
 
@@ -45,6 +45,9 @@ def copy(sqlite_path, url, reset=False, quiet=False):
     raw.execute("DELETE FROM settings")
     raw.execute("DELETE FROM batch_subjects")
     counts = {}
+    # bulk copy without per-row change triggers (we own these tables); every batch is marked changed after
+    for t in TABLES:
+        raw.execute(f"ALTER TABLE {t} DISABLE TRIGGER USER")
     for t in TABLES:
         cols_pg = [r[0] for r in raw.execute(
             "SELECT column_name FROM information_schema.columns WHERE table_name = %s ORDER BY ordinal_position", (t,))]
@@ -59,8 +62,25 @@ def copy(sqlite_path, url, reset=False, quiet=False):
         counts[t] = len(data)
     for t in SERIAL_TABLES:
         raw.execute(f"SELECT setval(pg_get_serial_sequence('{t}', 'id'), COALESCE((SELECT MAX(id) FROM {t}), 0) + 1, false)")
+    for t in TABLES:
+        raw.execute(f"ALTER TABLE {t} ENABLE TRIGGER USER")
+    raw.execute("""INSERT INTO batch_state(batch_id, version) SELECT id, 1 FROM batches
+                   ON CONFLICT (batch_id) DO UPDATE SET version = batch_state.version + 1""")
     raw.execute("UPDATE app_state SET version = version + 1 WHERE id = 1")
     raw.commit()
+    # work out every batch's scores now and save them, so the live site never does it on a page load
+    from . import scoring
+    prev = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = url
+    try:
+        scoring.invalidate()
+        scoring.compute_all(pg)
+    finally:
+        if prev is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev
+        scoring.invalidate()
     pg.close()
     src.close()
     if not quiet:
@@ -76,7 +96,7 @@ def new_passwords(url, out_file):
     out = []
     for u in users:
         pw = secrets.token_urlsafe(9)
-        pg.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(pw), u["id"]))
+        pg.execute("UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?", (hash_password(pw), u["id"]))
         out.append((u["role"], u["name"], u["email"], pw))
     pg.execute("DELETE FROM sessions")
     pg.commit()

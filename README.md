@@ -24,7 +24,7 @@ The first run creates `data/skillage.db` with demo data. To reset the demo data 
 | Role | Email | Password |
 |---|---|---|
 | Academic head | head@skillage.in | head123 |
-| Department head (FSD) | fsd.head@skillage.in | staff123 |
+| Department head (Digital Marketing) | dm.head@skillage.in | staff123 |
 | Mentor | suresh.mentor@skillage.in | staff123 |
 | Faculty | ravi@skillage.in | staff123 |
 | Student | diya.chopra@student.skillage.in | student123 |
@@ -67,6 +67,10 @@ Every list, report and voice answer is filtered on the server to the batches the
 The **admin dashboard** is the control room. Its quick actions add students (one at a time, or pasted from Excel/CSV), create batches, assign mentors, add faculty and mentors, assign teachers to batches by subject, and add departments. A **Setup to finish** list flags batches with no mentor, no teachers or no students, and staff who aren't assigned anywhere, with a button to fix each one.
 
 **Manage** (admin and academic head) has four tabs: Students, Faculty & staff, Batches and Departments. Use them to edit, move a student to another batch, reset passwords and deactivate people. Deactivated people can't sign in, and students drop out of rankings, but their history is kept. Only an empty batch or department can be deleted.
+
+**Departments** each have a set of allowed batch modes. The demo data has Digital Marketing (online and offline), Business Administration and Hospital Management (online and offline) and Accounting (offline only). A batch can only use its department's modes, and a mode can't be removed while a batch still uses it.
+
+**Department heads** see only their own department: its batches, faculty, students, tasks, timetable (plus institute-wide events), reports, and announcements that are general or for their department.
 
 **Creating a batch** asks for its name, department, **mode** (online/offline), **active class days** (Mon–Sun, with Mon–Fri / Mon–Sat / Weekend shortcuts), the **subjects** taught in it, an optional mentor and dates. There is no student-count field. The count is always taken from the student profiles enrolled in the batch. Teachers are assigned to one of the batch's own subjects. A subject that still has a teacher can't be removed. **Setup to finish** lists every subject that has no teacher. The timetable generator starts from the batch's class days.
 
@@ -147,8 +151,8 @@ Reports read straight from SQL views and a scoring cache that refreshes on every
 Open **Ask (Voice)** and tap the mic (Chrome/Edge, Indian-English recognition). The answer is shown with a card and read aloud. Example questions:
 
 - "Tell me about Diya Chopra." The answer gives score, ranks, components, missed or absent work, strengths, weaknesses, trend and mentor.
-- "Who is the best offline student?" / "Top students in FSD Online 1" / "Best student in data science"
-- "Students at risk in FSD Offline 2"
+- "Who is the best offline student?" / "Top students in DM Online 1" / "Best student in accounting"
+- "Students at risk in ACC Offline 2"
 - "How is Ravi Shankar doing?" (faculty) / "Tell me about mentor Suresh Babu"
 - "Pending evaluations" / "What is the schedule today?"
 - "Tell me about Riya". When several students match, the app asks which one.
@@ -167,14 +171,17 @@ start.bat           Windows double-click launcher
 server/
   db.py             schema, live SQL view v_student_task, settings
   auth.py           PBKDF2 passwords, sessions, role scoping
-  scoring.py        composite / normalized score, ranks, champions
+  scoring.py        composite / normalized score, ranks, champions (per-batch, cached)
   reports.py        mentor, faculty, student, batch, department reports + CSV
   scheduler.py      clash detection, events, timetable generator
   assistant.py      voice Q&A: Claude tool-use engine + offline rule engine
   app.py            HTTP API (stdlib) + static files
   seed.py           demo data
-web/                index.html, styles.css, app.js (no framework, no build)
-tests/test_api.py   12 end-to-end tests: python -m unittest discover tests -v
+  security.py       password rules, login limits, reset links + email, audit log
+  pgcopy.py         copy SQLite data into Postgres (deploys)
+public/             index.html, styles.css, app.js, sw.js, manifest, icons (no framework, no build;
+                    served straight from the CDN on Vercel)
+tests/test_api.py   24 end-to-end tests: python -m unittest discover tests -v
 ```
 
 ### Main API endpoints
@@ -185,12 +192,40 @@ Admin: `GET /api/admin/overview` · `GET /api/admin/users?kind=students|staff` �
 
 ---
 
-## 9. Going to production (recommended next steps)
+## 9. Running at scale (about 1,000 users)
 
-1. **Hosting.** Run it on a small cloud VM behind Nginx or Caddy with HTTPS. HTTPS is required for voice off-localhost.
-2. **Database.** Move SQLite to PostgreSQL once you have more than a few hundred concurrent users. The schema is plain SQL, so the port is mechanical.
-3. **Onboarding.** Add bulk import of students and faculty from Excel/CSV. A single-user `POST /api/users` endpoint exists today.
-4. **Notifications.** Send announcements and deadline reminders to WhatsApp or email.
-5. **Attendance.** Add attendance as a fourth score component if you want it to count.
-6. **Login.** Add Google Workspace / Microsoft login, and replace the demo passwords.
-7. **Backups.** Copy `data/skillage.db` nightly. It is a single file.
+Already built in:
+
+- **Scores are kept per batch.** Database triggers mark a batch as changed when its tasks, submissions, students or settings change, and only that batch is recalculated. On Postgres the results are saved in `batch_scores`, so every server instance shares them. With 1,000 students on Postgres, the first dashboard after an evaluation dropped from ~7.4 s to ~0.3 s.
+- **Reports use grouped queries** (the faculty report went from ~1.9 s to ~0.2 s at that size).
+- **Database connections are reused** between requests on Postgres.
+- **Big lists are searched and paged on the server:** Manage → Students and the student report show 50 per page, and tasks load 100 at a time.
+- **Bulk import runs in chunks of 50 with a progress bar,** so a 1,000-row list never hits the hosting time limit.
+- **Accounts:**
+  - change your own password
+  - forced password change at first login and after an admin reset
+  - password rules: 8+ characters, letters and numbers
+  - forgot password by email (see below)
+- **Login protection:** 5 failed attempts lock an account for 15 minutes, and 30 failures lock a network address.
+- **Sessions are httpOnly cookies with CSRF protection.** The browser's scripts never see the login token, and every change needs the CSRF header. There's also a Content-Security-Policy plus the other security headers.
+- **An activity log (Settings) records every change made by staff:** who, what, when and from where.
+- **A daily voice-question limit per person** (Settings, default 100).
+- **A daily cleanup job** (Vercel Cron) removes expired sessions, old login attempts and used reset links.
+- **Installable app (PWA)** with light auto-refresh of the dashboard. The frontend is served straight from Vercel's CDN.
+
+Settings to add in Vercel → Project → Settings → Environment Variables:
+
+| Variable | What it does |
+|---|---|
+| `RESEND_API_KEY`, `MAIL_FROM` | Turn on "Forgot password?" emails (create a free account at resend.com, verify your domain, and use e.g. `Skillage <no-reply@yourdomain>`) |
+| `APP_URL` | The site address used in reset emails, e.g. `https://skillage-assessment-tracker.vercel.app` |
+| `CRON_SECRET` | Any long random text. Vercel sends it to the daily cleanup job, so nobody else can trigger it. |
+| `ANTHROPIC_API_KEY` | Optional: the Claude engine for free-form voice questions |
+
+Still to decide or do:
+
+1. **Plans:** Vercel Hobby is non-commercial, so real use needs **Vercel Pro**. **Neon Launch** gives an always-on database and 7-day backups.
+2. **Error tracking** (e.g. Sentry) and uptime alerts.
+3. **File uploads** for submissions (e.g. Vercel Blob). Today work is submitted as text or a link.
+4. **Larger rewrites, when the team grows:** a React + TypeScript frontend and a FastAPI backend.
+5. **Attendance** as a score component, and WhatsApp or email notifications.

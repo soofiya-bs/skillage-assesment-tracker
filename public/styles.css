@@ -464,3 +464,22 @@ button.sm svg { width: 14px; height: 14px; }
 @media (max-width: 800px) { .week.w7 { grid-template-columns: 1fr; } }
 #modeSeg { display: flex; flex-wrap: nowrap; }
 #modeSeg button { flex: 1; padding: 8px 10px; }
+
+/* rankings: top N with View more */
+.lbwrap.collapsed tr.lb-extra { display: none; }
+.lbwrap:not(.collapsed) tr.lb-extra { animation: fade .2s; }
+.lb-toggle { display: flex; justify-content: center; padding-top: 12px; border-top: 1px dashed var(--line); margin-top: 4px; }
+.lb-toggle button { color: var(--teal-2); border-color: var(--teal); }
+.lb-toggle button:hover { background: var(--teal-soft); color: var(--teal-2); }
+
+/* long lists: a short scrolling panel with sticky headings, View more shows everything */
+.scrollbox { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.scrollbox.expanded { max-height: none; }
+.scrollbox thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 var(--line); }
+
+/* paging, progress, small helpers */
+.pager { display: flex; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); margin-top: 4px; flex-wrap: wrap; }
+.progress { height: 10px; background: #f0ece0; border-radius: 99px; overflow: hidden; }
+.progress > i { display: block; height: 100%; width: 0; background: var(--teal); border-radius: 99px; transition: width .3s; }
+.center { text-align: center; }
+.whoami button + button { margin-left: -4px; }

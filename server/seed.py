@@ -17,30 +17,34 @@ FIRST = ["Aarav", "Ananya", "Vihaan", "Diya", "Arjun", "Ishita", "Kabir", "Meera
 LAST = ["Sharma", "Iyer", "Reddy", "Nair", "Patel", "Gupta", "Menon", "Khan", "Das", "Joshi", "Rao",
         "Kulkarni", "Singh", "Pillai", "Verma", "Bose", "Shetty", "Mehta", "Chopra", "Thomas", "Hegde"]
 
-DEPARTMENTS = [
-    ("Full Stack Development", "FSD", ["HTML & CSS", "JavaScript", "React", "Node.js", "SQL"]),
-    ("Data Science and AI", "DSA", ["Python", "Statistics", "Machine Learning", "SQL", "Data Visualisation"]),
-    ("Digital Marketing", "DM", ["SEO", "Social Media", "Google Ads", "Analytics", "Content"]),
+DEPARTMENTS = [  # name, code, allowed modes, subjects
+    ("Digital Marketing", "DM", "online,offline",
+     ["SEO", "Social Media Marketing", "Google Ads", "Analytics", "Content Marketing"]),
+    ("Business Administration and Hospital Management", "BAHM", "online,offline",
+     ["Principles of Management", "Hospital Operations", "Healthcare Finance", "HR Management", "Business Communication"]),
+    ("Accounting", "ACC", "offline",
+     ["Financial Accounting", "GST & Income Tax", "Tally Prime", "Payroll", "Advanced Excel"]),
 ]
 
 BATCHES = [  # name, dept code, mode, mentor key, weeks running, size
-    ("FSD Online 1", "FSD", "online", "m1", 10, 16),
-    ("FSD Offline 1", "FSD", "offline", "m2", 12, 15),
-    ("FSD Offline 2", "FSD", "offline", "m2", 6, 14),
-    ("DSA Online 1", "DSA", "online", "m3", 9, 15),
-    ("DSA Offline 1", "DSA", "offline", "m3", 11, 14),
-    ("DM Online 1", "DM", "online", "m4", 8, 13),
+    ("DM Online 1", "DM", "online", "m1", 10, 16),
+    ("DM Offline 1", "DM", "offline", "m2", 12, 15),
+    ("BAHM Online 1", "BAHM", "online", "m3", 9, 15),
+    ("BAHM Offline 1", "BAHM", "offline", "m3", 11, 14),
+    ("ACC Offline 1", "ACC", "offline", "m4", 12, 15),
+    ("ACC Offline 2", "ACC", "offline", "m4", 6, 14),
 ]
+FIXED_STUDENTS = {"DM Online 1": ["Diya Chopra"]}  # the student demo login
 
+DEPT_HEADS = {"DM": "Nandini Rao", "BAHM": "Dr. Sameer Joshi", "ACC": "Ramesh Iyer"}
 MENTORS = {"m1": "Deepa Krishnan", "m2": "Suresh Babu", "m3": "Farah Siddiqui", "m4": "Vikram Malhotra"}
 FACULTY = [  # name, dept, subjects
-    ("Ravi Shankar", "FSD", ["HTML & CSS", "JavaScript"]),
-    ("Anita Desai", "FSD", ["React", "Node.js"]),
-    ("Mohan Kumar", "FSD", ["SQL"]),
-    ("Lavanya Prasad", "DSA", ["Python", "Statistics"]),
-    ("Arvind Swamy", "DSA", ["Machine Learning", "Data Visualisation", "SQL"]),
-    ("Kiran Bedi Rao", "DM", ["SEO", "Google Ads", "Analytics"]),
-    ("Megha Nambiar", "DM", ["Social Media", "Content"]),
+    ("Ravi Shankar", "DM", ["SEO", "Google Ads", "Analytics"]),
+    ("Megha Nambiar", "DM", ["Social Media Marketing", "Content Marketing"]),
+    ("Anita Desai", "BAHM", ["Principles of Management", "HR Management", "Business Communication"]),
+    ("Mohan Kumar", "BAHM", ["Hospital Operations", "Healthcare Finance"]),
+    ("Lavanya Prasad", "ACC", ["Financial Accounting", "GST & Income Tax"]),
+    ("Arvind Swamy", "ACC", ["Tally Prime", "Payroll", "Advanced Excel"]),
 ]
 
 ASSIGNMENT_TITLES = ["Mini project", "Practice set", "Case study", "Weekly assignment", "Lab exercise",
@@ -72,14 +76,15 @@ def seed(path=None):
                                VALUES (?,?,?,?,?,?)""", (name, email, pw[password], role, dept, phone)).lastrowid
 
     dept_ids, subjects = {}, {}
-    for name, code, subs in DEPARTMENTS:
-        dept_ids[code] = conn.execute("INSERT INTO departments(name, code) VALUES (?,?)", (name, code)).lastrowid
+    for name, code, modes, subs in DEPARTMENTS:
+        dept_ids[code] = conn.execute("INSERT INTO departments(name, code, modes) VALUES (?,?,?)",
+                                      (name, code, modes)).lastrowid
         subjects[code] = subs
 
     user("System Admin", "admin@skillage.in", "admin", password="admin123")
     user("Dr. Priya Raman", "head@skillage.in", "academic_head", password="head123")
     for code in dept_ids:
-        user(f"{code} Department Head", f"{code.lower()}.head@skillage.in", "dept_head", dept_ids[code])
+        user(DEPT_HEADS[code], f"{code.lower()}.head@skillage.in", "dept_head", dept_ids[code])
 
     mentor_ids = {}
     for key, name in MENTORS.items():
@@ -108,9 +113,10 @@ def seed(path=None):
                     conn.execute("INSERT INTO faculty_batches VALUES (?,?,?)", (fid, bid, s))
                     teachers.append((fid, s))
         studs = []
+        fixed = list(FIXED_STUDENTS.get(bname, []))
         for _ in range(size):
             while True:
-                n = f"{rnd.choice(FIRST)} {rnd.choice(LAST)}"
+                n = fixed.pop(0) if fixed else f"{rnd.choice(FIRST)} {rnd.choice(LAST)}"
                 if n not in used_names:
                     used_names.add(n)
                     break
@@ -160,10 +166,12 @@ def seed(path=None):
     d1 = now + timedelta(days=1)
     events = [
         ("Monthly faculty review", "meeting", d1.replace(hour=16, minute=0), 60, None, None, head, "Board room / Meet"),
-        ("FSD project demo day", "event", (now + timedelta(days=3)).replace(hour=10, minute=0), 180, None,
-         dept_ids["FSD"], None, "Auditorium"),
-        ("DSA mid-term assessment", "exam", (now + timedelta(days=4)).replace(hour=10, minute=0), 120, None,
-         dept_ids["DSA"], None, "Lab 2 / Online proctored"),
+        ("Digital Marketing campaign showcase", "event", (now + timedelta(days=3)).replace(hour=10, minute=0), 180, None,
+         dept_ids["DM"], None, "Auditorium"),
+        ("Accounting mid-term assessment", "exam", (now + timedelta(days=4)).replace(hour=10, minute=0), 120, None,
+         dept_ids["ACC"], None, "Lab 2"),
+        ("Hospital visit briefing", "meeting", (now + timedelta(days=2)).replace(hour=15, minute=0), 60, None,
+         dept_ids["BAHM"], None, "Seminar hall / Meet"),
         ("Mentor sync", "meeting", now.replace(hour=17, minute=0), 45, None, None, head, "Google Meet"),
     ]
     for title, kind, st, mins, bid, did, host, loc in events:
@@ -174,8 +182,10 @@ def seed(path=None):
     anns = [
         ("Diwali break schedule", "Offline batches will not meet on the festival days. Online batches continue as per timetable.",
          "all", None, "high"),
-        ("FSD demo day registrations open", "Submit your project title to your mentor by Thursday.", "department",
-         str(dept_ids["FSD"]), "normal"),
+        ("Campaign showcase registrations open", "Submit your campaign idea to your mentor by Thursday.", "department",
+         str(dept_ids["DM"]), "normal"),
+        ("GST filing workshop", "Hands-on GST return filing session for all Accounting batches this Saturday.", "department",
+         str(dept_ids["ACC"]), "normal"),
         ("Evaluation deadline reminder", "Please finish evaluating all pending submissions within 72 hours of the due date.",
          "role", "faculty", "normal"),
         ("New ranking policy", "Best Student titles now require at least 3 evaluated activities and 60% assignment completion.",

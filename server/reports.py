@@ -35,8 +35,8 @@ def _task_stats_by_batch(conn, batch_ids):
     cut = _cut()
     return {r["batch_id"]: r for r in rows(conn, f"""
         SELECT batch_id, COUNT(*) total,
-               SUM(kind='assignment') assignments, SUM(kind='class_activity') class_activities,
-               SUM(assigned_on >= ?) last_30_days, MAX(assigned_on) last_activity
+               SUM(CASE WHEN kind='assignment' THEN 1 ELSE 0 END) assignments, SUM(CASE WHEN kind='class_activity' THEN 1 ELSE 0 END) class_activities,
+               SUM(CASE WHEN assigned_on >= ? THEN 1 ELSE 0 END) last_30_days, MAX(assigned_on) last_activity
         FROM tasks WHERE batch_id IN {_in(batch_ids)} GROUP BY batch_id""", (cut,))}
 
 
@@ -67,10 +67,12 @@ def mentor_report(conn, allowed):
     self_made = {r["created_by"]: r["n"] for r in rows(conn, f"""
         SELECT created_by, COUNT(*) n FROM tasks WHERE batch_id IN {_in(ids)} GROUP BY created_by""")}
     mentors = {}
+    people = {u["id"]: u for u in rows(conn, f"SELECT id, name, email, phone FROM users WHERE id IN "
+                                             f"{_in(b['mentor_id'] for b in batches)}")}
     for b in batches:
         m = mentors.get(b["mentor_id"])
         if not m:
-            u = row(conn, "SELECT id, name, email, phone FROM users WHERE id = ?", (b["mentor_id"],))
+            u = people[b["mentor_id"]]
             m = mentors[b["mentor_id"]] = dict(u, batches=[], students=0, activities_total=0,
                                                assignments=0, class_activities=0, last_30_days=0,
                                                pending_evaluations=0, at_risk=0, _scores=[],
@@ -109,35 +111,52 @@ def mentor_report(conn, allowed):
 
 
 # ---------------------------------------------------------------- 2. faculty
-def faculty_report(conn, allowed):
+def faculty_report(conn, allowed, dept_ids=()):
+    """Faculty teaching in the allowed batches; with dept_ids, also that department's
+    faculty who have no classes yet (so a department head sees all of their faculty)."""
     cut = _cut()
+    in_dept = f"OR (u.role = 'faculty' AND u.department_id IN {_in(dept_ids)})" if dept_ids else ""
     fac = rows(conn, f"""SELECT DISTINCT u.id, u.name, u.email, u.role, d.name department_name
         FROM users u LEFT JOIN departments d ON d.id = u.department_id
         WHERE u.active = 1 AND (u.role = 'faculty'
            OR u.id IN (SELECT created_by FROM tasks WHERE batch_id IN {_in(allowed)}))
           AND (u.id IN (SELECT faculty_id FROM faculty_batches WHERE batch_id IN {_in(allowed)})
-           OR u.id IN (SELECT created_by FROM tasks WHERE batch_id IN {_in(allowed)}))""")
+           OR u.id IN (SELECT created_by FROM tasks WHERE batch_id IN {_in(allowed)}) {in_dept})""")
     out = []
+    if not fac:
+        return out
+    fids = _in(f["id"] for f in fac)
+    # four grouped queries for everyone, instead of five queries per faculty member
+    tstats = {r["created_by"]: r for r in rows(conn, f"""SELECT created_by, COUNT(*) total,
+                SUM(CASE WHEN kind='assignment' THEN 1 ELSE 0 END) assignments, SUM(CASE WHEN kind='class_activity' THEN 1 ELSE 0 END) class_activities,
+                SUM(CASE WHEN assigned_on >= ? THEN 1 ELSE 0 END) last_30_days, COUNT(DISTINCT batch_id) batches_covered,
+                MAX(assigned_on) last_activity, MIN(assigned_on) first_activity
+                FROM tasks WHERE created_by IN {fids} AND batch_id IN {_in(allowed)} GROUP BY created_by""", (cut,))}
+    per_batch_all = {}
+    for r in rows(conn, f"""SELECT t.created_by, b.name batch, b.mode, COUNT(*) activities
+                FROM tasks t JOIN batches b ON b.id = t.batch_id
+                WHERE t.created_by IN {fids} AND t.batch_id IN {_in(allowed)}
+                GROUP BY t.created_by, b.id, b.name, b.mode ORDER BY activities DESC"""):
+        per_batch_all.setdefault(r.pop("created_by"), []).append(r)
+    evs = {r["created_by"]: r for r in rows(conn, f"""SELECT t.created_by,
+                SUM(CASE WHEN s.score IS NOT NULL THEN 1 ELSE 0 END) evaluated,
+                SUM(CASE WHEN s.submitted_at IS NOT NULL AND s.score IS NULL THEN 1 ELSE 0 END) pending_evaluations,
+                AVG(CASE WHEN s.score IS NOT NULL THEN 100.0*s.score/t.max_score END) avg_score_given,
+                AVG(CASE WHEN s.evaluated_at IS NOT NULL AND s.submitted_at IS NOT NULL
+                    THEN (julianday(s.evaluated_at) - julianday(s.submitted_at)) * 24 END) turnaround
+                FROM submissions s JOIN tasks t ON t.id = s.task_id
+                WHERE t.created_by IN {fids} AND t.batch_id IN {_in(allowed)} GROUP BY t.created_by""")}
+    subj_all = {}
+    for r in rows(conn, f"""SELECT DISTINCT faculty_id, subject FROM faculty_batches
+                WHERE faculty_id IN {fids} AND batch_id IN {_in(allowed)} ORDER BY subject"""):
+        subj_all.setdefault(r["faculty_id"], []).append(r["subject"])
+    empty = {"total": 0, "assignments": 0, "class_activities": 0, "last_30_days": 0, "batches_covered": 0,
+             "last_activity": None, "first_activity": None}
     for f in fac:
-        t = row(conn, f"""SELECT COUNT(*) total, SUM(kind='assignment') assignments,
-                    SUM(kind='class_activity') class_activities, SUM(assigned_on >= ?) last_30_days,
-                    COUNT(DISTINCT batch_id) batches_covered, MAX(assigned_on) last_activity,
-                    MIN(assigned_on) first_activity
-                    FROM tasks WHERE created_by = ? AND batch_id IN {_in(allowed)}""", (cut, f["id"]))
-        per_batch = rows(conn, f"""SELECT b.name batch, b.mode, COUNT(*) activities
-                    FROM tasks t JOIN batches b ON b.id = t.batch_id
-                    WHERE t.created_by = ? AND t.batch_id IN {_in(allowed)}
-                    GROUP BY b.id ORDER BY activities DESC""", (f["id"],))
-        ev = row(conn, f"""SELECT
-                    SUM(s.score IS NOT NULL) evaluated,
-                    SUM(s.submitted_at IS NOT NULL AND s.score IS NULL) pending_evaluations,
-                    AVG(CASE WHEN s.score IS NOT NULL THEN 100.0*s.score/t.max_score END) avg_score_given,
-                    AVG(CASE WHEN s.evaluated_at IS NOT NULL AND s.submitted_at IS NOT NULL
-                        THEN (julianday(s.evaluated_at) - julianday(s.submitted_at)) * 24 END) turnaround
-                    FROM submissions s JOIN tasks t ON t.id = s.task_id
-                    WHERE t.created_by = ? AND t.batch_id IN {_in(allowed)}""", (f["id"],))
-        subjects = [r["subject"] for r in rows(conn, f"""SELECT DISTINCT subject FROM faculty_batches
-                    WHERE faculty_id = ? AND batch_id IN {_in(allowed)}""", (f["id"],))]
+        t = tstats.get(f["id"], empty)
+        ev = evs.get(f["id"], {"evaluated": 0, "pending_evaluations": 0, "avg_score_given": None, "turnaround": None})
+        per_batch = per_batch_all.get(f["id"], [])
+        subjects = subj_all.get(f["id"], [])
         weeks = _weeks_since(t["first_activity"]) if t["first_activity"] else None
         out.append(dict(
             f, subjects=subjects, activities_total=t["total"] or 0,

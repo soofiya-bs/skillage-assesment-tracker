@@ -75,6 +75,7 @@ def user_from_token(conn, token):
 
 def public_user(conn, u):
     out = {k: u[k] for k in ("id", "name", "email", "role", "department_id", "phone")}
+    out["must_change_password"] = bool(u.get("must_change_password") if hasattr(u, "get") else u["must_change_password"])
     if u["role"] == "student":
         e = row(conn, """SELECT e.batch_id, e.roll_no, b.name batch_name, b.mode
                          FROM enrollments e JOIN batches b ON b.id = e.batch_id

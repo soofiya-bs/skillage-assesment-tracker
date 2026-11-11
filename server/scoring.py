@@ -27,12 +27,21 @@ Eligibility for titles
   assignment completion rate of at least `min_completion`, so a student who
   did one task and scored 10/10 cannot be "best student".
 """
+import json
+import threading
 from datetime import datetime, timedelta
 from threading import Lock
 
-from .db import data_version, get_settings, rows
+from . import db
+from .db import get_settings, rows
 
-_cache = {"key": None, "value": None}
+# Scores are computed per batch and cached per batch. A batch is recomputed only when its
+# signature changes: its change counter (bumped by database triggers on tasks, submissions,
+# enrollments, users, batches, departments), the settings counter, how many of its
+# deadlines have passed, and the date (for the 30-day trend). On Postgres the per-batch
+# results are also saved in batch_scores so every server instance reuses them.
+_batch_cache = {}                     # batch_id -> (signature, [student metrics])
+_all = {"key": None, "value": None}   # the assembled, ranked result for the current signatures
 _cache_lock = Lock()
 
 
@@ -53,26 +62,98 @@ def band(score, at_risk):
     return "at_risk"
 
 
+def _signatures(conn):
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ver = {r["batch_id"]: r["version"] for r in rows(conn, "SELECT batch_id, version FROM batch_state")}
+    due = {r["batch_id"]: r["n"] for r in rows(
+        conn, "SELECT batch_id, COUNT(*) n FROM tasks WHERE due_date IS NOT NULL AND due_date < ? GROUP BY batch_id", (now,))}
+    g = ver.get(0, 0)
+    return {r["id"]: f"{ver.get(r['id'], 0)}:{g}:{due.get(r['id'], 0)}:{now[:10]}"
+            for r in rows(conn, "SELECT id FROM batches")}
+
+
+_local = threading.local()  # per-request memo: one signature check per request, not per call
+
+
+def begin_request():
+    """Called by the HTTP handler at the start of every request."""
+    _local.memo = None
+
+
 def compute_all(conn):
-    """Return {student_id: metrics}. Cached until data changes (or hourly,
-    because deadlines passing changes results)."""
-    key = (data_version(conn), datetime.now().strftime("%Y-%m-%d %H"))
-    with _cache_lock:
-        if _cache["key"] == key:
-            return _cache["value"]
-    value = _compute(conn)
-    with _cache_lock:
-        _cache["key"], _cache["value"] = key, value
+    """Return {student_id: metrics} with batch, department, Skillage and mode ranks."""
+    hit = getattr(_local, "memo", None)
+    if hit is not None and hit[0] is conn:
+        return hit[1]
+    value = _compute_all(conn)
+    _local.memo = (conn, value)
     return value
+
+
+def _compute_all(conn):
+    sigs = _signatures(conn)
+    key = tuple(sorted(sigs.items()))
+    with _cache_lock:
+        if _all["key"] == key:
+            return _all["value"]
+        stale = [b for b, s in sigs.items() if _batch_cache.get(b, (None,))[0] != s]
+    pg = isinstance(conn, db.PgConn)
+    if stale and pg:  # another instance may already have saved these batches
+        for r in rows(conn, "SELECT batch_id, signature, data FROM batch_scores WHERE batch_id IN (%s)"
+                      % ",".join(str(int(b)) for b in stale)):
+            if r["signature"] == sigs.get(r["batch_id"]):
+                with _cache_lock:
+                    _batch_cache[r["batch_id"]] = (r["signature"], json.loads(r["data"]))
+        stale = [b for b in stale if _batch_cache.get(b, (None,))[0] != sigs[b]]
+    if stale:
+        st = get_settings(conn)
+        fresh = {b: _compute_batch(conn, b, st) for b in stale}
+        with _cache_lock:
+            for b, data in fresh.items():
+                _batch_cache[b] = (sigs[b], data)
+        if pg:
+            _save(fresh, sigs)
+    with _cache_lock:
+        for b in [b for b in _batch_cache if b not in sigs]:  # deleted batches
+            del _batch_cache[b]
+        m = {s["id"]: dict(s) for b in sigs for s in _batch_cache[b][1]}
+    elig = [s for s in m.values() if s["eligible"]]
+    _assign_rank(elig, lambda s: s["department_id"], "department_rank", by="normalized")
+    _assign_rank(elig, lambda s: 0, "overall_rank", by="normalized")
+    _assign_rank(elig, lambda s: s["mode"], "mode_rank", by="normalized")
+    for s in m.values():
+        for k in ("department_rank", "overall_rank", "mode_rank"):
+            s.setdefault(k, None)
+    with _cache_lock:
+        _all["key"], _all["value"] = key, m
+    return m
+
+
+def _save(fresh, sigs):
+    """Share freshly computed batches with other instances (separate connection, best effort)."""
+    try:
+        c = db.PgConn(db.database_url())
+        try:
+            c._c.cursor().executemany(
+                """INSERT INTO batch_scores(batch_id, signature, data) VALUES (%s, %s, %s)
+                   ON CONFLICT (batch_id) DO UPDATE SET signature = EXCLUDED.signature, data = EXCLUDED.data""",
+                [(b, sigs[b], json.dumps(d)) for b, d in fresh.items()])
+            c.commit()
+        finally:
+            c.close()
+    except Exception:
+        pass  # the in-memory copy still works; the next instance just recomputes
 
 
 def invalidate():
     with _cache_lock:
-        _cache["key"] = None
+        _batch_cache.clear()
+        _all["key"] = None
+    _local.memo = None
 
 
-def _compute(conn):
-    st = get_settings(conn)
+def _compute_batch(conn, batch_id, st):
+    """Metrics for one batch, including percentile, normalized score and batch rank."""
     students = rows(conn, """
         SELECT u.id, u.name, u.email, u.phone, e.roll_no, e.batch_id, b.name AS batch_name,
                b.mode, b.department_id, d.name AS department_name, b.mentor_id
@@ -80,7 +161,9 @@ def _compute(conn):
         JOIN enrollments e ON e.student_id = u.id
         JOIN batches b ON b.id = e.batch_id
         JOIN departments d ON d.id = b.department_id
-        WHERE u.role = 'student' AND u.active = 1""")
+        WHERE u.role = 'student' AND u.active = 1 AND e.batch_id = ?""", (batch_id,))
+    if not students:
+        return []
     recent_cut = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
 
     m = {}
@@ -90,7 +173,7 @@ def _compute(conn):
                           missed=0, awaiting_evaluation=0, open_tasks=0,
                           class_activities=0, absent=0)
 
-    for r in rows(conn, "SELECT * FROM v_student_task"):
+    for r in rows(conn, "SELECT * FROM v_student_task WHERE batch_id = ?", (batch_id,)):
         s = m.get(r["student_id"])
         if s is None:
             continue
@@ -166,16 +249,12 @@ def _compute(conn):
             s.setdefault("batch_percentile", None)
             s.setdefault("normalized", None)
 
-    # Ranks (eligible students only).
+    # Rank inside the batch (eligible students only); cross-batch ranks are added in compute_all.
     elig = [s for s in m.values() if s["eligible"]]
     _assign_rank(elig, lambda s: s["batch_id"], "batch_rank", by="composite")
-    _assign_rank(elig, lambda s: s["department_id"], "department_rank", by="normalized")
-    _assign_rank(elig, lambda s: 0, "overall_rank", by="normalized")
-    _assign_rank(elig, lambda s: s["mode"], "mode_rank", by="normalized")
     for s in m.values():
-        for k in ("batch_rank", "department_rank", "overall_rank", "mode_rank"):
-            s.setdefault(k, None)
-    return m
+        s.setdefault("batch_rank", None)
+    return list(m.values())
 
 
 def _r(v, d=1):
