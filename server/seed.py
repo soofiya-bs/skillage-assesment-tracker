@@ -194,6 +194,8 @@ def seed(path=None):
     for t, b, sc, sv, pr in anns:
         conn.execute("INSERT INTO announcements(title, body, scope, scope_value, priority, created_by) VALUES (?,?,?,?,?,?)",
                      (t, b, sc, sv, pr, head))
+    # marks this database as demo data, so the sign-in page offers the one-click demo logins
+    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('demo_data', '1')")
     conn.commit()
     bump_version()
     n = conn.execute("SELECT COUNT(*) FROM users WHERE role='student'").fetchone()[0]

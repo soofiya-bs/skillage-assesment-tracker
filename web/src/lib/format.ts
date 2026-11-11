@@ -1,0 +1,46 @@
+export const num = (v: unknown, d = 1): string =>
+  v === null || v === undefined ? "–" : Number(v).toFixed(d).replace(/\.0+$/, "");
+export const pct = (v: unknown): string => (v === null || v === undefined ? "–" : num(v) + "%");
+export const label = (s: unknown): string => String(s || "").replace(/_/g, " ");
+export const fmtDate = (s?: string | null): string =>
+  s ? new Date(s.replace(" ", "T")).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "–";
+export const fmtDT = (s?: string | null): string =>
+  s
+    ? new Date(s.replace(" ", "T")).toLocaleString("en-IN", {
+        day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      })
+    : "–";
+export const time = (s?: string | null): string => (s ? s.slice(11, 16) : "");
+export const ymd = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+export const stripTitle = (n: string) => n.replace(/^(Dr|Mr|Ms|Mrs|Prof)\.?\s+/i, "");
+export const initials = (n?: string | null): string =>
+  stripTitle(String(n || "?")).split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+export const inr = (v: unknown): string =>
+  "₹" + Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+export const greeting = (): string => {
+  const h = new Date().getHours();
+  return "Good " + (h < 12 ? "morning" : h < 17 ? "afternoon" : "evening");
+};
+export const cls = (...xs: (string | false | null | undefined | 0)[]) => xs.filter(Boolean).join(" ");
+
+export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export const daysOf = (v: unknown): number[] =>
+  Array.isArray(v) ? v.map(Number) : String(v || "").split(",").filter((x) => x !== "").map(Number);
+export const daysText = (v: unknown): string => {
+  const d = daysOf(v);
+  return d.length ? d.map((x) => DAYS[x]).join(", ") : "No class days";
+};
+
+export const ROLE_LABEL: Record<string, string> = {
+  student: "Student", faculty: "Faculty", mentor: "Mentor", dept_head: "Department head",
+  academic_head: "Academic head", admin: "Admin",
+};
+
+export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms = 300) {
+  let t: ReturnType<typeof setTimeout>;
+  return (...a: A) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...a), ms);
+  };
+}

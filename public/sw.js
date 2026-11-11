@@ -1,8 +1,9 @@
 /* Service worker: makes the app installable and quick to reopen.
    Pages and code are fetched fresh when online (so updates show at once) and fall back to
-   the saved copy when offline. Data (/api/...) is never cached: it always comes live. */
-const CACHE = "skillage-shell-v1";
-const SHELL = ["/", "/index.html", "/app.js", "/styles.css", "/manifest.webmanifest",
+   the saved copy when offline. Data (/api/...) is never cached: it always comes live.
+   The built JS/CSS files (/assets/...) have hashed names; they are saved as they load. */
+const CACHE = "skillage-shell-v2";
+const SHELL = ["/", "/index.html", "/manifest.webmanifest",
   "/icons/icon-192.png", "/icons/icon-512.png", "/icons/favicon-32.png"];
 
 self.addEventListener("install", (e) => {

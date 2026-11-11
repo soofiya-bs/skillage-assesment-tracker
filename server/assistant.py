@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
 from .auth import visible_batch_ids
-from .db import rows
+from .db import institute_name, rows
 from .reports import (batch_report, department_report, faculty_report, mentor_report,
                       student_detail)
 from .scheduler import list_events
@@ -148,7 +148,7 @@ class Tools:
                 return {"error": f"No department matching '{name}'."}
             scope_id, label = d["id"], d["name"]
         else:
-            label = "Skillage"
+            label = institute_name(self.conn)
         lb = leaderboard(self.conn, scope, scope_id, mode, limit, allowed_batches=self.allowed)
         return {"scope": label, "mode": mode, "students": lb}
 
@@ -331,14 +331,14 @@ def _pct(v):
     return "no data" if v is None else f"{v:.0f} percent"
 
 
-def _speak_student(p):
+def _speak_student(p, inst="Skillage"):
     parts = [f"{p['name']}, roll number {p['roll_no']}, is in {p['batch_name']}, "
              f"{p['department_name']}, {p['mode']}."]
     if p["composite"] is None:
         parts.append("There are no evaluated activities yet.")
         return " ".join(parts)
     rank = (f" Rank {p['batch_rank']} of {p['batch_size']} in the batch and "
-            f"{p['overall_rank']} across Skillage." if p["batch_rank"] else
+            f"{p['overall_rank']} across {inst}." if p["batch_rank"] else
             " Not ranked yet because there are not enough evaluated activities.")
     parts.append(f"Overall score {p['composite']:.0f} out of 100, rated {p['band'].replace('_', ' ')}.{rank}")
     parts.append(f"Assignments {_pct(p['assignment_pct'])}, class activities "
@@ -447,7 +447,7 @@ def _ask_rules(t, question):
             return done(f"I found {len(close)} students matching that name: {names}. Which one?")
         p = t.student_profile(top["id"])
         cards.append({"type": "student", "data": p})
-        return done(_speak_student(p))
+        return done(_speak_student(p, institute_name(t.conn)))
 
     if batch:
         r = t.batch_summary(batch["name"])
@@ -477,6 +477,8 @@ def _ask_rules(t, question):
         return done("That student is not in the batches you have access to. "
                     "Please ask the academic head or the student's department head.")
 
-    return done("I can tell you about any student by name, the top students in Skillage, a department "
-                "or a batch, students at risk, a faculty member's or mentor's activity, pending "
-                "evaluations, or today's schedule. For example: tell me about Ananya Iyer.")
+    mine = sorted(t._students(), key=lambda s: -(s.get("composite") or 0))
+    example = f" For example: tell me about {mine[0]['name']}." if mine else ""
+    return done(f"I can tell you about any student by name, the top students in {institute_name(t.conn)}, "
+                "a department or a batch, students at risk, a faculty member's or mentor's activity, pending "
+                f"evaluations, or today's schedule.{example}")

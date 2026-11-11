@@ -23,7 +23,8 @@ router = DbRouter(tags=["admin"])
 def put_settings(b: SettingsIn, ctx: Ctx = Depends(require_roles("admin", "academic_head"))):
     allowed_keys = {"w_assignment", "w_class_activity", "w_timeliness", "w_absolute", "w_percentile",
                     "min_closed_tasks", "min_completion", "at_risk_below", "institute_name",
-                    "referral_reward", "ai_daily_limit"}
+                    "referral_reward", "ai_daily_limit",
+                    "slots_offline", "slots_online", "referral_message"}
     for k, v in b.model_dump(exclude_unset=True).items():
         if k in allowed_keys:
             ctx.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, str(v)))

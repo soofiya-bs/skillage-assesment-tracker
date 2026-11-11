@@ -328,7 +328,7 @@ input.score { width: 90px; }
 button.sm, .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; gap: 4px; }
 button.sm svg { width: 14px; height: 14px; }
 .acts { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-.qa-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.qa-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
 .qa { justify-content: flex-start; text-align: left; padding: 14px; gap: 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); white-space: normal; }
 .qa:hover { border-color: var(--teal); background: #fff; transform: translateY(-1px); box-shadow: 0 6px 18px rgba(24, 166, 137, .14); }
 .qa .qa-i { width: 40px; height: 40px; border-radius: 12px; background: var(--teal); color: #fff; display: grid; place-items: center; flex-shrink: 0; }

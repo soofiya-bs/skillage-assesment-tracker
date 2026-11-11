@@ -590,6 +590,12 @@ DEFAULT_SETTINGS = {
     "referral_reward": "1000",
     # Voice assistant questions per person per day (0 = unlimited).
     "ai_daily_limit": "100",
+    # Time slots suggested by "Auto-generate timetable" (comma separated, HH:MM-HH:MM).
+    "slots_offline": "09:30-11:00, 11:15-12:45, 14:00-15:30",
+    "slots_online": "18:00-19:30, 19:45-21:00",
+    # Refer & Earn share message; {institute} and {code} are filled in.
+    "referral_message": "Hi! I'm with {institute}. Use my referral code {code} when you join a {institute} course "
+                        "(AI integrated, job-ready training). Ask me for details!",
 }
 
 
@@ -729,8 +735,14 @@ def row(conn, sql, params=()):
     return dict(r) if r else None
 
 
+def institute_name(conn):
+    """The institute's name from Settings (shown in rankings, emails and the voice assistant)."""
+    return str(get_settings(conn).get("institute_name") or "Skillage").strip() or "Skillage"
+
+
 def get_settings(conn):
-    s = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+    s = dict(DEFAULT_SETTINGS)  # anything not saved yet falls back to its default
+    s.update({r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")})
     out = {}
     for k, v in s.items():
         try:

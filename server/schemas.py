@@ -154,6 +154,9 @@ class SettingsIn(Body):
     institute_name: Any = None
     referral_reward: Any = None
     ai_daily_limit: Any = None
+    slots_offline: Any = None
+    slots_online: Any = None
+    referral_message: Any = None
 
 
 # ---------------------------------------------------------------- people & structure

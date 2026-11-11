@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 start.bat
 run.py
+node_modules/

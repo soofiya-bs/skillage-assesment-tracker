@@ -2,7 +2,7 @@
 import re
 
 from .. import auth
-from ..db import get_settings, row, rows
+from ..db import get_settings, institute_name, row, rows
 from ..schemas import ReferralIn, ReferralUpdateIn, given
 from .common import ApiError, Ctx, DbRouter, Depends, _now, require_roles, signed_in
 
@@ -50,7 +50,7 @@ def create_referral(b: ReferralIn, ctx: Ctx = Depends(signed_in)):
         if _digits(r["phone"]) == phone or (email and r["email"] == email):
             raise ApiError(400, "This person has already been referred.")
     if email and row(c, "SELECT 1 x FROM users WHERE lower(email) = lower(?)", (email,)):
-        raise ApiError(400, "This person is already part of Skillage.")
+        raise ApiError(400, f"This person is already part of {institute_name(c)}.")
     cur = c.execute("""INSERT INTO referrals(referrer_id, name, phone, email, course, note)
                        VALUES (?,?,?,?,?,?)""", (u["id"], name, phone, email,
                                                  (b.course or "").strip() or None, (b.note or "").strip() or None))

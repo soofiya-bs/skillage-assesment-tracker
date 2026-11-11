@@ -41,9 +41,10 @@ def check_conflicts(conn, start_at, end_at, batch_id=None, host_id=None, exclude
     out = rows(conn, q, params)
     for c in out:
         reasons = []
-        if host_id and c["host_id"] == host_id:
+        # IDs may arrive as text from the form; compare them as strings
+        if host_id and str(c["host_id"]) == str(host_id):
             reasons.append(f"{c['host_name']} is already booked")
-        if batch_id and c["batch_id"] == batch_id:
+        if batch_id and str(c["batch_id"]) == str(batch_id):
             reasons.append(f"{c['batch_name']} already has a session")
         c["reason"] = " and ".join(reasons)
     return out

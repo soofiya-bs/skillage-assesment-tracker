@@ -1,0 +1,255 @@
+import { useMemo, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSession } from "../auth";
+import { Icon } from "../components/Icon";
+import { useToast } from "../components/overlay";
+import { BusyButton, EmptyState, Pager, RoleBadge, useBusy } from "../components/ui";
+import { api, formData, put } from "../lib/api";
+import { debounce, fmtDT, label } from "../lib/format";
+import { Meta } from "../lib/types";
+
+export function SettingsPage() {
+  const { meta } = useSession();
+  const s = meta.settings;
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [busy, run] = useBusy();
+  const logQ = useQuery({ queryKey: ["assistant-log"], queryFn: () => api<any[]>("/api/assistant/log").catch(() => []) });
+  const log = logQ.data || [];
+  const [text, setText] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const pushSearch = useMemo(
+    () =>
+      debounce((v: string) => {
+        setSearch(v);
+        setPage(1);
+      }),
+    [],
+  );
+  const p = new URLSearchParams({ page: String(page) });
+  if (search.trim()) p.set("q", search.trim());
+  const aq = useQuery({ queryKey: ["audit", p.toString()], queryFn: () => api("/api/admin/audit?" + p), placeholderData: keepPreviousData });
+  const a: any = aq.data;
+  return (
+    <>
+      <div className="head">
+        <div>
+          <h1>Settings</h1>
+          <div className="muted">Scoring rules for rankings. Changes apply instantly to every report.</div>
+        </div>
+      </div>
+      <div className="grid g2">
+        <div className="card">
+          <div className="card-h">
+            <h2>
+              <Icon n="gauge" />
+              Score weights
+            </h2>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const v = formData(e.currentTarget);
+              run(async () => {
+                try {
+                  const settings = await put("/api/settings", v);
+                  qc.setQueryData<Meta>(["meta"], (m) => (m ? { ...m, settings } : m));
+                  qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "meta" });
+                  toast("Saved. Rankings recalculated.");
+                } catch (err: any) {
+                  toast(err.message, "error");
+                }
+              });
+            }}
+          >
+            <div className="form-grid">
+              <div className="field">
+                <label>Assignments</label>
+                <input name="w_assignment" type="number" step="0.05" defaultValue={s.w_assignment} />
+              </div>
+              <div className="field">
+                <label>Class activities (continuous)</label>
+                <input name="w_class_activity" type="number" step="0.05" defaultValue={s.w_class_activity} />
+              </div>
+              <div className="field">
+                <label>Timeliness</label>
+                <input name="w_timeliness" type="number" step="0.05" defaultValue={s.w_timeliness} />
+              </div>
+            </div>
+            <h3>Cross-batch fairness</h3>
+            <div className="form-grid">
+              <div className="field">
+                <label>Absolute score weight</label>
+                <input name="w_absolute" type="number" step="0.05" defaultValue={s.w_absolute} />
+              </div>
+              <div className="field">
+                <label>Batch percentile weight</label>
+                <input name="w_percentile" type="number" step="0.05" defaultValue={s.w_percentile} />
+              </div>
+            </div>
+            <h3>Eligibility &amp; alerts</h3>
+            <div className="form-grid">
+              <div className="field">
+                <label>Min. evaluated activities</label>
+                <input name="min_closed_tasks" type="number" defaultValue={s.min_closed_tasks} />
+              </div>
+              <div className="field">
+                <label>Min. completion (0–1)</label>
+                <input name="min_completion" type="number" step="0.05" defaultValue={s.min_completion} />
+              </div>
+              <div className="field">
+                <label>At-risk below</label>
+                <input name="at_risk_below" type="number" defaultValue={s.at_risk_below} />
+              </div>
+              <div className="field">
+                <label>Institute name</label>
+                <input name="institute_name" defaultValue={s.institute_name} />
+              </div>
+              <div className="field">
+                <label>Refer &amp; Earn reward (₹)</label>
+                <input name="referral_reward" type="number" min="0" step="100" defaultValue={s.referral_reward ?? 1000} />
+              </div>
+              <div className="field">
+                <label>Voice questions per person per day</label>
+                <input name="ai_daily_limit" type="number" min="0" step="10" defaultValue={s.ai_daily_limit ?? 100} />
+                <div className="small muted" style={{ marginTop: 4 }}>
+                  0 = no limit
+                </div>
+              </div>
+            </div>
+            <h3>Timetable &amp; Refer &amp; Earn</h3>
+            <div className="form-grid">
+              <div className="field">
+                <label>Offline class slots</label>
+                <input name="slots_offline" defaultValue={s.slots_offline ?? ""} placeholder="09:30-11:00, 11:15-12:45" />
+              </div>
+              <div className="field">
+                <label>Online class slots</label>
+                <input name="slots_online" defaultValue={s.slots_online ?? ""} placeholder="18:00-19:30, 19:45-21:00" />
+              </div>
+              <div className="field" style={{ gridColumn: "1/-1" }}>
+                <div className="small muted" style={{ marginTop: -6 }}>
+                  Suggested by "Auto-generate timetable". Comma separated, 24-hour HH:MM-HH:MM.
+                </div>
+              </div>
+              <div className="field" style={{ gridColumn: "1/-1" }}>
+                <label>Referral share message</label>
+                <textarea name="referral_message" rows={3} style={{ minHeight: 70 }} defaultValue={s.referral_message ?? ""} />
+                <div className="small muted" style={{ marginTop: 4 }}>
+                  Sent with "Share on WhatsApp". <b>{"{code}"}</b> becomes the person's referral code and <b>{"{institute}"}</b> the institute name.
+                </div>
+              </div>
+            </div>
+            <BusyButton busy={busy} className="primary">
+              <Icon n="check" />
+              Save settings
+            </BusyButton>
+          </form>
+        </div>
+        <div className="card">
+          <div className="card-h">
+            <h2>
+              <Icon n="mic" />
+              Voice assistant log
+            </h2>
+          </div>
+          <div className="tablewrap" style={{ maxHeight: 480 }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Who</th>
+                  <th>Question</th>
+                </tr>
+              </thead>
+              <tbody>
+                {log.length ? (
+                  log.map((l, i) => (
+                    <tr key={i}>
+                      <td className="small">{fmtDT(l.created_at)}</td>
+                      <td>{l.user_name}</td>
+                      <td>{l.question}</td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={3} className="empty">
+                      No questions yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div className="card" style={{ marginTop: 18 }}>
+        <div className="card-h">
+          <h2>
+            <Icon n="shield" />
+            Activity log
+          </h2>
+          <span className="small muted">Every change made by staff: who, what, when and from where.</span>
+          <span className="spacer" />
+          <input
+            type="search"
+            placeholder="Search action or person"
+            style={{ width: "auto", minWidth: 220 }}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              pushSearch(e.target.value);
+            }}
+          />
+        </div>
+        <div className="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Who</th>
+                <th>Action</th>
+                <th>Details</th>
+                <th>From</th>
+              </tr>
+            </thead>
+            <tbody>
+              {a && a.items.length ? (
+                a.items.map((x: any, i: number) => (
+                  <tr key={x.id ?? i}>
+                    <td className="small">{fmtDT(x.created_at)}</td>
+                    <td>
+                      {x.user_name || "–"}
+                      {x.user_role && (
+                        <>
+                          {" "}
+                          <RoleBadge r={x.user_role} />
+                        </>
+                      )}
+                    </td>
+                    <td>
+                      <b>{label(x.action)}</b>
+                      <div className="small muted">{x.target || ""}</div>
+                    </td>
+                    <td className="small muted" style={{ maxWidth: 360, overflowWrap: "anywhere" }}>
+                      {(x.detail || "").slice(0, 160)}
+                    </td>
+                    <td className="small muted">{x.ip || ""}</td>
+                  </tr>
+                ))
+              ) : a ? (
+                <tr>
+                  <td colSpan={5}>
+                    <EmptyState msg="No changes recorded yet." ic="shield" />
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        <div>{a && <Pager total={a.total} page={a.page} per={a.per} what="changes" go={setPage} />}</div>
+      </div>
+    </>
+  );
+}

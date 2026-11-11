@@ -7,19 +7,38 @@ A web app where faculty give tasks, students submit them, faculty evaluate, and 
 - lets an academic head ask about any student by voice
 - keeps 5 reports live at all times, with nothing to generate
 
-It needs **no installation** beyond Python 3.9 or newer. It has no third-party packages and no build step.
+It needs Python 3.9 or newer and a few packages (FastAPI, uvicorn) installed with one command. The screens are a React + TypeScript app; a ready-built copy is already in `public/`, so you only need Node.js if you change the frontend (see [Frontend](#frontend-react--typescript)).
 
 ---
 
 ## 1. Run it (Windows)
 
 1. Install Python 3.9+ from python.org. Tick **"Add Python to PATH"** during setup.
-2. Double-click **`start.bat`** (or run `python run.py` in this folder).
-3. Open **http://localhost:8000** in **Chrome or Edge**. Voice input needs one of these.
+2. Once, in this folder: `pip install -r requirements.txt`
+3. Double-click **`start.bat`** (or run `python run.py` in this folder).
+4. Open **http://localhost:8000** in **Chrome or Edge**. Voice input needs one of these.
 
-The first run creates `data/skillage.db` with demo data. To reset the demo data at any time, run `python run.py --seed`.
+Interactive API docs are at **http://localhost:8000/api/docs** while it runs locally.
 
-### Demo logins
+### First sign-in (a real institute)
+
+The first run creates an **empty** `data/skillage.db`: no departments, batches, staff, students or activities, just **one admin account**. Its email (`admin@skillage.in`) and a temporary password are printed in the window and saved in `data/admin-login.txt`. Sign in, choose your own password, then follow **Get started** on the admin dashboard:
+
+1. Add a department
+2. Create a batch (online or offline, class days, subjects)
+3. Add faculty and mentors (each gets a login to share)
+4. Assign teachers to subjects
+5. Add students (one at a time, or import a list from Excel)
+
+Change the admin's name or email under **Manage → Faculty & staff**, and the institute name under **Settings**. Delete `data/admin-login.txt` once you've signed in.
+
+To wipe everything and start empty again: `python run.py --fresh` (asks first, and keeps a backup copy of the old database). To choose the admin's details: `python -m server.fresh --email you@institute.in --name "Your Name" --institute "Your Institute"`.
+
+### Demo data (optional, for trying it out)
+
+`python run.py --seed` **replaces** the database with sample departments, batches, people and scores, and the sign-in page then shows one-click demo buttons. Don't use it on a database with real data; go back to an empty start with `python run.py --fresh`.
+
+### Demo logins (only after `--seed`)
 
 | Role | Email | Password |
 |---|---|---|
@@ -30,7 +49,7 @@ The first run creates `data/skillage.db` with demo data. To reset the demo data 
 | Student | diya.chopra@student.skillage.in | student123 |
 | Admin | admin@skillage.in | admin123 |
 
-The login screen also has one-click demo buttons.
+With demo data loaded, the login screen also has one-click demo buttons. They never appear on an empty or real database, or on the deployed site.
 
 ### Turn on the Claude AI voice engine (optional)
 
@@ -93,6 +112,13 @@ Each task has a max score, a weight and a subject/category. The category drives 
 
 The scoring code is in `server/scoring.py`. All weights are editable in **Settings**.
 
+**Everything institute-specific comes from your data and Settings**, so the app works for any institute without code changes:
+
+- **Institute name:** used in rankings ("Whole …", "… champion", "… rank"), reports, announcements, page titles, the sign-in page, copied login details, password-reset emails and the voice assistant's answers.
+- **Timetable slots:** the times "Auto-generate timetable" suggests, one list for offline batches and one for online.
+- **Referral share message:** the WhatsApp text; `{code}` and `{institute}` are filled in.
+- **Voice assistant examples:** built from each person's own batches, departments, faculty, mentors and best student.
+
 | Component | Default weight | Rule |
 |---|---|---|
 | Assignments % | 0.45 | Weighted average of evaluated assignments. A missed deadline counts as 0. **Work that is submitted but not yet evaluated is not counted**, so a student is never penalised for a faculty member's delay. |
@@ -142,7 +168,7 @@ Reports read straight from SQL views and a scoring cache that refreshes on every
 
   You preview the result, then add it.
 - **Announcements.** Only the admin can announce to the whole of Skillage (or to a department, a role or a batch). Mentors and faculty can announce only to the batches they mentor or teach. Academic heads, department heads and students can read them but not post. Announcements can be marked important and can have an expiry date. Only the person who posted one, or the admin, can delete it.
-- **Refer & Earn.** Every dashboard except the admin's has a Refer & Earn card. It shows the person's referral code (e.g. `SK0026`), a **Refer a friend** form, a WhatsApp share button and their totals. **My referrals** lists each friend's status and reward. The admin and academic head work the leads under **Manage → Referrals**: New → Contacted → Enrolled / Not interested. Marking a referral Enrolled credits the reward to the referrer, and **Mark paid** records the payout. The reward amount (default ₹1,000) is set in **Settings**. The same phone number or email can't be referred twice, and neither can an existing Skillage user.
+- **Refer & Earn.** Every dashboard except the admin's has a Refer & Earn card. It shows the person's referral code (e.g. `SK0026`), a **Refer a friend** form, a WhatsApp share button and their totals. **My referrals** lists each friend's status and reward. The admin and academic head work the leads under **Manage → Referrals**: New → Contacted → Enrolled / Not interested. Marking a referral Enrolled credits the reward to the referrer, and **Mark paid** records the payout. The reward amount (default ₹1,000) is set in **Settings**. The same phone number or email can't be referred twice, and neither can an existing user. The WhatsApp message is set in **Settings**.
 
 ---
 
@@ -175,14 +201,53 @@ server/
   reports.py        mentor, faculty, student, batch, department reports + CSV
   scheduler.py      clash detection, events, timetable generator
   assistant.py      voice Q&A: Claude tool-use engine + offline rule engine
-  app.py            HTTP API (stdlib) + static files
+  app.py            FastAPI app: routers, error format, security headers/CSP, static files
+  deps.py           per-request DB thread, auth/CSRF/role dependencies, audit-log hook
+  schemas.py        Pydantic request bodies
+  routes/           one router per area: account, insights (dashboard/reports), tasks,
+                    schedule (events/announcements), referrals, admin
   seed.py           demo data
   security.py       password rules, login limits, reset links + email, audit log
   pgcopy.py         copy SQLite data into Postgres (deploys)
-public/             index.html, styles.css, app.js, sw.js, manifest, icons (no framework, no build;
-                    served straight from the CDN on Vercel)
+web/                frontend source: React + TypeScript, built with Vite
+  index.html        page shell (no inline scripts: the CSP forbids them)
+  src/main.tsx      start-up: TanStack Query, hash router, service worker
+  src/App.tsx       side menu and the list of routes (#/dashboard, #/tasks, ...)
+  src/auth.tsx      session, forced password change, shared lists (/api/meta)
+  src/lib/          API calls (cookie + X-CSRF-Token), formatting, types
+  src/components/   icons, toast, modal/confirm, tables, clock, ticker, cards
+  src/pages/        one file per screen; manageModals.tsx holds the admin forms
+  src/styles.css    the Skillage palette and every style
+  public/           sw.js, manifest, icons (copied as-is into public/)
+public/             BUILD OUTPUT of `npm run build` (index.html, assets/, sw.js, manifest, icons);
+                    served by run.py locally and straight from the CDN on Vercel. Don't edit by hand.
+package.json        npm scripts: dev, build, typecheck
 tests/test_api.py   24 end-to-end tests: python -m unittest discover tests -v
 ```
+
+### Frontend (React + TypeScript)
+
+The screens live in `web/` and are built into `public/`. You need **Node.js 20 or newer** only when you change them.
+
+```bash
+npm install
+npm run build
+```
+
+- **Building** type-checks the code, then writes `public/index.html` and `public/assets/*` (file names carry a hash, so browsers never use a stale copy). Commit or deploy the rebuilt `public/` together with your `web/` changes.
+- **Working on it live:** run `python run.py` in one terminal and `npm run dev` in another, then open **http://localhost:5173**. Vite reloads the page as you save, and passes `/api/...` calls to the Python server on port 8000.
+- **How it fits together:** React Router with hash routes (`#/tasks?batch_id=3`, `#/reports/students?page=2`), so links and the back button work exactly as before. Every API call goes through TanStack Query (`useQuery` per screen); after a change, `useChanged()` reloads the affected data, and `useChanged(true)` also reloads the shared lists of batches, staff and departments. Pop-ups use `useModal().open(...)` and `confirm(...)`; messages use `useToast()`.
+- **Security:** the session cookie is httpOnly; `web/src/lib/api.ts` copies the `sk_csrf` cookie into the `X-CSRF-Token` header on every change. The build never inlines scripts (the CSP only allows files from this site).
+- **PWA:** `web/public/sw.js` keeps a copy of the app for quick reopening and offline start; data (`/api/...`) is never cached. Bump `CACHE` in it when you change what it pre-caches.
+
+### Backend (FastAPI)
+
+The API is a FastAPI app (`server/app.py`). Local runs use uvicorn (`python run.py`); Vercel runs the same ASGI `app` from `api/index.py`.
+
+- **Adding an endpoint:** write a plain `def` handler in the right `server/routes/*.py` router and choose who may call it with a dependency: `ctx: Ctx = Depends(public)`, `Depends(signed_in)` or `Depends(require_roles(...))`. Put the request body in a Pydantic model in `server/schemas.py`. The handler gets the database connection as `ctx.conn`. It returns a dict or list (sent as JSON) or raises `ApiError(status, "message")`, which becomes `{"error": "message"}`.
+- **Threads:** each request runs all its database work on one worker thread (`DbRouter` does this for you). SQLite connections can't be shared between threads.
+- **Security:** browsers use the httpOnly `sk_session` cookie, and every change must send the `sk_csrf` cookie value back in `X-CSRF-Token`. API clients use `Authorization: Bearer <token>` (log in with `"want_token": true`). Login and password-reset attempts are rate limited. Every successful change by staff goes to the audit log under the handler's name.
+- **API docs:** `/api/docs` (on by default locally; set `SKILLAGE_API_DOCS=1` to enable elsewhere).
 
 ### Main API endpoints
 
@@ -211,7 +276,7 @@ Already built in:
 - **An activity log (Settings) records every change made by staff:** who, what, when and from where.
 - **A daily voice-question limit per person** (Settings, default 100).
 - **A daily cleanup job** (Vercel Cron) removes expired sessions, old login attempts and used reset links.
-- **Installable app (PWA)** with light auto-refresh of the dashboard. The frontend is served straight from Vercel's CDN.
+- **Installable app (PWA)** with light auto-refresh of the dashboard. The frontend (React + TypeScript, built by Vite) is served straight from Vercel's CDN.
 
 Settings to add in Vercel → Project → Settings → Environment Variables:
 
@@ -227,5 +292,5 @@ Still to decide or do:
 1. **Plans:** Vercel Hobby is non-commercial, so real use needs **Vercel Pro**. **Neon Launch** gives an always-on database and 7-day backups.
 2. **Error tracking** (e.g. Sentry) and uptime alerts.
 3. **File uploads** for submissions (e.g. Vercel Blob). Today work is submitted as text or a link.
-4. **Larger rewrites, when the team grows:** a React + TypeScript frontend and a FastAPI backend.
+4. **Tests for the frontend** (e.g. Vitest + Testing Library, Playwright for the main flows). The frontend is React + TypeScript and the backend FastAPI.
 5. **Attendance** as a score component, and WhatsApp or email notifications.

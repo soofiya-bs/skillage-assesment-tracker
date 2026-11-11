@@ -1,8 +1,9 @@
 """Log in / out, passwords, public config, the audit log and daily housekeeping."""
+import html
 import os
 
 from .. import auth, security
-from ..db import row, rows
+from ..db import institute_name, row, rows
 from ..schemas import ForgotPasswordIn, LoginIn, PasswordChangeIn, ResetPasswordIn
 from .common import ApiError, Ctx, DbRouter, Depends, _int, public, require_roles, signed_in
 
@@ -68,9 +69,10 @@ def forgot_password(b: ForgotPasswordIn, ctx: Ctx = Depends(public)):
         ctx.conn.commit()
         base = os.environ.get("APP_URL") or f"{'https' if ctx.secure else 'http'}://{ctx.headers.get('Host', 'localhost')}"
         link = f"{base.rstrip('/')}/#/reset?token={token}"
-        security.send_email(u["email"], "Reset your Skillage password", f"""
-            <p>Hi {u['name'].split()[0]},</p>
-            <p>Use the link below to choose a new password for the Skillage Assessment Tracker.
+        inst = html.escape(institute_name(ctx.conn))
+        security.send_email(u["email"], f"Reset your {institute_name(ctx.conn)} password", f"""
+            <p>Hi {html.escape(u['name'].split()[0])},</p>
+            <p>Use the link below to choose a new password for the {inst} Assessment Tracker.
                It works once and expires in {security.RESET_HOURS} hour.</p>
             <p><a href="{link}">Choose a new password</a></p>
             <p>If you didn't ask for this, you can ignore this email.</p>""")
@@ -101,18 +103,22 @@ def cron_cleanup(ctx: Ctx = Depends(public)):
     return {"ok": True, "removed": security.cleanup(ctx.conn)}
 
 
-def demo_mode():
-    """One-click demo logins: on for local runs, off for a deployed (Postgres) copy unless SKILLAGE_DEMO=1."""
+def demo_mode(conn):
+    """One-click demo logins: only for a local copy filled with demo data (python run.py --seed),
+    never on a deployed (Postgres) copy unless SKILLAGE_DEMO=1. SKILLAGE_DEMO=0 always hides them."""
     v = os.environ.get("SKILLAGE_DEMO")
     if v is not None:
         return v == "1"
     from ..db import using_postgres
-    return not using_postgres()
+    if using_postgres():
+        return False
+    return bool(row(conn, "SELECT 1 x FROM settings WHERE key = 'demo_data' AND value = '1'"))
 
 
 @router.get("/api/config")
 def public_config(ctx: Ctx = Depends(public)):
-    return {"demo": demo_mode(), "password_reset": security.email_enabled()}
+    return {"demo": demo_mode(ctx.conn), "password_reset": security.email_enabled(),
+            "institute_name": institute_name(ctx.conn)}
 
 
 @router.get("/api/admin/audit")

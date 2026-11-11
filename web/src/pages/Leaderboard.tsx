@@ -1,0 +1,94 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
+import { useSession } from "../auth";
+import { EmptyState, Loaded } from "../components/ui";
+import { Champ, LbTable } from "../components/widgets";
+import { api } from "../lib/api";
+import { cls, num } from "../lib/format";
+import { BatchOptions } from "./manageModals";
+
+export function Leaderboard() {
+  const { meta, institute } = useSession();
+  const [qs, setQs] = useSearchParams();
+  const scope = qs.get("scope") || "skillage",
+    id = qs.get("id") || "",
+    mode = qs.get("mode") || "";
+  const p = new URLSearchParams({ scope, limit: "50" });
+  if (id) p.set("id", id);
+  if (mode) p.set("mode", mode);
+  const needsId = scope !== "skillage" && !id;
+  const lq = useQuery({ queryKey: ["leaderboard", p.toString()], queryFn: () => api<any[]>("/api/leaderboard?" + p), enabled: !needsId, placeholderData: (prev) => prev });
+  const bq = useQuery({ queryKey: ["best"], queryFn: () => api("/api/best") });
+  const go = (o: Record<string, string>) => {
+    const n = new URLSearchParams({ scope, ...(id ? { id } : {}), ...(mode ? { mode } : {}), ...o });
+    [...n.keys()].forEach((k) => !n.get(k) && n.delete(k));
+    setQs(n);
+  };
+  const q = { data: bq.data && (needsId || lq.data) ? { best: bq.data, list: needsId ? [] : lq.data! } : undefined, error: bq.error || lq.error, isLoading: false };
+  return (
+    <Loaded q={q}>
+      {({ best, list }: any) => (
+        <>
+          <div className="head">
+            <div>
+              <h1>Best students</h1>
+              <div className="muted">Department and {institute} rankings use a fairness-adjusted score (absolute score blended with rank inside own batch).</div>
+            </div>
+          </div>
+          <div className="grid g3 mb">
+            <Champ title={`${institute} champion`} s={best.skillage} sub={best.skillage && best.skillage.department_name} />
+            <Champ title="Online champion" s={best.online} />
+            <Champ title="Offline champion" s={best.offline} />
+          </div>
+          <div className="tabs">
+            {[
+              ["skillage", `Whole ${institute}`],
+              ["department", "By department"],
+              ["batch", "By batch"],
+            ].map(([k, l]) => (
+              <Link key={k} to={`/leaderboard?scope=${k}`} className={cls(scope === k && "active")}>
+                {l}
+              </Link>
+            ))}
+          </div>
+          <div className="card mb">
+            <div className="filters">
+              {scope !== "skillage" && (
+                <select value={id} onChange={(e) => go({ id: e.target.value })}>
+                  <option value="">Choose…</option>
+                  {scope === "department" ? (
+                    meta.departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))
+                  ) : (
+                    <BatchOptions meta={meta} />
+                  )}
+                </select>
+              )}
+              {scope !== "batch" && (
+                <div className="seg">
+                  {[
+                    ["", "All"],
+                    ["online", "Online"],
+                    ["offline", "Offline"],
+                  ].map(([k, l]) => (
+                    <button key={k} className={cls(mode === k && "on")} onClick={() => go({ mode: k })}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span className="spacer" />
+              <span className="small muted">
+                Eligible: ≥ {num(meta.settings.min_closed_tasks, 0)} evaluated activities and ≥ {num(meta.settings.min_completion * 100, 0)}% completion
+              </span>
+            </div>
+          </div>
+          <div className="card">{needsId ? <EmptyState msg={"Choose a " + scope + " above to see its ranking."} ic="trophy" /> : <LbTable list={list} showDept={scope !== "batch"} />}</div>
+        </>
+      )}
+    </Loaded>
+  );
+}

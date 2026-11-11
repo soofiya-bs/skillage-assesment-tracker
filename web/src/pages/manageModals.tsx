@@ -1,0 +1,867 @@
+// Forms used by the admin dashboard and the Manage pages (admin + academic head).
+import { FormEvent, ReactNode, useMemo, useRef, useState } from "react";
+import { useSession, useChanged } from "../auth";
+import { Icon } from "../components/Icon";
+import { useModal, useToast } from "../components/overlay";
+import { BusyButton, useBusy } from "../components/ui";
+import { formData, post, put } from "../lib/api";
+import { cls, DAYS, daysOf, ROLE_LABEL } from "../lib/format";
+import { Meta } from "../lib/types";
+
+// ------------------------------------------------------------------ option lists
+export function BatchOptions({ meta, all = false }: { meta: Meta; all?: boolean }) {
+  return (
+    <>
+      {all && <option value="">All batches</option>}
+      {meta.batches.map((b) => (
+        <option key={b.id} value={b.id}>
+          {b.name} ({b.mode})
+        </option>
+      ))}
+    </>
+  );
+}
+export function DeptOptions({ meta, blank }: { meta: Meta; blank?: string }) {
+  return (
+    <>
+      {blank !== undefined && <option value="">{blank}</option>}
+      {meta.departments.map((d) => (
+        <option key={d.id} value={d.id}>
+          {d.name}
+        </option>
+      ))}
+    </>
+  );
+}
+const MentorOptions = ({ meta }: { meta: Meta }) => (
+  <>
+    <option value="">No mentor yet</option>
+    {meta.staff
+      .filter((s) => s.role === "mentor")
+      .map((s) => (
+        <option key={s.id} value={s.id}>
+          {s.name}
+        </option>
+      ))}
+  </>
+);
+const subjectsOf = (meta: Meta, bid: unknown) => meta.batch_subjects.filter((x) => String(x.batch_id) === String(bid)).map((x) => x.subject);
+const teacherOf = (meta: Meta, bid: unknown, subject: string) =>
+  meta.faculty_batches.filter((x) => String(x.batch_id) === String(bid) && x.subject === subject).map((x) => x.faculty_name);
+const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+
+// shared submit wrapper for admin forms: busy spinner + error toast
+function useAdminSubmit(fn: (v: Record<string, any>, f: HTMLFormElement) => Promise<unknown>) {
+  const toast = useToast();
+  const [busy, run] = useBusy();
+  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    run(async () => {
+      try {
+        await fn(formData(f), f);
+      } catch (err: any) {
+        toast(err.message, "error");
+      }
+    });
+  };
+  return { busy, onSubmit };
+}
+
+// reload shared lists (batches, staff, departments) so every page shows the change
+function useAfterChange() {
+  const toast = useToast();
+  const changed = useChanged();
+  return async (msg?: string) => {
+    await changed(true);
+    if (msg) toast(msg);
+  };
+}
+
+function Actions({ close, busy, children, cancel = "Cancel" }: { close: () => void; busy: boolean; children: ReactNode; cancel?: string }) {
+  return (
+    <div className="modal-actions">
+      <button type="button" onClick={close}>
+        {cancel}
+      </button>
+      <BusyButton busy={busy} className="primary">
+        {children}
+      </BusyButton>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ credentials
+export function CredentialsModal({ title, email, password, note, close }: { title: string; email: string; password: string; note?: string; close: () => void }) {
+  const toast = useToast();
+  const { institute } = useSession();
+  return (
+    <>
+      <h2>{title}</h2>
+      <p className="muted">{note || "Share these login details. The password is shown only once."}</p>
+      <div className="cred">
+        <div>
+          <span>Email</span>
+          <b>{email}</b>
+        </div>
+        <div>
+          <span>Password</span>
+          <b id="cpw">{password}</b>
+        </div>
+      </div>
+      <div className="modal-actions">
+        <button
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(`${institute} login\nEmail: ${email}\nPassword: ${password}\nhttp://${location.host}`);
+              toast("Copied");
+            } catch {
+              toast("Copy not allowed here. Select the text instead.", "error");
+            }
+          }}
+        >
+          <Icon n="tasks" />
+          Copy details
+        </button>
+        <button className="primary" onClick={close}>
+          Done
+        </button>
+      </div>
+    </>
+  );
+}
+
+function useShowCredentials() {
+  const { open } = useModal();
+  return (title: string, email: string, password: string) => open((close) => <CredentialsModal title={title} email={email} password={password} close={close} />, "sm");
+}
+
+// ------------------------------------------------------------------ student
+export function StudentModal({ st, presetBatch, close }: { st?: any; presetBatch?: any; close: () => void }) {
+  const { meta } = useSession();
+  const after = useAfterChange();
+  const creds = useShowCredentials();
+  const edit = !!st;
+  const { busy, onSubmit } = useAdminSubmit(async (v) => {
+    if (edit) {
+      await put("/api/users/" + st.id, v);
+      close();
+      return after("Student updated");
+    }
+    const r = await post("/api/users", { ...v, role: "student" });
+    close();
+    await after(`${v.name} added (roll ${r.roll_no})`);
+    if (r.generated) creds("Student added", r.email, r.password);
+  });
+  return (
+    <>
+      <h2>{edit ? "Edit student" : "Add student"}</h2>
+      {!meta.batches.length && <div className="warnbox mb">There are no batches yet. Create a batch first, then add its students.</div>}
+      <form onSubmit={onSubmit}>
+        <div className="form-grid">
+          <div className="field" style={{ gridColumn: "1/-1" }}>
+            <label>Full name</label>
+            <input name="name" required defaultValue={st?.name || ""} placeholder="e.g. Ananya Gupta" />
+          </div>
+          <div className="field">
+            <label>Email (login)</label>
+            <input name="email" type="email" required defaultValue={st?.email || ""} placeholder="name@student.skillage.in" />
+          </div>
+          <div className="field">
+            <label>Phone</label>
+            <input name="phone" defaultValue={st?.phone || ""} placeholder="optional" />
+          </div>
+          <div className="field">
+            <label>Batch</label>
+            <select name="batch_id" required defaultValue={str(st?.batch_id || presetBatch || "")}>
+              <BatchOptions meta={meta} />
+            </select>
+          </div>
+          <div className="field">
+            <label>Roll number</label>
+            <input name="roll_no" defaultValue={st?.roll_no || ""} placeholder={edit ? "" : "Leave blank to auto-number"} />
+          </div>
+          {!edit && (
+            <div className="field" style={{ gridColumn: "1/-1" }}>
+              <label>Password</label>
+              <input name="password" placeholder="Leave blank to generate one" />
+            </div>
+          )}
+        </div>
+        {edit && <div className="infobox mb">Moving a student to another batch keeps all their past scores.</div>}
+        <Actions close={close} busy={busy}>
+          <Icon n="check" />
+          {edit ? "Save changes" : "Add student"}
+        </Actions>
+      </form>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ staff
+const ROLE_HELP: Record<string, string> = {
+  faculty: "Faculty see the batches they are assigned to teach, their own tasks and their own report.",
+  mentor: "Mentors look after whole batches. Assign batches to them under Batches.",
+  dept_head: "Department heads see everything in their department.",
+  academic_head: "Academic heads see everything and can manage people and batches.",
+  admin: "Admins can manage everything, including other admins.",
+};
+
+export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; presetRole?: string; close: () => void }) {
+  const { meta, user } = useSession();
+  const after = useAfterChange();
+  const creds = useShowCredentials();
+  const edit = !!u;
+  const roles = ["faculty", "mentor", "dept_head", "academic_head"].concat(user.role === "admin" ? ["admin"] : []);
+  const [role, setRole] = useState<string>(u?.role || presetRole);
+  const [batch, setBatch] = useState("");
+  const subjects = subjectsOf(meta, batch);
+  const { busy, onSubmit } = useAdminSubmit(async (v) => {
+    if (edit) {
+      await put("/api/users/" + u.id, v);
+      close();
+      return after("Saved");
+    }
+    const r = await post("/api/users", v);
+    close();
+    await after(`${v.name} added as ${ROLE_LABEL[v.role].toLowerCase()}`);
+    if (r.generated) creds(`${ROLE_LABEL[v.role]} added`, r.email, r.password);
+  });
+  return (
+    <>
+      <h2>{edit ? "Edit " + u.name : "Add " + (ROLE_LABEL[presetRole] || "staff").toLowerCase()}</h2>
+      <form onSubmit={onSubmit}>
+        <div className="form-grid">
+          <div className="field" style={{ gridColumn: "1/-1" }}>
+            <label>Full name</label>
+            <input name="name" required defaultValue={u?.name || ""} />
+          </div>
+          <div className="field">
+            <label>Email (login)</label>
+            <input name="email" type="email" required defaultValue={u?.email || ""} placeholder="name@skillage.in" />
+          </div>
+          <div className="field">
+            <label>Phone</label>
+            <input name="phone" defaultValue={u?.phone || ""} placeholder="optional" />
+          </div>
+          <div className="field">
+            <label>Role</label>
+            <select name="role" value={role} onChange={(e) => setRole(e.target.value)}>
+              {roles.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label>
+              Department <span className="muted">{role === "dept_head" ? "(required)" : ""}</span>
+            </label>
+            <select name="department_id" defaultValue={str(u?.department_id || "")}>
+              <DeptOptions meta={meta} blank="None" />
+            </select>
+          </div>
+          {!edit && (
+            <>
+              <div className="field" style={{ gridColumn: "1/-1" }}>
+                <label>Password</label>
+                <input name="password" placeholder="Leave blank to generate one" />
+              </div>
+              <div style={{ gridColumn: "1/-1", display: ["faculty", "mentor"].includes(role) ? "" : "none" }}>
+                <h3 style={{ marginTop: 4 }}>First class (optional)</h3>
+                <div className="form-grid">
+                  <div className="field">
+                    <label>Batch</label>
+                    <select name="batch_id" value={batch} onChange={(e) => setBatch(e.target.value)}>
+                      <option value="">Assign later</option>
+                      <BatchOptions meta={meta} />
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Subject</label>
+                    <select name="subject" key={batch}>
+                      {!batch ? (
+                        <option value="">Choose a batch first</option>
+                      ) : subjects.length ? (
+                        subjects.map((x) => {
+                          const t = teacherOf(meta, batch, x);
+                          return (
+                            <option key={x} value={x}>
+                              {x}
+                              {t.length ? " · " + t.join(", ") : " · no teacher yet"}
+                            </option>
+                          );
+                        })
+                      ) : (
+                        <option value="">No subjects in this batch</option>
+                      )}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+        <div className="infobox mb">{ROLE_HELP[role]}</div>
+        <Actions close={close} busy={busy}>
+          <Icon n="check" />
+          {edit ? "Save changes" : "Add"}
+        </Actions>
+      </form>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ batch
+export function BatchModal({ b, close }: { b?: any; close: () => void }) {
+  const { meta } = useSession();
+  const toast = useToast();
+  const after = useAfterChange();
+  const [busy, run] = useBusy();
+  const edit = !!b;
+  const [days, setDays] = useState<number[]>(edit ? daysOf(b.class_days) : [0, 1, 2, 3, 4]);
+  const [subjects, setSubjects] = useState<string[]>(edit ? (b.subjects ? b.subjects.map((x: any) => x.subject) : subjectsOf(meta, b.id)) : []);
+  const [dept, setDept] = useState<string>(str(b?.department_id || meta.departments[0]?.id || ""));
+  const [mode, setModeRaw] = useState<string>(b?.mode || "offline");
+  const subjIn = useRef<HTMLInputElement>(null);
+  const count = edit ? b.students ?? meta.batches.find((x) => x.id === b.id)?.students ?? 0 : 0;
+  const locked = useMemo(() => (edit ? new Set(meta.faculty_batches.filter((x) => x.batch_id === b.id).map((x) => x.subject)) : new Set<string>()), [edit, meta, b]);
+  const dep = meta.departments.find((x) => String(x.id) === dept);
+  const okModes = String(dep?.modes || "online,offline").split(",");
+  const effMode = okModes.includes(mode) ? mode : okModes[0];
+  const sugg = useMemo(() => {
+    const same = meta.batches.filter((x) => String(x.department_id) === dept).map((x) => x.id);
+    return [...new Set(meta.batch_subjects.filter((x) => same.includes(x.batch_id)).map((x) => x.subject))];
+  }, [meta, dept]);
+
+  const addSubj = (list = subjects): string[] => {
+    const el = subjIn.current!;
+    const next = [...list];
+    el.value
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .forEach((x) => {
+        if (!next.some((y) => y.toLowerCase() === x.toLowerCase())) next.push(x);
+      });
+    el.value = "";
+    setSubjects(next);
+    return next;
+  };
+
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const subs = addSubj();
+    const v = formData(e.currentTarget);
+    v.mode = effMode;
+    v.class_days = [...days].sort();
+    v.subjects = subs;
+    if (!String(v.name).trim()) return toast("Enter a batch name.", "error");
+    if (!v.class_days.length) return toast("Pick at least one class day.", "error");
+    if (!v.subjects.length) return toast("Add at least one subject.", "error");
+    run(async () => {
+      try {
+        if (edit) {
+          await put("/api/batches/" + b.id, v);
+          close();
+          return after("Batch updated");
+        }
+        await post("/api/batches", v);
+        close();
+        after(`${v.name} created. Next: assign a teacher to each subject and add students.`);
+      } catch (err: any) {
+        toast(err.message, "error");
+      }
+    });
+  };
+
+  return (
+    <>
+      <h2>{edit ? "Edit " + b.name : "Create batch"}</h2>
+      {!meta.departments.length && <div className="warnbox mb">There are no departments yet. Add a department first (Manage → Departments).</div>}
+      <form onSubmit={submit} noValidate>
+        <div className="form-grid">
+          <div className="field" style={{ gridColumn: "1/-1" }}>
+            <label>Batch name</label>
+            <input name="name" required defaultValue={b?.name || ""} placeholder="e.g. DM Online 2" />
+          </div>
+          <div className="field">
+            <label>Department</label>
+            <select name="department_id" required value={dept} onChange={(e) => setDept(e.target.value)}>
+              <DeptOptions meta={meta} />
+            </select>
+          </div>
+          <div className="field">
+            <label>Mode</label>
+            <div className="seg" id="modeSeg">
+              {[
+                ["offline", "users", "Offline"],
+                ["online", "spark", "Online"],
+              ].map(([m, ic, l]) => {
+                const allowed = okModes.includes(m);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={cls(effMode === m && "on")}
+                    disabled={!allowed}
+                    title={allowed ? "" : `${dep ? dep.name : "This department"} doesn't run ${m} batches`}
+                    onClick={() => setModeRaw(m)}
+                  >
+                    <Icon n={ic} />
+                    {l}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="small muted" style={{ marginTop: 4 }}>
+              {okModes.length === 1 && dep ? `${dep.name} runs ${okModes[0]} batches only.` : ""}
+            </div>
+          </div>
+          <div className="field" style={{ gridColumn: "1/-1" }}>
+            <label>Active class days</label>
+            <div className="daypick">
+              {DAYS.map((d, i) => (
+                <label key={d}>
+                  <input type="checkbox" checked={days.includes(i)} onChange={(e) => setDays(e.target.checked ? [...days, i] : days.filter((x) => x !== i))} />
+                  <span>{d}</span>
+                </label>
+              ))}
+            </div>
+            <div className="small muted" style={{ marginTop: 4 }}>
+              {[
+                ["0,1,2,3,4", "Mon–Fri"],
+                ["0,1,2,3,4,5", "Mon–Sat"],
+                ["5,6", "Weekends"],
+              ].map(([p, l], i) => (
+                <span key={p}>
+                  {i > 0 && " · "}
+                  <a
+                    href="#"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setDays(p.split(",").map(Number));
+                    }}
+                  >
+                    {l}
+                  </a>
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="field" style={{ gridColumn: "1/-1" }}>
+            <label>Subjects taught in this batch</label>
+            <div className="chipin" onClick={() => subjIn.current?.focus()}>
+              <span id="subjChips">
+                {subjects.map((x, k) => (
+                  <span className="chip-tag" key={x}>
+                    {x}
+                    {locked.has(x) ? (
+                      <i title="A teacher is assigned">
+                        <Icon n="users" />
+                      </i>
+                    ) : (
+                      <button type="button" aria-label={`Remove ${x}`} onClick={() => setSubjects(subjects.filter((_, j) => j !== k))}>
+                        <Icon n="x" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </span>
+              <input
+                ref={subjIn}
+                list="subjSug"
+                placeholder="Type a subject and press Enter"
+                onBlur={() => addSubj()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === ",") {
+                    e.preventDefault();
+                    addSubj();
+                  }
+                }}
+                onChange={(e) => {
+                  // picking a suggestion from the list adds it straight away
+                  if ((e.nativeEvent as InputEvent).inputType === undefined || (e.nativeEvent as InputEvent).inputType === "insertReplacementText") addSubj();
+                }}
+              />
+            </div>
+            <datalist id="subjSug">
+              {sugg.map((x) => (
+                <option key={x} value={x} />
+              ))}
+            </datalist>
+            <div className="small muted" style={{ marginTop: 4 }}>
+              Teachers are assigned to these subjects next.
+            </div>
+          </div>
+          <div className="field" style={{ gridColumn: "1/-1" }}>
+            <label>Mentor</label>
+            <select name="mentor_id" defaultValue={str(b?.mentor_id || "")}>
+              <MentorOptions meta={meta} />
+            </select>
+          </div>
+          <div className="field">
+            <label>Start date</label>
+            <input name="start_date" type="date" defaultValue={b?.start_date || ""} />
+          </div>
+          <div className="field">
+            <label>End date</label>
+            <input name="end_date" type="date" defaultValue={b?.end_date || ""} />
+          </div>
+        </div>
+        <div className="infobox mb">
+          <Icon n="users" />{" "}
+          <b>Students: {count}.</b> This number isn't entered here. It is counted from the student profiles enrolled in this batch (Add student / Import students).
+        </div>
+        <Actions close={close} busy={busy}>
+          <Icon n="check" />
+          {edit ? "Save changes" : "Create batch"}
+        </Actions>
+      </form>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ mentor / teacher
+export function MentorModal({ batchId, mentorId, close }: { batchId?: any; mentorId?: any; close: () => void }) {
+  const { meta } = useSession();
+  const toast = useToast();
+  const after = useAfterChange();
+  const sorted = [...meta.batches].sort((a, b) => (a.mentor_id ? 1 : 0) - (b.mentor_id ? 1 : 0));
+  const { busy, onSubmit } = useAdminSubmit(async (v) => {
+    if (!v.mentor_id) return toast("Choose a mentor.", "error");
+    await put("/api/batches/" + v.batch_id, { mentor_id: v.mentor_id });
+    close();
+    after("Mentor assigned");
+  });
+  return (
+    <>
+      <h2>Assign mentor</h2>
+      <form onSubmit={onSubmit}>
+        <div className="field">
+          <label>Batch</label>
+          <select name="batch_id" defaultValue={str(batchId ?? sorted[0]?.id)}>
+            {sorted.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+                {b.mentor_name ? " · now " + b.mentor_name : " · no mentor"}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>Mentor</label>
+          <select name="mentor_id" required defaultValue={str(mentorId || "")}>
+            <MentorOptions meta={meta} />
+          </select>
+        </div>
+        {!meta.staff.some((s) => s.role === "mentor") && <div className="warnbox">There are no mentors yet. Add a mentor first.</div>}
+        <Actions close={close} busy={busy}>
+          <Icon n="check" />
+          Assign
+        </Actions>
+      </form>
+    </>
+  );
+}
+
+export function TeacherModal({ batchId, facultyId, subject, close }: { batchId?: any; facultyId?: any; subject?: string | null; close: () => void }) {
+  const { meta } = useSession();
+  const after = useAfterChange();
+  const [batch, setBatch] = useState<string>(str(batchId || meta.batches[0]?.id || ""));
+  const [wanted, setWanted] = useState<string | null | undefined>(subject);
+  const list = subjectsOf(meta, batch);
+  const openSubj = list.filter((x) => !teacherOf(meta, batch, x).length);
+  const pick = wanted && list.includes(wanted) ? wanted : openSubj[0] || list[0];
+  const { busy, onSubmit } = useAdminSubmit(async (v) => {
+    await post(`/api/batches/${v.batch_id}/faculty`, v);
+    close();
+    after("Teacher assigned");
+  });
+  return (
+    <>
+      <h2>Assign teacher to a subject</h2>
+      {!meta.batches.length && <div className="warnbox mb">There are no batches yet. Create a batch first.</div>}
+      {!!meta.batches.length && !meta.staff.length && <div className="warnbox mb">There are no faculty or mentors yet. Add a faculty member first.</div>}
+      <form onSubmit={onSubmit}>
+        <div className="field">
+          <label>Batch</label>
+          <select
+            name="batch_id"
+            required
+            value={batch}
+            onChange={(e) => {
+              setWanted(null);
+              setBatch(e.target.value);
+            }}
+          >
+            <BatchOptions meta={meta} />
+          </select>
+        </div>
+        <div className="field">
+          <label>Subject</label>
+          <select name="subject" required key={batch} defaultValue={pick}>
+            {list.length ? (
+              list.map((x) => {
+                const t = teacherOf(meta, batch, x);
+                return (
+                  <option key={x} value={x}>
+                    {x}
+                    {t.length ? " · " + t.join(", ") : " · no teacher yet"}
+                  </option>
+                );
+              })
+            ) : (
+              <option value="">This batch has no subjects yet</option>
+            )}
+          </select>
+          <div className="small muted" style={{ marginTop: 4 }}>
+            {list.length ? "Subjects come from the batch. Edit the batch to add more." : <span className="warn-text">Edit the batch and add its subjects first.</span>}
+          </div>
+        </div>
+        <div className="field">
+          <label>Teacher</label>
+          <select name="faculty_id" required defaultValue={str(facultyId || meta.staff[0]?.id || "")}>
+            {meta.staff.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({ROLE_LABEL[s.role]})
+              </option>
+            ))}
+          </select>
+        </div>
+        <Actions close={close} busy={busy}>
+          <Icon n="check" />
+          Assign
+        </Actions>
+      </form>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ department
+export function DeptModal({ d, close }: { d?: any; close: () => void }) {
+  const toast = useToast();
+  const after = useAfterChange();
+  const [modes, setModes] = useState<string[]>(String(d?.modes || "online,offline").split(","));
+  const { busy, onSubmit } = useAdminSubmit(async (v) => {
+    v.modes = ["online", "offline"].filter((m) => modes.includes(m));
+    if (!v.modes.length) return toast("Pick at least one mode.", "error");
+    if (d) await put("/api/departments/" + d.id, v);
+    else await post("/api/departments", v);
+    close();
+    after(d ? "Department updated" : `${v.name} added`);
+  });
+  return (
+    <>
+      <h2>{d ? "Edit department" : "Add department"}</h2>
+      <form onSubmit={onSubmit}>
+        <div className="field">
+          <label>Department name</label>
+          <input name="name" required defaultValue={d?.name || ""} placeholder="e.g. Cloud Computing" />
+        </div>
+        <div className="field">
+          <label>Short code</label>
+          <input name="code" required maxLength={6} defaultValue={d?.code || ""} placeholder="e.g. CC (used in roll numbers)" />
+        </div>
+        <div className="field">
+          <label>Batch modes this department runs</label>
+          <div className="daypick">
+            {["online", "offline"].map((m) => (
+              <label key={m}>
+                <input type="checkbox" checked={modes.includes(m)} onChange={(e) => setModes(e.target.checked ? [...modes, m] : modes.filter((x) => x !== m))} />
+                <span>{m === "online" ? "Online" : "Offline"}</span>
+              </label>
+            ))}
+          </div>
+          <div className="small muted" style={{ marginTop: 4 }}>
+            New batches in this department can only use these modes.
+          </div>
+        </div>
+        <Actions close={close} busy={busy}>
+          <Icon n="check" />
+          {d ? "Save" : "Add department"}
+        </Actions>
+      </form>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ import
+export function ImportModal({ close }: { close: () => void }) {
+  const { meta } = useSession();
+  const toast = useToast();
+  const changed = useChanged();
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [result, setResult] = useState<{ created: any[]; errors: any[] } | null>(null);
+  const text = useRef<HTMLTextAreaElement>(null);
+  const finish = () => {
+    close();
+    changed(true);
+  };
+  const { busy, onSubmit } = useAdminSubmit(async (v) => {
+    // send 50 rows per request (each new account's password takes real time to secure),
+    // with a progress bar, so a list of 1,000 never hits the hosting time limit
+    const all = String(v.csv).replace(/\t/g, ",").split(/\r?\n/);
+    const header = all.length && /^\s*name\s*,/i.test(all[0]) ? 1 : 0;
+    const lines = all.slice(header);
+    const CHUNK = 50,
+      r = { created: [] as any[], errors: [] as any[] };
+    const total = lines.filter((x) => x.trim()).length;
+    setResult(null);
+    setProgress({ done: 0, total });
+    for (let i = 0; i < lines.length; i += CHUNK) {
+      const part = await post("/api/users/import", { ...v, csv: lines.slice(i, i + CHUNK).join("\n"), line_offset: i + header });
+      r.created.push(...part.created);
+      r.errors.push(...part.errors);
+      setProgress({ done: Math.min(total, r.created.length + r.errors.length), total });
+    }
+    setProgress(null);
+    setResult(r);
+    if (r.created.length) {
+      await changed(true);
+      toast(`${r.created.length} students added`);
+      if (text.current) text.current.value = r.errors.map((e) => e.text).join("\n");
+    }
+  });
+  const csv = result ? "name,email,roll_no,password\n" + result.created.map((c) => [c.name, c.email, c.roll_no, c.password].join(",")).join("\n") : "";
+  return (
+    <>
+      <h2>Import students</h2>
+      {!meta.batches.length && <div className="warnbox mb">There are no batches yet. Create the batches first; each row needs one.</div>}
+      <p className="muted">
+        Paste rows from Excel or a CSV file: <b>name, email, batch, roll number, phone</b>. Batch, roll number and phone are optional. Roll numbers are generated when blank.
+      </p>
+      <form onSubmit={onSubmit}>
+        <div className="form-grid">
+          <div className="field">
+            <label>Batch for rows without one</label>
+            <select name="batch_id">
+              <option value="">None (batch column required)</option>
+              <BatchOptions meta={meta} />
+            </select>
+          </div>
+          <div className="field">
+            <label>Password for everyone (optional)</label>
+            <input name="password" placeholder="Blank = a different one each" />
+          </div>
+        </div>
+        <div className="field">
+          <label>Rows</label>
+          <textarea
+            ref={text}
+            name="csv"
+            required
+            rows={8}
+            style={{ fontFamily: "ui-monospace,Consolas,monospace", fontSize: 12 }}
+            placeholder={"name,email,batch\nRiya Sen,riya@student.skillage.in,DM Online 1\nAmit Roy,amit@student.skillage.in"}
+          />
+        </div>
+        <div>
+          {progress && (
+            <>
+              <div className="progress mb">
+                <i style={{ width: `${progress.total ? (100 * progress.done) / progress.total : 100}%` }} />
+              </div>
+              <div className="small muted mb">
+                Importing {progress.done} of {progress.total}…
+              </div>
+            </>
+          )}
+          {result && (
+            <>
+              <div className={(result.errors.length ? "warnbox" : "infobox") + " mb"}>
+                <b>{result.created.length} added</b>
+                {result.errors.length ? `, ${result.errors.length} skipped:` : "."}
+                {result.errors.map((e, i) => (
+                  <div className="small" key={i}>
+                    Line {e.line}: {e.error} <span className="muted">({e.text})</span>
+                  </div>
+                ))}
+              </div>
+              {result.created.length > 0 && (
+                <a className="btn mb" download="skillage-logins.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`}>
+                  <Icon n="download" />
+                  Download login details
+                </a>
+              )}
+            </>
+          )}
+        </div>
+        <Actions close={result ? finish : close} busy={busy} cancel="Close">
+          <Icon n="download" />
+          Import
+        </Actions>
+      </form>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ account actions
+export function useAccountActions() {
+  const { confirm } = useModal();
+  const toast = useToast();
+  const after = useAfterChange();
+  const creds = useShowCredentials();
+  return {
+    resetPassword: (u: any) =>
+      confirm(`Reset password for ${u.name}?`, "A new password is generated and they are signed out of other devices.", "Reset password", async () => {
+        const r = await post(`/api/users/${u.id}/password`, {});
+        setTimeout(() => creds("New password", r.email, r.password), 50);
+      }),
+    toggleActive: async (u: any) => {
+      if (u.active) {
+        confirm(
+          `Deactivate ${u.name}?`,
+          u.role === "student"
+            ? "They can no longer sign in and drop out of rankings. Their scores are kept and come back if you reactivate them."
+            : "They can no longer sign in. Their tasks and history are kept.",
+          "Deactivate",
+          async () => {
+            await put("/api/users/" + u.id, { active: false });
+            after(`${u.name} deactivated`);
+          },
+        );
+      } else {
+        try {
+          await put("/api/users/" + u.id, { active: true });
+          after(`${u.name} reactivated`);
+        } catch (e: any) {
+          toast(e.message, "error");
+        }
+      }
+    },
+  };
+}
+
+// ------------------------------------------------------------------ quick actions (admin dashboard)
+export function QuickActions() {
+  const { open } = useModal();
+  const QUICK: [string, string, string, () => void][] = [
+    ["cap", "Add student", "Enrol one student in a batch", () => open((c) => <StudentModal close={c} />)],
+    ["download", "Import students", "Paste a list from Excel", () => open((c) => <ImportModal close={c} />)],
+    ["layers", "Create batch", "New online or offline batch", () => open((c) => <BatchModal close={c} />)],
+    ["badge", "Assign mentor", "Give a batch its mentor", () => open((c) => <MentorModal close={c} />, "sm")],
+    ["users", "Add faculty", "New teacher login", () => open((c) => <StaffModal close={c} presetRole="faculty" />)],
+    ["tasks", "Assign teacher", "Who teaches what, where", () => open((c) => <TeacherModal close={c} />, "sm")],
+    ["spark", "Add mentor", "New mentor login", () => open((c) => <StaffModal close={c} presetRole="mentor" />)],
+    ["shield", "Add department head", "Sees everything in one department", () => open((c) => <StaffModal close={c} presetRole="dept_head" />)],
+    ["key", "Add academic head", "Sees everything, manages people", () => open((c) => <StaffModal close={c} presetRole="academic_head" />)],
+    ["dashboard", "Add department", "New department", () => open((c) => <DeptModal close={c} />, "sm")],
+  ];
+  return (
+    <div className="qa-grid">
+      {QUICK.map((q) => (
+        <button className="qa" key={q[1]} onClick={q[3]}>
+          <span className="qa-i">
+            <Icon n={q[0]} />
+          </span>
+          <span>
+            <b>{q[1]}</b>
+            <small>{q[2]}</small>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
