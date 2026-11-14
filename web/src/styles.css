@@ -354,6 +354,7 @@ button.sm svg { width: 14px; height: 14px; }
 .b-r-dept_head { background: #ece9fb; color: #5a45c4; }
 .b-r-academic_head { background: var(--gold-soft); color: #9a6a00; }
 .b-r-admin { background: var(--navy); color: #fff; }
+.b-r-sales_head { background: #fde8e1; color: #b4441c; }
 .b-r-student { background: #f0ece0; color: var(--ink-2); }
 @media (max-width: 1100px) { .qa-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .qa-grid { grid-template-columns: 1fr; } .bgrid { grid-template-columns: 1fr; } }

@@ -35,7 +35,7 @@ def put_settings(b: SettingsIn, ctx: Ctx = Depends(require_roles("admin", "acade
 
 # ================================================================ people & structure management
 MANAGERS = {"admin", "academic_head"}
-STAFF_KINDS = ("faculty", "mentor", "dept_head", "academic_head", "admin")
+STAFF_KINDS = ("faculty", "mentor", "dept_head", "academic_head", "sales_head", "admin")
 EMAIL_RX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -115,7 +115,7 @@ def admin_overview(ctx: Ctx = Depends(require_roles(MANAGERS))):
         (SELECT COUNT(*) FROM users u JOIN enrollments e ON e.student_id=u.id WHERE u.active=1) students,
         (SELECT COUNT(*) FROM users WHERE role='faculty' AND active=1) faculty,
         (SELECT COUNT(*) FROM users WHERE role='mentor' AND active=1) mentors,
-        (SELECT COUNT(*) FROM users WHERE role IN ('dept_head','academic_head','admin') AND active=1) leaders,
+        (SELECT COUNT(*) FROM users WHERE role IN ('dept_head','academic_head','sales_head','admin') AND active=1) leaders,
         (SELECT COUNT(*) FROM batches) batches,
         (SELECT COUNT(*) FROM departments) departments""")
     issues = []

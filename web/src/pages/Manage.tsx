@@ -4,11 +4,11 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useChanged, useSession } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
-import { Badge, EmptyState, Kpi, Loaded, Pager, RoleBadge, StatusBadge, StudentLink } from "../components/ui";
-import { api, del, put } from "../lib/api";
-import { cls, DAYS, daysOf, debounce, fmtDate, initials, inr } from "../lib/format";
+import { Badge, EmptyState, Loaded, Pager, RoleBadge, StatusBadge, StudentLink } from "../components/ui";
+import { api, del } from "../lib/api";
+import { cls, DAYS, daysOf, debounce, fmtDate, initials } from "../lib/format";
 import { BatchModal, BatchOptions, DeptModal, DeptOptions, ImportModal, MentorModal, StaffModal, StudentModal, TeacherModal, useAccountActions } from "./manageModals";
-import { REF_STATUS } from "./Refer";
+import { LeadsBoard } from "./Leads";
 
 const MANAGE_TABS = [
   ["students", "Students"],
@@ -228,7 +228,7 @@ function ManageStaff() {
           const rows = list.filter(
             (s) =>
               (inact || s.active) &&
-              (!role || (role === "lead" ? ["dept_head", "academic_head", "admin"].includes(s.role) : s.role === role)) &&
+              (!role || (role === "lead" ? ["dept_head", "academic_head", "sales_head", "admin"].includes(s.role) : s.role === role)) &&
               (!ql || (s.name + " " + s.email).toLowerCase().includes(ql)),
           );
           return (
@@ -619,150 +619,12 @@ function ManageDepartments() {
   );
 }
 
-// ------------------------------------------------------------------ referrals
+// ------------------------------------------------------------------ referrals (leads)
 function ManageReferrals() {
-  const { confirm } = useModal();
-  const toast = useToast();
-  const changed = useChanged();
-  const q = useQuery({ queryKey: ["admin-referrals"], queryFn: () => api<any[]>("/api/admin/referrals") });
-  const [text, setText] = useState("");
-  const [st, setSt] = useState("");
   return (
     <>
       <Head tab="referrals" />
-      <Loaded q={q}>
-        {(list) => {
-          const count = (s: string) => list.filter((x) => x.status === s).length;
-          const unpaid = list.filter((x) => x.status === "enrolled" && !x.paid_at).reduce((a, x) => a + (x.reward || 0), 0);
-          const ql = text.trim().toLowerCase();
-          const f = list.filter(
-            (x) =>
-              (st === "" || (st === "unpaid" ? x.status === "enrolled" && !x.paid_at : x.status === st)) &&
-              (!ql || (x.name + " " + x.phone + " " + (x.email || "") + " " + x.referrer_name + " " + x.referrer_code).toLowerCase().includes(ql)),
-          );
-          return (
-            <>
-              <div className="kpis">
-                <Kpi ic="inbox" l="New leads" v={count("new")} alert={count("new") > 0} />
-                <Kpi ic="users" l="Contacted" v={count("contacted")} />
-                <Kpi ic="check" l="Enrolled" v={count("enrolled")} />
-                <Kpi ic="gift" l="Rewards to pay" v={inr(unpaid)} alert={unpaid > 0} />
-              </div>
-              <div className="card mb">
-                <div className="filters">
-                  <input type="search" placeholder="Search friend or referrer" style={{ maxWidth: 280 }} value={text} onChange={(e) => setText(e.target.value)} />
-                  <div className="seg">
-                    {[["", "All"], ...Object.entries(REF_STATUS).map(([k, v]) => [k, v[0]]), ["unpaid", "To pay"]].map(([k, l]) => (
-                      <button key={k} className={cls(st === k && "on")} onClick={() => setSt(k)}>
-                        {l}
-                      </button>
-                    ))}
-                  </div>
-                  <span className="spacer" />
-                  <span className="small muted">
-                    {f.length} of {list.length}
-                  </span>
-                </div>
-              </div>
-              <div className="card">
-                <div className="tablewrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Friend</th>
-                        <th>Interested in</th>
-                        <th>Referred by</th>
-                        <th>Date</th>
-                        <th>Status</th>
-                        <th className="num">Reward</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {f.length ? (
-                        f.map((x) => (
-                          <tr key={x.id}>
-                            <td>
-                              <b>{x.name}</b>
-                              <div className="small muted">
-                                {x.phone}
-                                {x.email ? " · " + x.email : ""}
-                              </div>
-                              {x.note && <div className="small muted">“{x.note}”</div>}
-                            </td>
-                            <td>{x.course || "Not sure"}</td>
-                            <td>
-                              {x.referrer_name} <RoleBadge r={x.referrer_role} />
-                              <div className="small muted">{x.referrer_code}</div>
-                            </td>
-                            <td>{fmtDate(x.created_at)}</td>
-                            <td>
-                              <select
-                                style={{ width: "auto" }}
-                                disabled={!!x.paid_at}
-                                value={x.status}
-                                onChange={async (e) => {
-                                  const v = e.target.value;
-                                  try {
-                                    await put("/api/referrals/" + x.id, { status: v });
-                                    toast(v === "enrolled" ? "Marked enrolled. Reward credited to the referrer." : "Status updated");
-                                  } catch (err: any) {
-                                    toast(err.message, "error");
-                                  }
-                                  changed();
-                                }}
-                              >
-                                {Object.entries(REF_STATUS).map(([k, v]) => (
-                                  <option key={k} value={k}>
-                                    {v[0]}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="num">
-                              {x.status === "enrolled" ? (
-                                <>
-                                  <b>{inr(x.reward)}</b>
-                                  <div>
-                                    {x.paid_at ? (
-                                      <span className="small muted">Paid {fmtDate(x.paid_at)}</span>
-                                    ) : (
-                                      <button
-                                        className="sm primary"
-                                        onClick={() =>
-                                          confirm(`Mark ${inr(x.reward)} as paid to ${x.referrer_name}?`, "Use this once the reward has actually been paid. It can't be undone.", "Mark paid", async () => {
-                                            await put("/api/referrals/" + x.id, { paid: true });
-                                            toast("Reward marked as paid");
-                                            changed();
-                                          })
-                                        }
-                                      >
-                                        Mark paid
-                                      </button>
-                                    )}
-                                  </div>
-                                </>
-                              ) : (
-                                "–"
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td colSpan={6}>
-                            <EmptyState msg={list.length ? "Nothing matches." : "No referrals yet."} ic="gift" />
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
-          );
-        }}
-      </Loaded>
+      <LeadsBoard />
     </>
   );
 }
-

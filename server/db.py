@@ -191,11 +191,14 @@ ALTER TABLE departments ADD COLUMN IF NOT EXISTS modes TEXT NOT NULL DEFAULT 'on
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student')),
+    role TEXT NOT NULL CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head')),
     department_id BIGINT REFERENCES departments(id), phone TEXT,
     active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (__NOW__),
     must_change_password INTEGER NOT NULL DEFAULT 0);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
+-- roles added later (sales_head): widen the role check on existing databases
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head'));
 CREATE TABLE IF NOT EXISTS login_attempts (key TEXT NOT NULL, at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_login_attempts ON login_attempts(key, at);
 CREATE TABLE IF NOT EXISTS password_resets (
@@ -326,7 +329,7 @@ CREATE TABLE IF NOT EXISTS users (
     email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL CHECK (role IN
-                  ('admin','academic_head','dept_head','mentor','faculty','student')),
+                  ('admin','academic_head','dept_head','mentor','faculty','student','sales_head')),
     department_id INTEGER REFERENCES departments(id),
     phone         TEXT,
     active        INTEGER NOT NULL DEFAULT 1,
@@ -704,6 +707,7 @@ def init_db(conn=None):
         ucols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
         if "must_change_password" not in ucols:
             conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        _widen_sqlite_role_check(conn)
     conn.executescript(SCHEMA)
     for k, v in DEFAULT_SETTINGS.items():
         conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
@@ -711,6 +715,27 @@ def init_db(conn=None):
     conn.commit()
     if own:
         conn.close()
+
+
+def _widen_sqlite_role_check(conn):
+    """Databases created before the sales_head role: allow it in users.role.
+    SQLite can't ALTER a CHECK constraint, so this edits the stored table definition, as the SQLite
+    docs describe for constraint changes that don't affect stored rows (sqlite.org/lang_altertable.html)."""
+    sql = (conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone() or [""])[0]
+    if not sql or "'sales_head'" in sql:
+        return
+    new = sql.replace("'faculty','student')", "'faculty','student','sales_head')", 1)
+    if new == sql:
+        return  # unexpected definition: leave it alone
+    conn.commit()
+    version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    conn.execute("PRAGMA writable_schema = ON")
+    conn.execute("UPDATE sqlite_master SET sql = ? WHERE type='table' AND name='users'", (new,))
+    conn.execute(f"PRAGMA schema_version = {version + 1}")
+    conn.execute("PRAGMA writable_schema = OFF")
+    conn.commit()
+    if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise RuntimeError("database integrity check failed after widening the role check")
 
 
 def _view_sql():

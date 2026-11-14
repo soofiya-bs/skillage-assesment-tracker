@@ -1,4 +1,5 @@
-"""Refer & earn: anyone (except the admin account) refers friends; heads track and pay rewards."""
+"""Refer & earn: anyone (except the admin account) refers friends (leads).
+Heads and the sales head follow up every lead and update its status; only heads mark rewards paid."""
 import re
 
 from .. import auth
@@ -59,7 +60,7 @@ def create_referral(b: ReferralIn, ctx: Ctx = Depends(signed_in)):
 
 
 @router.get("/api/admin/referrals")
-def all_referrals(ctx: Ctx = Depends(require_roles(auth.HEAD_ROLES))):
+def all_referrals(ctx: Ctx = Depends(require_roles(auth.LEAD_ROLES))):
     items = rows(ctx.conn, """SELECT r.*, u.name referrer_name, u.role referrer_role, u.email referrer_email
                               FROM referrals r JOIN users u ON u.id = r.referrer_id ORDER BY r.id DESC""")
     for r in items:
@@ -68,8 +69,10 @@ def all_referrals(ctx: Ctx = Depends(require_roles(auth.HEAD_ROLES))):
 
 
 @router.put("/api/referrals/{rid:int}")
-def update_referral(rid: int, b: ReferralUpdateIn, ctx: Ctx = Depends(require_roles(auth.HEAD_ROLES))):
+def update_referral(rid: int, b: ReferralUpdateIn, ctx: Ctx = Depends(require_roles(auth.LEAD_ROLES))):
     c = ctx.conn
+    if b.paid and ctx.user["role"] not in auth.HEAD_ROLES:
+        raise ApiError(403, "Only the admin or academic head can mark a reward as paid.")
     r = row(c, "SELECT * FROM referrals WHERE id = ?", (int(rid),))
     if not r:
         raise ApiError(404, "Referral not found.")

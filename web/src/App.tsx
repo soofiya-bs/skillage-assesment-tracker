@@ -15,16 +15,19 @@ import { Announcements } from "./pages/Announcements";
 import { Reports } from "./pages/Reports";
 import { Assistant } from "./pages/Assistant";
 import { ReferPage } from "./pages/Refer";
+import { LeadsPage } from "./pages/Leads";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 
 type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>) => boolean];
 const NAV: NavItem[] = [
-  ["dashboard", "Dashboard", "dashboard", () => true],
-  ["tasks", "Tasks & Evaluation", "tasks", () => true],
-  ["leaderboard", "Best Students", "trophy", () => true],
-  ["schedule", "Timetable & Meetings", "calendar", () => true],
+  ["leads", "Leads", "inbox", (a) => a.isSales],
+  ["dashboard", "Dashboard", "dashboard", (a) => !a.isSales],
+  ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
+  ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
+  ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
+  ["refer", "Refer & Earn", "gift", (a) => a.isSales],
   ["reports", "Reports", "chart", (a) => a.isStaff],
   ["assistant", "Ask (Voice)", "mic", (a) => a.canAsk],
   ["manage", "Manage", "users", (a) => a.isHead],
@@ -37,7 +40,8 @@ function Shell() {
   const { open } = useModal();
   const loc = useLocation();
   const page = loc.pathname.replace(/^\//, "").split("/")[0];
-  const active = page === "task" ? "tasks" : page === "student" ? (s.isStaff ? "reports" : "dashboard") : page === "refer" ? "dashboard" : page;
+  const home = s.isSales ? "/leads" : "/dashboard";
+  const active = page === "task" ? "tasks" : page === "student" ? (s.isStaff ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
   useEffect(() => {
     const n = NAV.find((x) => x[0] === active);
     document.title = (n ? n[1] + " · " : "") + s.institute;
@@ -48,7 +52,7 @@ function Shell() {
   return (
     <div className="shell">
       <aside className="side">
-        <Link className="logo" to="/dashboard">
+        <Link className="logo" to={home}>
           <span className="logo-mark">
             <Logo />
           </span>
@@ -82,8 +86,9 @@ function Shell() {
       </aside>
       <main className="main" id="main" key={loc.pathname}>
         <Routes>
-          <Route path="/" element={<Navigate to="/dashboard" replace />} />
-          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/" element={<Navigate to={home} replace />} />
+          <Route path="/dashboard" element={s.isSales ? <Navigate to="/leads" replace /> : <Dashboard />} />
+          <Route path="/leads" element={s.isSales ? <LeadsPage /> : <Navigate to="/manage/referrals" replace />} />
           <Route path="/tasks" element={<Tasks />} />
           <Route path="/task/:id" element={<TaskPage />} />
           <Route path="/leaderboard" element={<Leaderboard />} />
@@ -95,7 +100,7 @@ function Shell() {
           <Route path="/refer" element={<ReferPage />} />
           <Route path="/manage/:tab?" element={<Manage />} />
           <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Dashboard />} />
+          <Route path="*" element={<Navigate to={home} replace />} />
         </Routes>
       </main>
     </div>

@@ -1,4 +1,4 @@
-export type Role = "admin" | "academic_head" | "dept_head" | "mentor" | "faculty" | "student";
+export type Role = "admin" | "academic_head" | "dept_head" | "mentor" | "faculty" | "student" | "sales_head";
 
 export interface User {
   id: number;
@@ -69,4 +69,6 @@ export interface PublicConfig {
 export const STAFF_ROLES: Role[] = ["admin", "academic_head", "dept_head", "mentor", "faculty"];
 export const isStaffRole = (r?: Role) => !!r && STAFF_ROLES.includes(r);
 export const isHeadRole = (r?: Role) => r === "admin" || r === "academic_head";
+// the sales head works only with leads (Refer & Earn); heads see leads too, under Manage → Referrals
+export const isSalesRole = (r?: Role) => r === "sales_head";
 export const canAskRole = (r?: Role) => !!r && ["admin", "academic_head", "dept_head", "mentor"].includes(r);

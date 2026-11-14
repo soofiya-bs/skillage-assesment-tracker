@@ -11,6 +11,8 @@ SESSION_HOURS = 12
 ITERATIONS = 200_000
 
 HEAD_ROLES = {"admin", "academic_head"}
+# leads (Refer & Earn): heads and the sales head see and update every lead; only heads mark rewards paid
+LEAD_ROLES = HEAD_ROLES | {"sales_head"}
 STAFF_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
 TASK_CREATOR_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
 ASSISTANT_ROLES = {"admin", "academic_head", "dept_head", "mentor"}
