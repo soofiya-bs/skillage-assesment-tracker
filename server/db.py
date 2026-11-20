@@ -66,7 +66,7 @@ def _plain(v):
 
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
-              "announcements", "assistant_log", "referrals"}
+              "announcements", "assistant_log", "referrals", "grievances", "grievance_messages"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -259,6 +259,21 @@ CREATE TABLE IF NOT EXISTS referrals (
     reward DOUBLE PRECISION, paid_at TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__), updated_at TEXT);
 
 CREATE INDEX IF NOT EXISTS ix_ref_referrer ON referrals(referrer_id);
+
+-- grievance redressal: raised by students and staff, handled by the admin / academic head
+CREATE TABLE IF NOT EXISTS grievances (
+    id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+    category TEXT NOT NULL, subject TEXT NOT NULL, description TEXT NOT NULL,
+    anonymous INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_review','resolved','closed')),
+    handled_by BIGINT REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (__NOW__), updated_at TEXT, resolved_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_griev_user ON grievances(user_id);
+CREATE TABLE IF NOT EXISTS grievance_messages (
+    id BIGSERIAL PRIMARY KEY, grievance_id BIGINT NOT NULL REFERENCES grievances(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id), body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE INDEX IF NOT EXISTS ix_griev_msg ON grievance_messages(grievance_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -487,6 +502,30 @@ CREATE TABLE IF NOT EXISTS referrals (
     updated_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_ref_referrer   ON referrals(referrer_id);
+
+-- grievance redressal: raised by students and staff, handled by the admin / academic head
+CREATE TABLE IF NOT EXISTS grievances (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    category    TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    description TEXT NOT NULL,
+    anonymous   INTEGER NOT NULL DEFAULT 0,
+    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_review','resolved','closed')),
+    handled_by  INTEGER REFERENCES users(id),
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at  TEXT,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_griev_user ON grievances(user_id);
+CREATE TABLE IF NOT EXISTS grievance_messages (
+    id           INTEGER PRIMARY KEY,
+    grievance_id INTEGER NOT NULL REFERENCES grievances(id) ON DELETE CASCADE,
+    user_id      INTEGER NOT NULL REFERENCES users(id),
+    body         TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_griev_msg ON grievance_messages(grievance_id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);

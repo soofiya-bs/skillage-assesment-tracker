@@ -16,6 +16,7 @@ import { Reports } from "./pages/Reports";
 import { Assistant } from "./pages/Assistant";
 import { ReferPage } from "./pages/Refer";
 import { LeadsPage } from "./pages/Leads";
+import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 
@@ -28,6 +29,7 @@ const NAV: NavItem[] = [
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
   ["refer", "Refer & Earn", "gift", (a) => a.isSales],
+  ["grievances", "Grievances", "alert", () => true],
   ["reports", "Reports", "chart", (a) => a.isStaff],
   ["assistant", "Ask (Voice)", "mic", (a) => a.canAsk],
   ["manage", "Manage", "users", (a) => a.isHead],
@@ -98,6 +100,8 @@ function Shell() {
           <Route path="/student/:id" element={<StudentPage />} />
           <Route path="/assistant" element={<Assistant />} />
           <Route path="/refer" element={<ReferPage />} />
+          <Route path="/grievances" element={<GrievancesPage />} />
+          <Route path="/grievances/:id" element={<GrievancePage />} />
           <Route path="/manage/:tab?" element={<Manage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to={home} replace />} />

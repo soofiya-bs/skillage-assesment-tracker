@@ -20,7 +20,8 @@ from .auth import hash_password
 
 # parents before children, so foreign keys are satisfied while copying
 TABLES = ["departments", "users", "batches", "batch_subjects", "enrollments", "faculty_batches", "tasks",
-          "submissions", "events", "announcements", "settings", "assistant_log", "referrals"]
+          "submissions", "events", "announcements", "settings", "assistant_log", "referrals",
+          "grievances", "grievance_messages"]
 SERIAL_TABLES = [t for t in TABLES if t in db._ID_TABLES]
 
 

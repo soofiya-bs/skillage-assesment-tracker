@@ -138,6 +138,21 @@ class ReferralUpdateIn(Body):
     paid: Any = None
 
 
+class GrievanceIn(Body):
+    category: Text = None  # academic | faculty | facilities | fees | harassment | other
+    subject: Text = None
+    description: Text = None
+    anonymous: Any = None  # true = hide the name from the people handling it
+
+
+class GrievanceReplyIn(Body):
+    body: Text = None
+
+
+class GrievanceStatusIn(Body):
+    status: Text = None  # open | in_review | resolved | closed
+
+
 class AskIn(Body):
     question: Text = ""
 

@@ -208,7 +208,9 @@ def require_roles(*role_sets):
 
 # ================================================================ audit log
 # every successful change by staff goes to the audit log, except these routine actions
-AUDIT_SKIP = {"login", "logout", "ask", "assistant_ask", "change_own_password", "submit_task", "create_referral"}
+# (grievance text is confidential, so raising one and the replies stay out of the audit log)
+AUDIT_SKIP = {"login", "logout", "ask", "assistant_ask", "change_own_password", "submit_task", "create_referral",
+              "create_grievance", "reply_grievance"}
 
 
 def _audit_detail(body):

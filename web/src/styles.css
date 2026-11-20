@@ -484,3 +484,12 @@ button.sm svg { width: 14px; height: 14px; }
 .progress > i { display: block; height: 100%; width: 0; background: var(--teal); border-radius: 99px; transition: width .3s; }
 .center { text-align: center; }
 .whoami button + button { margin-left: -4px; }
+
+/* grievances */
+.checkline { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.checkline input { width: auto; margin: 0; }
+.grv-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.grv-thread { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 16px; }
+.grv-msg { padding: 10px 12px; border-radius: 10px; background: var(--bg, #f6f4ee); border-left: 3px solid var(--line, #ddd); max-width: 85%; }
+.grv-msg.from-staff { border-left-color: var(--teal-2); background: var(--teal-soft); }
+.grv-msg.mine { align-self: flex-end; }
