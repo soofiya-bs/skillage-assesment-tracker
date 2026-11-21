@@ -6,7 +6,7 @@ import { useModal } from "../components/overlay";
 import { Badge, EmptyState, Kpi, Loaded, RoleBadge, StudentLink } from "../components/ui";
 import { Champ, Clock, EventsList, LbTable, ProfileCard, Ticker } from "../components/widgets";
 import { api } from "../lib/api";
-import { daysText, fmtDate, fmtDT, greeting, initials, inr, num, stripTitle } from "../lib/format";
+import { batchTypeText, fmtDate, fmtDT, greeting, initials, inr, num, stripTitle } from "../lib/format";
 import { BatchModal, DeptModal, ImportModal, MentorModal, QuickActions, StaffModal, StudentModal, TeacherModal } from "./manageModals";
 import { RefBadge, ReferCard } from "./Refer";
 
@@ -374,7 +374,7 @@ function AdminDashboard({ d }: { d: any }) {
                               <td>
                                 <b>{b.name}</b> <Badge s={b.mode} />
                                 <div className="small muted">
-                                  {b.department_name} · {daysText(b.class_days)}
+                                  {b.department_name} · {batchTypeText(b.class_days, b.timing)}
                                 </div>
                               </td>
                               <td>

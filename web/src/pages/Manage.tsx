@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
 import { Badge, EmptyState, Loaded, Pager, RoleBadge, StatusBadge, StudentLink } from "../components/ui";
 import { api, del } from "../lib/api";
-import { cls, DAYS, daysOf, debounce, fmtDate, initials } from "../lib/format";
+import { batchTypeText, cls, DAYS, daysOf, debounce, fmtDate, initials } from "../lib/format";
 import { BatchModal, BatchOptions, DeptModal, DeptOptions, ImportModal, MentorModal, StaffModal, StudentModal, TeacherModal, useAccountActions } from "./manageModals";
 import { LeadsBoard } from "./Leads";
 
@@ -407,6 +407,9 @@ function ManageBatches() {
                       <div className="small muted" style={{ margin: "-8px 0 10px" }}>
                         {b.department_name}
                         {b.start_date ? " · " + fmtDate(b.start_date) + (b.end_date ? " – " + fmtDate(b.end_date) : "") : ""}
+                      </div>
+                      <div className="small" style={{ margin: "-4px 0 8px" }}>
+                        <b>{batchTypeText(b.class_days, b.timing)}</b>
                       </div>
                       <div className="daychips">
                         {DAYS.map((d, i) => (

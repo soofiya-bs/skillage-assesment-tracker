@@ -212,7 +212,10 @@ CREATE TABLE IF NOT EXISTS batches (
     id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE,
     department_id BIGINT NOT NULL REFERENCES departments(id),
     mode TEXT NOT NULL CHECK (mode IN ('online','offline')), mentor_id BIGINT REFERENCES users(id),
-    start_date TEXT, end_date TEXT, active INTEGER NOT NULL DEFAULT 1, class_days TEXT);
+    start_date TEXT, end_date TEXT, active INTEGER NOT NULL DEFAULT 1, class_days TEXT,
+    timing TEXT NOT NULL DEFAULT 'full_day');
+-- batch timing (added later): morning | afternoon | full_day
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS timing TEXT NOT NULL DEFAULT 'full_day';
 CREATE TABLE IF NOT EXISTS batch_subjects (
     batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE, subject TEXT NOT NULL,
     PRIMARY KEY (batch_id, subject));
@@ -374,7 +377,8 @@ CREATE TABLE IF NOT EXISTS batches (
     start_date    TEXT,
     end_date      TEXT,
     active        INTEGER NOT NULL DEFAULT 1,
-    class_days    TEXT            -- weekdays the batch meets, Mon=0 ... Sun=6, e.g. "0,1,2,3,4"
+    class_days    TEXT,           -- weekdays the batch meets, Mon=0 ... Sun=6, e.g. "0,1,2,3,4"
+    timing        TEXT NOT NULL DEFAULT 'full_day'  -- morning | afternoon | full_day
 );
 
 -- Subjects taught in a batch. Teachers are assigned to one of these (faculty_batches).
@@ -743,6 +747,8 @@ def init_db(conn=None):
         cols = {r[1] for r in conn.execute("PRAGMA table_info(batches)")}
         if "class_days" not in cols:
             conn.execute("ALTER TABLE batches ADD COLUMN class_days TEXT")
+        if "timing" not in cols:
+            conn.execute("ALTER TABLE batches ADD COLUMN timing TEXT NOT NULL DEFAULT 'full_day'")
         dcols = {r[1] for r in conn.execute("PRAGMA table_info(departments)")}
         if "modes" not in dcols:
             conn.execute("ALTER TABLE departments ADD COLUMN modes TEXT NOT NULL DEFAULT 'online,offline'")

@@ -9,6 +9,18 @@ import { formData, api, del, post } from "../lib/api";
 import { cls, fmtDate, time, ymd } from "../lib/format";
 import { BatchOptions } from "./manageModals";
 
+// suggested slots come from Settings (one list for online batches, one for offline), narrowed to the
+// batch's timing: morning batches get slots starting before 1 pm, afternoon batches the ones from noon
+function slotsFor(b: { mode?: string; timing?: string | null } | undefined, settings: { slots_online?: unknown; slots_offline?: unknown; [k: string]: unknown }): string {
+  const all = String((b && b.mode === "online" ? settings.slots_online : settings.slots_offline) || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const start = (x: string) => Number(x.slice(0, 2)) + Number(x.slice(3, 5)) / 60;
+  const fit = all.filter((x) => (b?.timing === "morning" ? start(x) < 13 : b?.timing === "afternoon" ? start(x) >= 12 : true));
+  return (fit.length ? fit : all).join(", ");
+}
+
 export function Schedule() {
   const { user, meta, isStaff, isHead } = useSession();
   const { open, confirm } = useModal();
@@ -263,7 +275,7 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
     const fb = meta.faculty_batches.filter((x) => String(x.batch_id) === batchId);
     return {
       // suggested slots come from Settings (one list for online batches, one for offline)
-      slots: String((b && b.mode === "online" ? meta.settings.slots_online : meta.settings.slots_offline) || ""),
+      slots: slotsFor(b, meta.settings),
       days: d,
       fb,
       sessions: fb.map(() => 2),

@@ -221,6 +221,7 @@ class BatchIn(Body):
     mode: Any = None
     mentor_id: Any = None
     class_days: Any = None  # [0..6] or "0,2,4"
+    timing: Text = None  # morning | afternoon | full_day
     start_date: Any = None
     end_date: Any = None
     subjects: Any = None  # list or comma-separated

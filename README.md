@@ -25,7 +25,7 @@ Interactive API docs are at **http://localhost:8000/api/docs** while it runs loc
 The first run creates an **empty** `data/skillage.db`: no departments, batches, staff, students or activities, just **one admin account**. Its email (`admin@skillage.in`) and a temporary password are printed in the window and saved in `data/admin-login.txt`. Sign in, choose your own password, then follow **Get started** on the admin dashboard:
 
 1. Add a department
-2. Create a batch (online or offline, class days, subjects)
+2. Create a batch (online or offline, batch type, subjects and their teachers, mentor)
 3. Add faculty and mentors (each gets a login to share)
 4. Assign teachers to subjects
 5. Add students (one at a time, or import a list from Excel)
@@ -91,7 +91,7 @@ The **admin dashboard** is the control room. Its quick actions add students (one
 
 **Department heads** see only their own department: its batches, faculty, students, tasks, timetable (plus institute-wide events), reports, and announcements that are general or for their department.
 
-**Creating a batch** asks for its name, department, **mode** (online/offline), **active class days** (Mon–Sun, with Mon–Fri / Mon–Sat / Weekend shortcuts), the **subjects** taught in it, an optional mentor and dates. There is no student-count field. The count is always taken from the student profiles enrolled in the batch. Teachers are assigned to one of the batch's own subjects. A subject that still has a teacher can't be removed. **Setup to finish** lists every subject that has no teacher. The timetable generator starts from the batch's class days.
+**Creating a batch** asks for its name, department, **mode** (online/offline), a **batch type**, the **subjects** taught in it, a **teacher for each subject**, an optional **mentor** (a mentor or a faculty member) and dates. The batch types are **Mon–Fri · Morning**, **Mon–Fri · Afternoon**, **Mon–Wed · Full day** and **Thu–Sat · Full day**; for anything else pick the class days and the **timing** (morning, afternoon or full day) yourself. Batch cards and the dashboard show the type. There is no student-count field. The count is always taken from the student profiles enrolled in the batch. Teachers are assigned to one of the batch's own subjects. A subject that still has a teacher can't be removed (remove its teacher in the same form first). **Setup to finish** lists every subject that has no teacher. The timetable generator starts from the batch's class days and suggests only the time slots that fit its timing (morning: slots starting before 1 pm; afternoon: from noon).
 
 When a password is left blank, one is generated and shown once with a copy button. Roll numbers are generated as department code + batch number + sequence (e.g. `CC07001`). Everything entered here immediately feeds every dashboard, timetable, ranking and report.
 

@@ -32,6 +32,22 @@ export const daysText = (v: unknown): string => {
   return d.length ? d.map((x) => DAYS[x]).join(", ") : "No class days";
 };
 
+// batch timing and the common batch types (days + timing)
+export const TIMING_LABEL: Record<string, string> = { morning: "Morning", afternoon: "Afternoon", full_day: "Full day" };
+export const BATCH_TYPES: { k: string; l: string; days: number[]; timing: string }[] = [
+  { k: "mf_morning", l: "Mon–Fri · Morning", days: [0, 1, 2, 3, 4], timing: "morning" },
+  { k: "mf_afternoon", l: "Mon–Fri · Afternoon", days: [0, 1, 2, 3, 4], timing: "afternoon" },
+  { k: "mw_full", l: "Mon–Wed · Full day", days: [0, 1, 2], timing: "full_day" },
+  { k: "ts_full", l: "Thu–Sat · Full day", days: [3, 4, 5], timing: "full_day" },
+];
+/** "Mon–Fri · Morning" for a known batch type, otherwise the days and the timing. */
+export const batchTypeText = (classDays: unknown, timing?: string | null): string => {
+  const d = daysOf(classDays).sort().join(",");
+  const t = timing || "full_day";
+  const known = BATCH_TYPES.find((x) => x.days.join(",") === d && x.timing === t);
+  return known ? known.l : daysText(classDays) + " · " + (TIMING_LABEL[t] || t);
+};
+
 export const ROLE_LABEL: Record<string, string> = {
   student: "Student", faculty: "Faculty", mentor: "Mentor", dept_head: "Department head",
   academic_head: "Academic head", sales_head: "Sales head", admin: "Admin",

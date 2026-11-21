@@ -426,6 +426,8 @@ def delete_department(did: int, ctx: Ctx = Depends(require_roles(MANAGERS))):
 
 
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+# when a batch meets during its class days (e.g. Mon-Fri morning, Mon-Wed full day)
+TIMINGS = ("morning", "afternoon", "full_day")
 
 
 def _days_list(v):
@@ -480,6 +482,10 @@ def _batch_fields(c, b: BatchIn, partial=False):
             raise ApiError(400, "Mode must be online or offline.")
     if not partial or given(b, "mentor_id"):
         f["mentor_id"] = _check_mentor(c, b.mentor_id)
+    if not partial or given(b, "timing"):
+        f["timing"] = b.timing or "full_day"
+        if f["timing"] not in TIMINGS:
+            raise ApiError(400, "Timing must be morning, afternoon or full day.")
     for k in ("start_date", "end_date"):
         if not partial or given(b, k):
             f[k] = getattr(b, k) or None

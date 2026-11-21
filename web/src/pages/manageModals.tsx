@@ -4,8 +4,8 @@ import { useSession, useChanged } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
 import { BusyButton, useBusy } from "../components/ui";
-import { formData, post, put } from "../lib/api";
-import { cls, DAYS, daysOf, ROLE_LABEL } from "../lib/format";
+import { del, formData, post, put } from "../lib/api";
+import { BATCH_TYPES, cls, DAYS, daysOf, ROLE_LABEL, TIMING_LABEL } from "../lib/format";
 import { Meta } from "../lib/types";
 
 // ------------------------------------------------------------------ option lists
@@ -328,9 +328,20 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
   const [subjects, setSubjects] = useState<string[]>(edit ? (b.subjects ? b.subjects.map((x: any) => x.subject) : subjectsOf(meta, b.id)) : []);
   const [dept, setDept] = useState<string>(str(b?.department_id || meta.departments[0]?.id || ""));
   const [mode, setModeRaw] = useState<string>(b?.mode || "offline");
+  const [timing, setTiming] = useState<string>(b?.timing || "full_day");
+  // teachers per subject, edited here and saved with the batch
+  const origTeach = useMemo(() => {
+    const t: Record<string, number[]> = {};
+    if (edit) meta.faculty_batches.filter((x) => x.batch_id === b.id).forEach((x) => (t[x.subject] = [...(t[x.subject] || []), x.faculty_id]));
+    return t;
+  }, [edit, meta, b]);
+  const [teach, setTeach] = useState<Record<string, number[]>>(origTeach);
+  const teachers = meta.staff.filter((x) => x.role === "faculty" || x.role === "mentor");
+  const staffName = (id: number) => meta.staff.find((x) => x.id === id)?.name || "Teacher #" + id;
+  const batchType = BATCH_TYPES.find((t) => t.days.join(",") === [...days].sort().join(",") && t.timing === timing)?.k || "custom";
   const subjIn = useRef<HTMLInputElement>(null);
   const count = edit ? b.students ?? meta.batches.find((x) => x.id === b.id)?.students ?? 0 : 0;
-  const locked = useMemo(() => (edit ? new Set(meta.faculty_batches.filter((x) => x.batch_id === b.id).map((x) => x.subject)) : new Set<string>()), [edit, meta, b]);
+  const locked = new Set(Object.entries(teach).filter(([, ids]) => ids.length).map(([x]) => x));
   const dep = meta.departments.find((x) => String(x.id) === dept);
   const okModes = String(dep?.modes || "online,offline").split(",");
   const effMode = okModes.includes(mode) ? mode : okModes[0];
@@ -360,22 +371,38 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
     const v = formData(e.currentTarget);
     v.mode = effMode;
     v.class_days = [...days].sort();
+    v.timing = timing;
     v.subjects = subs;
     if (!String(v.name).trim()) return toast("Enter a batch name.", "error");
     if (!v.class_days.length) return toast("Pick at least one class day.", "error");
     if (!v.subjects.length) return toast("Add at least one subject.", "error");
+    const pairs = (t: Record<string, number[]>) => Object.entries(t).flatMap(([subject, ids]) => ids.map((id) => subject + "\u0000" + id));
+    const before = new Set(pairs(origTeach));
+    const now = new Set(pairs(teach).filter((p) => subs.includes(p.split("\u0000")[0])));
+    const removed = [...before].filter((p) => !now.has(p));
+    const added = [...now].filter((p) => !before.has(p));
     run(async () => {
       try {
+        let id = b?.id;
         if (edit) {
-          await put("/api/batches/" + b.id, v);
-          close();
-          return after("Batch updated");
+          for (const p of removed) {
+            const [subject, fid] = p.split("\u0000");
+            await del(`/api/batches/${id}/faculty?faculty_id=${fid}&subject=${encodeURIComponent(subject)}`);
+          }
+          await put("/api/batches/" + id, v);
+        } else {
+          id = (await post("/api/batches", v)).id;
         }
-        await post("/api/batches", v);
+        for (const p of added) {
+          const [subject, fid] = p.split("\u0000");
+          await post(`/api/batches/${id}/faculty`, { faculty_id: Number(fid), subject });
+        }
         close();
-        after(`${v.name} created. Next: assign a teacher to each subject and add students.`);
+        const missing = subs.filter((x) => !(teach[x] || []).length).length;
+        after(edit ? "Batch updated" : `${v.name} created.` + (missing ? ` ${missing} subject${missing > 1 ? "s" : ""} still need a teacher.` : " Next: add students."));
       } catch (err: any) {
         toast(err.message, "error");
+        after();
       }
     });
   };
@@ -424,7 +451,28 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
             </div>
           </div>
           <div className="field" style={{ gridColumn: "1/-1" }}>
-            <label>Active class days</label>
+            <label>Batch type</label>
+            <div className="seg">
+              {BATCH_TYPES.map((t) => (
+                <button
+                  key={t.k}
+                  type="button"
+                  className={cls(batchType === t.k && "on")}
+                  onClick={() => {
+                    setDays(t.days);
+                    setTiming(t.timing);
+                  }}
+                >
+                  {t.l}
+                </button>
+              ))}
+              <button type="button" className={cls(batchType === "custom" && "on")} disabled title="Pick the days and timing below">
+                Custom
+              </button>
+            </div>
+          </div>
+          <div className="field">
+            <label>Class days</label>
             <div className="daypick">
               {DAYS.map((d, i) => (
                 <label key={d}>
@@ -433,24 +481,14 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
                 </label>
               ))}
             </div>
-            <div className="small muted" style={{ marginTop: 4 }}>
-              {[
-                ["0,1,2,3,4", "Mon–Fri"],
-                ["0,1,2,3,4,5", "Mon–Sat"],
-                ["5,6", "Weekends"],
-              ].map(([p, l], i) => (
-                <span key={p}>
-                  {i > 0 && " · "}
-                  <a
-                    href="#"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setDays(p.split(",").map(Number));
-                    }}
-                  >
-                    {l}
-                  </a>
-                </span>
+          </div>
+          <div className="field">
+            <label>Timing</label>
+            <div className="seg">
+              {Object.entries(TIMING_LABEL).map(([k, l]) => (
+                <button key={k} type="button" className={cls(timing === k && "on")} onClick={() => setTiming(k)}>
+                  {l}
+                </button>
               ))}
             </div>
           </div>
@@ -495,9 +533,50 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
                 <option key={x} value={x} />
               ))}
             </datalist>
-            <div className="small muted" style={{ marginTop: 4 }}>
-              Teachers are assigned to these subjects next.
-            </div>
+          </div>
+          <div className="field" style={{ gridColumn: "1/-1" }}>
+            <label>Teachers</label>
+            {subjects.length ? (
+              <div className="teach-grid">
+                {subjects.map((x) => {
+                  const ids = teach[x] || [];
+                  return (
+                    <div className="teach-row" key={x}>
+                      <b>{x}</b>
+                      <div className="tags">
+                        {ids.map((id) => (
+                          <span className="chip-tag" key={id}>
+                            {staffName(id)}
+                            <button type="button" aria-label={`Remove ${staffName(id)} from ${x}`} onClick={() => setTeach({ ...teach, [x]: ids.filter((y) => y !== id) })}>
+                              <Icon n="x" />
+                            </button>
+                          </span>
+                        ))}
+                        <select
+                          value=""
+                          aria-label={`Add a teacher for ${x}`}
+                          style={{ width: "auto" }}
+                          onChange={(e) => e.target.value && setTeach({ ...teach, [x]: [...ids, Number(e.target.value)] })}
+                        >
+                          <option value="">{ids.length ? "+ Add another" : "Choose a teacher"}</option>
+                          {teachers
+                            .filter((t) => !ids.includes(t.id))
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                                {t.role === "mentor" ? " (mentor)" : ""}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="small muted">Add subjects first, then choose who teaches each one.</div>
+            )}
+            {!teachers.length && <div className="small muted">There are no faculty yet. Add faculty under Faculty &amp; staff.</div>}
           </div>
           <div className="field" style={{ gridColumn: "1/-1" }}>
             <label>Mentor</label>

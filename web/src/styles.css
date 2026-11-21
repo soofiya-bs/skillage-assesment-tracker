@@ -493,3 +493,8 @@ button.sm svg { width: 14px; height: 14px; }
 .grv-msg { padding: 10px 12px; border-radius: 10px; background: var(--bg, #f6f4ee); border-left: 3px solid var(--line, #ddd); max-width: 85%; }
 .grv-msg.from-staff { border-left-color: var(--teal-2); background: var(--teal-soft); }
 .grv-msg.mine { align-self: flex-end; }
+
+/* batch form: teachers per subject */
+.teach-grid { display: flex; flex-direction: column; gap: 8px; }
+.teach-row { display: grid; grid-template-columns: minmax(110px, 160px) 1fr; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+@media (max-width: 560px) { .teach-row { grid-template-columns: 1fr; } }

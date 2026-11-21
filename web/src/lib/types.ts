@@ -18,6 +18,7 @@ export interface Batch {
   mode: "online" | "offline";
   department_id: number;
   class_days?: string | null;
+  timing?: "morning" | "afternoon" | "full_day" | null;
   mentor_id?: number | null;
   mentor_name?: string | null;
   students?: number;
