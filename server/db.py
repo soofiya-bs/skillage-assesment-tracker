@@ -726,6 +726,9 @@ def init_db(conn=None):
     own = conn is None
     conn = conn or connect()
     if isinstance(conn, PgConn):
+        # new server instances often start together after a deploy: take turns, or Postgres rejects the
+        # simultaneous CREATE OR REPLACE statements ("tuple concurrently updated"). Released at commit.
+        conn.execute("SELECT pg_advisory_xact_lock(7264001)")
         conn.executescript(PG_SCHEMA)
         conn.executescript(_view_sql())
         for k, v in DEFAULT_SETTINGS.items():
