@@ -17,6 +17,7 @@ import { Assistant } from "./pages/Assistant";
 import { ReferPage } from "./pages/Refer";
 import { LeadsPage } from "./pages/Leads";
 import { GrievancePage, GrievancesPage } from "./pages/Grievances";
+import { MyBatchesPage } from "./pages/MyBatches";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 
@@ -24,6 +25,7 @@ type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<t
 const NAV: NavItem[] = [
   ["leads", "Leads", "inbox", (a) => a.isSales],
   ["dashboard", "Dashboard", "dashboard", (a) => !a.isSales],
+  ["my-batches", "My batches", "layers", (a) => a.user.role === "mentor"],
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
@@ -100,6 +102,7 @@ function Shell() {
           <Route path="/student/:id" element={<StudentPage />} />
           <Route path="/assistant" element={<Assistant />} />
           <Route path="/refer" element={<ReferPage />} />
+          <Route path="/my-batches" element={<MyBatchesPage />} />
           <Route path="/grievances" element={<GrievancesPage />} />
           <Route path="/grievances/:id" element={<GrievancePage />} />
           <Route path="/manage/:tab?" element={<Manage />} />

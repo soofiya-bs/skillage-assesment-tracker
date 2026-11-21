@@ -149,6 +149,28 @@ def _report(ctx, kind, csv_ext):
     return {"generated_at": _now(), "rows": data}
 
 
+@router.get("/api/my-batches")
+def my_batches(ctx: Ctx = Depends(require_roles("mentor"))):
+    """A mentor's batches (including faculty members who mentor one) with their teachers and student list."""
+    c, u = ctx.conn, ctx.user
+    batches = rows(c, """SELECT b.*, d.name department_name FROM batches b JOIN departments d ON d.id = b.department_id
+                         WHERE b.mentor_id = ? ORDER BY b.name""", (u["id"],))
+    ids = ",".join(str(int(b["id"])) for b in batches) or "-1"
+    studs = rows(c, f"""SELECT u.id, u.name, u.email, u.phone, u.active, e.roll_no, e.batch_id
+                        FROM users u JOIN enrollments e ON e.student_id = u.id
+                        WHERE e.batch_id IN ({ids}) ORDER BY e.roll_no""")
+    teach = rows(c, f"""SELECT fb.batch_id, fb.subject, u.name FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
+                        WHERE fb.batch_id IN ({ids}) ORDER BY fb.subject""")
+    metrics = scoring.compute_all(c)
+    for s in studs:
+        m = metrics.get(s["id"]) or {}
+        s.update({k: m.get(k) for k in ("composite", "band", "batch_rank", "evaluated_tasks", "missed", "eligible")})
+    for b in batches:
+        b["students"] = [s for s in studs if s["batch_id"] == b["id"]]
+        b["teachers"] = [t for t in teach if t["batch_id"] == b["id"]]
+    return batches
+
+
 @router.get("/api/students/{sid:int}")
 def get_student(sid: int, ctx: Ctx = Depends(signed_in)):
     sid = int(sid)

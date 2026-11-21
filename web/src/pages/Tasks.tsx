@@ -15,8 +15,10 @@ export function Tasks() {
 }
 
 function TaskRow({ t }: { t: any }) {
+  const { user } = useSession();
   const isA = t.kind === "assignment";
-  const needs = isA ? t.submitted - t.evaluated : t.evaluated ? 0 : 1;
+  const canEval = user.role !== "faculty" || t.created_by === user.id; // faculty grade only the tasks they gave
+  const needs = canEval ? (isA ? t.submitted - t.evaluated : t.evaluated ? 0 : 1) : 0;
   return (
     <tr>
       <td>
@@ -76,9 +78,13 @@ function StaffTasks() {
     <>
       <div className="head">
         <div>
-          <h1>{fac ? "My tasks & evaluation" : "Tasks & evaluation"}</h1>
+          <h1>Tasks & evaluation</h1>
           <div className="muted">
-            {fac ? "Tasks and class activities you have given. " : user.role === "mentor" ? "Every task given in your batches, by any teacher. " : ""}
+            {fac
+              ? "Every task in the batches you teach, by any teacher. You grade the ones you gave. "
+              : user.role === "mentor"
+                ? "Every task given in your batches, by any teacher. "
+                : ""}
             Assignments are submitted by students; class activities are scored in class.
           </div>
         </div>
@@ -97,11 +103,9 @@ function StaffTasks() {
             <option value="assignment">Assignments</option>
             <option value="class_activity">Class activities</option>
           </select>
-          {!fac && (
-            <label className="check">
-              <input type="checkbox" checked={!!qs.get("mine")} onChange={(e) => apply("mine", e.target.checked ? "1" : "")} /> Only mine
-            </label>
-          )}
+          <label className="check">
+            <input type="checkbox" checked={!!qs.get("mine")} onChange={(e) => apply("mine", e.target.checked ? "1" : "")} /> Only mine
+          </label>
           <span className="spacer" />
           <span className="small muted">
             {pages > 1 ? `${list.length} tasks` : `${list.length}${q.hasNextPage ? "+" : ""} ${list.length === 1 ? "task" : "tasks"}`}
@@ -268,6 +272,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
   const [busy, run] = useBusy();
   const body = useRef<HTMLTableSectionElement>(null);
   const isA = t.kind === "assignment";
+  const canEval = t.can_evaluate !== false;
   const done = t.roster.filter((r: any) => r.score !== null).length;
   const save = () =>
     run(async () => {
@@ -333,7 +338,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
             {done}/{t.roster.length} evaluated
           </span>
           <span className="spacer" />
-          {!isA && (
+          {!isA && canEval && (
             <button
               onClick={() =>
                 body.current!.querySelectorAll<HTMLInputElement>(".score").forEach((i) => {
@@ -344,12 +349,15 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
               Fill blanks with full marks
             </button>
           )}
-          <BusyButton busy={busy} className="primary" onClick={save}>
-            <Icon n="check" />
-            Save evaluations
-          </BusyButton>
+          {canEval && (
+            <BusyButton busy={busy} className="primary" onClick={save}>
+              <Icon n="check" />
+              Save evaluations
+            </BusyButton>
+          )}
         </div>
-        {!isA && <div className="infobox mb">Leave a student blank if absent; once any score is saved, blanks count as 0 (absent).</div>}
+        {!canEval && <div className="infobox mb">View only: {t.created_by_name}, the batch mentor or a head grades this activity.</div>}
+        {canEval && !isA && <div className="infobox mb">Leave a student blank if absent; once any score is saved, blanks count as 0 (absent).</div>}
         <div className="tablewrap">
           <table>
             <thead>
@@ -367,7 +375,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
             </thead>
             <tbody ref={body} key={stamp}>
               {t.roster.map((r: any) => {
-                const can = !isA || r.submitted_at;
+                const can = canEval && (!isA || r.submitted_at);
                 const late = isA && r.submitted_at && t.due_date && r.submitted_at > t.due_date;
                 return (
                   <tr key={r.student_id} data-s={r.student_id}>

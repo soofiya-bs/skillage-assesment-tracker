@@ -16,9 +16,9 @@ def list_tasks(ctx: Ctx = Depends(signed_in)):
     ids = [bid] if bid and bid in allowed else list(allowed)
     idq = ",".join(map(str, ids)) or "-1"
     extra = ""
-    # faculty see only the tasks they gave; mentors see every task in their batches;
-    # department and academic heads see everything in scope
-    if ctx.q("mine") == "1" or u["role"] == "faculty":
+    # everyone on staff sees every task in the batches they can see (faculty: the batches they teach);
+    # ?mine=1 narrows it to the tasks you gave. Grading is limited separately (_can_grade).
+    if ctx.q("mine") == "1":
         extra = " AND t.created_by = %d" % u["id"]
     if ctx.q("kind") in ("assignment", "class_activity"):
         extra += " AND t.kind = '%s'" % ctx.q("kind")
@@ -72,14 +72,18 @@ def _task_for(ctx, task_id):
     if not t:
         raise ApiError(404, "Task not found.")
     require(t["batch_id"] in auth.visible_batch_ids(ctx.conn, ctx.user))
-    if ctx.user["role"] == "faculty":
-        require(t["created_by"] == ctx.user["id"], "Faculty can only open tasks they created.")
     return t
+
+
+def _can_grade(user, t):
+    """Faculty grade (and delete) only the tasks they gave; mentors and heads grade any task in their scope."""
+    return user["role"] != "faculty" or t["created_by"] == user["id"]
 
 
 @router.get("/api/tasks/{task_id:int}")
 def get_task(task_id: int, ctx: Ctx = Depends(signed_in)):
     t = _task_for(ctx, int(task_id))
+    t["can_evaluate"] = ctx.user["role"] != "student" and _can_grade(ctx.user, t)
     if ctx.user["role"] == "student":
         t["my"] = row(ctx.conn, "SELECT * FROM submissions WHERE task_id=? AND student_id=?",
                       (t["id"], ctx.user["id"]))
@@ -129,6 +133,7 @@ def evaluate_task(task_id: int, b: EvaluateIn, ctx: Ctx = Depends(require_roles(
     assignments -> grade submitted work; class activities -> record in-class scores
     for the whole roster at once (blank = absent = 0 once evaluated)."""
     t = _task_for(ctx, int(task_id))
+    require(_can_grade(ctx.user, t), "Only the teacher who gave this activity, the batch mentor or a head can grade it.")
     roster = {r["student_id"] for r in rows(ctx.conn, "SELECT student_id FROM enrollments WHERE batch_id=?",
                                             (t["batch_id"],))}
     n = 0
