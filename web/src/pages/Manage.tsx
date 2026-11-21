@@ -228,7 +228,7 @@ function ManageStaff() {
           const rows = list.filter(
             (s) =>
               (inact || s.active) &&
-              (!role || (role === "lead" ? ["dept_head", "academic_head", "sales_head", "admin"].includes(s.role) : s.role === role)) &&
+              (!role || (role === "lead" ? ["dept_head", "academic_head", "sales_head", "admin"].includes(s.role) : role === "mentor" ? s.role === "mentor" || s.mentoring.length > 0 : s.role === role)) &&
               (!ql || (s.name + " " + s.email).toLowerCase().includes(ql)),
           );
           return (
@@ -279,6 +279,12 @@ function ManageStaff() {
                             </td>
                             <td>
                               <RoleBadge r={s.role} />
+                              {s.role === "faculty" && s.mentoring.length > 0 && (
+                                <>
+                                  {" "}
+                                  <RoleBadge r="mentor" />
+                                </>
+                              )}
                             </td>
                             <td>{s.department_name || "–"}</td>
                             <td>
@@ -298,7 +304,7 @@ function ManageStaff() {
                               )}
                             </td>
                             <td>
-                              {s.role === "mentor" ? (
+                              {s.role === "mentor" || s.role === "faculty" ? (
                                 s.mentoring.map((b: any) => b.name).join(", ") || (
                                   <button className="sm" onClick={() => open((c) => <MentorModal close={c} mentorId={s.id} />, "sm")}>
                                     <Icon n="plus" />

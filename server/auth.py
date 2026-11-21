@@ -78,6 +78,10 @@ def user_from_token(conn, token):
 def public_user(conn, u):
     out = {k: u[k] for k in ("id", "name", "email", "role", "department_id", "phone")}
     out["must_change_password"] = bool(u.get("must_change_password") if hasattr(u, "get") else u["must_change_password"])
+    # a faculty member can also be a batch's mentor: while they mentor a batch they work as a mentor
+    # (mentor permissions everywhere) and keep their faculty profile (base_role)
+    if u["role"] == "faculty" and row(conn, "SELECT 1 x FROM batches WHERE mentor_id = ? LIMIT 1", (u["id"],)):
+        out["role"], out["base_role"] = "mentor", "faculty"
     if u["role"] == "student":
         e = row(conn, """SELECT e.batch_id, e.roll_no, b.name batch_name, b.mode
                          FROM enrollments e JOIN batches b ON b.id = e.batch_id

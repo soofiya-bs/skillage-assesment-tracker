@@ -75,7 +75,7 @@ function Shell() {
           <div className="avatar">{initials(u.name)}</div>
           <div className="who">
             <b>{u.name}</b>
-            {label(u.role)}
+            {u.base_role ? label(u.base_role) + " · " + label(u.role) : label(u.role)}
             {u.batch_name ? " · " + u.batch_name : ""}
           </div>
           <button title="Change password" aria-label="Change password" onClick={() => open((close) => <ChangePasswordModal close={close} />, "sm")}>

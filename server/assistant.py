@@ -114,7 +114,11 @@ class Tools:
             d["code"], " ".join(d["name"].split()[:2]), d["name"].replace(" and ", " ")])
 
     def find_staff(self, query, role):
-        us = rows(self.conn, "SELECT id, name, role FROM users WHERE role = ? AND active = 1", (role,))
+        if role == "mentor":  # faculty members who mentor a batch count as mentors
+            us = rows(self.conn, """SELECT id, name, role FROM users WHERE active = 1 AND (role = 'mentor'
+                                    OR id IN (SELECT mentor_id FROM batches WHERE mentor_id IS NOT NULL))""")
+        else:
+            us = rows(self.conn, "SELECT id, name, role FROM users WHERE role = ? AND active = 1", (role,))
         return self._match_named(query, us, threshold=0.84)
 
     # --- tools exposed to Claude / rule engine -----------------------------

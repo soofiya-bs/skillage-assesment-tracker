@@ -36,11 +36,14 @@ export function DeptOptions({ meta, blank }: { meta: Meta; blank?: string }) {
 const MentorOptions = ({ meta }: { meta: Meta }) => (
   <>
     <option value="">No mentor yet</option>
+    {/* mentors, and faculty members (a faculty member can also mentor a batch) */}
     {meta.staff
-      .filter((s) => s.role === "mentor")
+      .filter((s) => s.role === "mentor" || s.role === "faculty")
+      .sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name) : a.role === "mentor" ? -1 : 1))
       .map((s) => (
         <option key={s.id} value={s.id}>
           {s.name}
+          {s.role === "faculty" ? " (faculty)" : ""}
         </option>
       ))}
   </>
@@ -200,7 +203,7 @@ export function StudentModal({ st, presetBatch, close }: { st?: any; presetBatch
 
 // ------------------------------------------------------------------ staff
 const ROLE_HELP: Record<string, string> = {
-  faculty: "Faculty see the batches they are assigned to teach, their own tasks and their own report.",
+  faculty: "Faculty see the batches they are assigned to teach, their own tasks and their own report. A faculty member can also be made a batch's mentor (Assign mentor); they then get mentor access too.",
   mentor: "Mentors look after whole batches. Assign batches to them under Batches.",
   dept_head: "Department heads see everything in their department.",
   academic_head: "Academic heads see everything and can manage people and batches.",
@@ -557,7 +560,7 @@ export function MentorModal({ batchId, mentorId, close }: { batchId?: any; mento
             <MentorOptions meta={meta} />
           </select>
         </div>
-        {!meta.staff.some((s) => s.role === "mentor") && <div className="warnbox">There are no mentors yet. Add a mentor first.</div>}
+        {!meta.staff.length && <div className="warnbox">There are no mentors or faculty yet. Add one first.</div>}
         <Actions close={close} busy={busy}>
           <Icon n="check" />
           Assign

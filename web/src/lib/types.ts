@@ -5,6 +5,7 @@ export interface User {
   name: string;
   email: string;
   role: Role;
+  base_role?: Role; // set when a faculty member also mentors a batch (role is then "mentor")
   batch_id?: number | null;
   batch_name?: string | null;
   department_id?: number | null;

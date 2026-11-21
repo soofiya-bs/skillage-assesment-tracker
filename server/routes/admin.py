@@ -81,9 +81,10 @@ def _next_roll(c, batch):
 def _check_mentor(c, mid):
     if mid in (None, ""):
         return None
-    m = row(c, "SELECT id FROM users WHERE id = ? AND role = 'mentor' AND active = 1", (_int(mid),))
+    # mentors, or faculty members who also mentor
+    m = row(c, "SELECT id FROM users WHERE id = ? AND role IN ('mentor','faculty') AND active = 1", (_int(mid),))
     if not m:
-        raise ApiError(400, "Choose an active mentor.")
+        raise ApiError(400, "Choose an active mentor or faculty member.")
     return m["id"]
 
 
@@ -114,7 +115,7 @@ def admin_overview(ctx: Ctx = Depends(require_roles(MANAGERS))):
     counts = row(c, """SELECT
         (SELECT COUNT(*) FROM users u JOIN enrollments e ON e.student_id=u.id WHERE u.active=1) students,
         (SELECT COUNT(*) FROM users WHERE role='faculty' AND active=1) faculty,
-        (SELECT COUNT(*) FROM users WHERE role='mentor' AND active=1) mentors,
+        (SELECT COUNT(*) FROM users WHERE active=1 AND (role='mentor' OR id IN (SELECT mentor_id FROM batches))) mentors,
         (SELECT COUNT(*) FROM users WHERE role IN ('dept_head','academic_head','sales_head','admin') AND active=1) leaders,
         (SELECT COUNT(*) FROM batches) batches,
         (SELECT COUNT(*) FROM departments) departments""")
@@ -132,7 +133,8 @@ def admin_overview(ctx: Ctx = Depends(require_roles(MANAGERS))):
                         ORDER BY name"""):
         issues.append({"kind": "no_students", "batch_id": b["id"], "text": f"{b['name']} has no students yet"})
     for u in rows(c, """SELECT id, name FROM users WHERE role='faculty' AND active=1
-                        AND id NOT IN (SELECT faculty_id FROM faculty_batches) ORDER BY name"""):
+                        AND id NOT IN (SELECT faculty_id FROM faculty_batches)
+                        AND id NOT IN (SELECT mentor_id FROM batches WHERE mentor_id IS NOT NULL) ORDER BY name"""):
         issues.append({"kind": "idle_faculty", "user_id": u["id"], "text": f"{u['name']} is not teaching any batch"})
     for u in rows(c, """SELECT id, name FROM users WHERE role='mentor' AND active=1
                         AND id NOT IN (SELECT mentor_id FROM batches WHERE mentor_id IS NOT NULL) ORDER BY name"""):
@@ -273,7 +275,7 @@ def update_user(uid: int, b: UserUpdateIn, ctx: Ctx = Depends(require_roles(MANA
             _guard_admin_target(ctx, b.role)
             if uid == ctx.user["id"]:
                 raise ApiError(400, "You cannot change your own role.")
-            if u["role"] == "mentor" and row(c, "SELECT 1 x FROM batches WHERE mentor_id = ?", (uid,)):
+            if b.role not in ("mentor", "faculty") and row(c, "SELECT 1 x FROM batches WHERE mentor_id = ?", (uid,)):
                 raise ApiError(400, "Reassign this mentor's batches before changing the role.")
             fields["role"] = b.role
         if given(b, "department_id"):

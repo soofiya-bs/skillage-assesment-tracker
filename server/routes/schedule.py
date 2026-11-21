@@ -70,7 +70,8 @@ def _announcements_for(c, u):
                 out.append(a)
             continue
         ok = (a["scope"] == "all" or a["created_by"] == u["id"] or u["role"] in auth.HEAD_ROLES
-              or (a["scope"] == "role" and sv in (u["role"], "staff" if u["role"] in auth.STAFF_ROLES else ""))
+              or (a["scope"] == "role" and sv in (u["role"], u.get("base_role"),
+                                                  "staff" if u["role"] in auth.STAFF_ROLES else ""))
               or (a["scope"] == "batch" and _int(sv) in allowed)
               or (a["scope"] == "department" and _int(sv) in auth.visible_department_ids(c, u)))
         if ok:
