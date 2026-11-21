@@ -498,3 +498,9 @@ button.sm svg { width: 14px; height: 14px; }
 .teach-grid { display: flex; flex-direction: column; gap: 8px; }
 .teach-row { display: grid; grid-template-columns: minmax(110px, 160px) 1fr; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 @media (max-width: 560px) { .teach-row { grid-template-columns: 1fr; } }
+
+/* evaluation criteria */
+.crit-edit { display: flex; flex-direction: column; gap: 6px; }
+.crit-row { display: grid; grid-template-columns: 1fr 90px auto; gap: 6px; align-items: center; }
+input.crit { width: 64px; }
+th.crit-h { min-width: 90px; max-width: 140px; white-space: normal; line-height: 1.25; }

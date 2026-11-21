@@ -73,6 +73,13 @@ class TaskIn(Body):
     weight: Any = None
     assigned_on: Text = None
     due_date: Text = None  # "YYYY-MM-DD", "YYYY-MM-DDTHH:MM" or with seconds
+    criteria: Any = None  # optional [{"name": "Research", "max": 5}, ...]; max_score becomes their total
+
+
+class TaskUpdateIn(Body):
+    title: Text = None
+    description: Text = None
+    criteria: Any = None
 
 
 class SubmissionIn(Body):
@@ -83,6 +90,7 @@ class SubmissionIn(Body):
 class Grade(Body):
     student_id: Id = None
     score: Any = None  # blank / null = not graded
+    criteria: Any = None  # marks per criterion (same order as the task's criteria); the score is their total
     feedback: Text = None
 
 

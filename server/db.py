@@ -231,12 +231,15 @@ CREATE TABLE IF NOT EXISTS tasks (
     batch_id BIGINT NOT NULL REFERENCES batches(id), created_by BIGINT NOT NULL REFERENCES users(id),
     max_score DOUBLE PRECISION NOT NULL DEFAULT 10 CHECK (max_score > 0),
     weight DOUBLE PRECISION NOT NULL DEFAULT 1 CHECK (weight > 0),
-    assigned_on TEXT NOT NULL, due_date TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
+    assigned_on TEXT NOT NULL, due_date TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__), criteria TEXT);
+-- evaluation criteria (added later): JSON [{"name": ..., "max": ...}], per-criterion marks on submissions
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS criteria TEXT;
 CREATE TABLE IF NOT EXISTS submissions (
     id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     student_id BIGINT NOT NULL REFERENCES users(id), content TEXT, link TEXT, submitted_at TEXT,
     score DOUBLE PRECISION, feedback TEXT, evaluated_by BIGINT REFERENCES users(id), evaluated_at TEXT,
-    UNIQUE (task_id, student_id));
+    criteria_scores TEXT, UNIQUE (task_id, student_id));
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS criteria_scores TEXT;
 CREATE TABLE IF NOT EXISTS events (
     id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('class','meeting','exam','event')),
@@ -418,7 +421,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     weight      REAL NOT NULL DEFAULT 1 CHECK (weight > 0),
     assigned_on TEXT NOT NULL,
     due_date    TEXT,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    criteria    TEXT            -- optional evaluation criteria: JSON [{"name": ..., "max": ...}]
 );
 
 -- For assignments: a row appears when the student submits.
@@ -435,6 +439,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     feedback      TEXT,
     evaluated_by  INTEGER REFERENCES users(id),
     evaluated_at  TEXT,
+    criteria_scores TEXT,         -- marks per criterion (JSON list), when the task has criteria
     UNIQUE (task_id, student_id)
 );
 
@@ -749,6 +754,10 @@ def init_db(conn=None):
             conn.execute("ALTER TABLE batches ADD COLUMN class_days TEXT")
         if "timing" not in cols:
             conn.execute("ALTER TABLE batches ADD COLUMN timing TEXT NOT NULL DEFAULT 'full_day'")
+        for table, col in (("tasks", "criteria"), ("submissions", "criteria_scores")):
+            tcols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if tcols and col not in tcols:  # (a table that doesn't exist yet is created below with the column)
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
         dcols = {r[1] for r in conn.execute("PRAGMA table_info(departments)")}
         if "modes" not in dcols:
             conn.execute("ALTER TABLE departments ADD COLUMN modes TEXT NOT NULL DEFAULT 'online,offline'")

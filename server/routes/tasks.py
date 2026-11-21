@@ -1,7 +1,9 @@
 """Tasks (assignments and class activities): list, create, open, delete, submit and grade."""
+import json
+
 from .. import auth
 from ..db import bump_version, row, rows
-from ..schemas import EvaluateIn, SubmissionIn, TaskIn
+from ..schemas import EvaluateIn, SubmissionIn, TaskIn, TaskUpdateIn, given
 from .common import ApiError, Ctx, DbRouter, Depends, _int, _now, require, require_roles, signed_in
 
 router = DbRouter(tags=["tasks"])
@@ -38,6 +40,42 @@ def list_tasks(ctx: Ctx = Depends(signed_in)):
     return rows(c, base + f" ORDER BY t.assigned_on DESC, t.id DESC LIMIT {limit} OFFSET {offset}")
 
 
+MAX_CRITERIA = 12
+
+
+def _clean_criteria(v):
+    """[{"name", "max"}] -> cleaned list, or None for no criteria."""
+    if v in (None, "", []):
+        return None
+    if not isinstance(v, list):
+        raise ApiError(400, "Criteria must be a list.")
+    out, seen = [], set()
+    for x in v:
+        name = str((x or {}).get("name") or "").strip() if isinstance(x, dict) else ""
+        if not name:
+            continue
+        try:
+            mx = float(x.get("max"))
+        except (TypeError, ValueError):
+            raise ApiError(400, f"Give a maximum mark for {name}.")
+        if not 0 < mx <= 1000:
+            raise ApiError(400, f"The maximum for {name} must be between 1 and 1000.")
+        if name.lower() in seen:
+            raise ApiError(400, f"{name} is listed twice.")
+        seen.add(name.lower())
+        out.append({"name": name[:80], "max": mx})
+    if len(out) > MAX_CRITERIA:
+        raise ApiError(400, f"Use at most {MAX_CRITERIA} criteria.")
+    return out or None
+
+
+def _parse(v):
+    try:
+        return json.loads(v) if v else None
+    except ValueError:
+        return None
+
+
 @router.post("/api/tasks")
 def create_task(b: TaskIn, ctx: Ctx = Depends(require_roles(auth.TASK_CREATOR_ROLES))):
     c, u = ctx.conn, ctx.user
@@ -50,16 +88,19 @@ def create_task(b: TaskIn, ctx: Ctx = Depends(require_roles(auth.TASK_CREATOR_RO
         raise ApiError(400, "Invalid kind.")
     if kind == "assignment" and not b.due_date:
         raise ApiError(400, "Assignments need a due date.")
+    crit = _clean_criteria(b.criteria)
     due = b.due_date
     if due:
         due = due.replace("T", " ")
         due = due if len(due) > 10 else due + " 23:59:59"
         due = due if len(due) > 16 else due + ":00"
+    max_score = sum(x["max"] for x in crit) if crit else float(b.max_score or 10)
     cur = c.execute("""INSERT INTO tasks(title, description, kind, category, batch_id, created_by,
-                       max_score, weight, assigned_on, due_date) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                       max_score, weight, assigned_on, due_date, criteria) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (b.title.strip(), b.description, kind, b.category or "General",
-                     bid, u["id"], float(b.max_score or 10), float(b.weight or 1),
-                     (b.assigned_on or _now()).replace("T", " "), due if kind == "assignment" else None))
+                     bid, u["id"], max_score, float(b.weight or 1),
+                     (b.assigned_on or _now()).replace("T", " "), due if kind == "assignment" else None,
+                     json.dumps(crit) if crit else None))
     c.commit()
     bump_version()
     return {"id": cur.lastrowid}
@@ -72,6 +113,7 @@ def _task_for(ctx, task_id):
     if not t:
         raise ApiError(404, "Task not found.")
     require(t["batch_id"] in auth.visible_batch_ids(ctx.conn, ctx.user))
+    t["criteria"] = _parse(t.get("criteria"))
     return t
 
 
@@ -87,13 +129,49 @@ def get_task(task_id: int, ctx: Ctx = Depends(signed_in)):
     if ctx.user["role"] == "student":
         t["my"] = row(ctx.conn, "SELECT * FROM submissions WHERE task_id=? AND student_id=?",
                       (t["id"], ctx.user["id"]))
+        if t["my"]:
+            t["my"]["criteria_scores"] = _parse(t["my"].get("criteria_scores"))
         return t
     t["roster"] = rows(ctx.conn, """SELECT u.id student_id, u.name, e.roll_no, s.id submission_id,
-                    s.content, s.link, s.submitted_at, s.score, s.feedback, s.evaluated_at
+                    s.content, s.link, s.submitted_at, s.score, s.feedback, s.evaluated_at, s.criteria_scores
                     FROM enrollments e JOIN users u ON u.id=e.student_id
                     LEFT JOIN submissions s ON s.task_id=? AND s.student_id=u.id
                     WHERE e.batch_id=? ORDER BY u.name""", (t["id"], t["batch_id"]))
+    for r in t["roster"]:
+        r["criteria_scores"] = _parse(r["criteria_scores"])
     return t
+
+
+@router.put("/api/tasks/{task_id:int}")
+def update_task(task_id: int, b: TaskUpdateIn, ctx: Ctx = Depends(require_roles(auth.TASK_CREATOR_ROLES))):
+    """Edit the title, instructions or evaluation criteria (whoever may grade the task)."""
+    c = ctx.conn
+    t = _task_for(ctx, int(task_id))
+    require(_can_grade(ctx.user, t), "Only the teacher who gave this activity, the batch mentor or a head can change it.")
+    f = {}
+    if given(b, "title"):
+        if not (b.title or "").strip():
+            raise ApiError(400, "Title is required.")
+        f["title"] = b.title.strip()
+    if given(b, "description"):
+        f["description"] = b.description
+    if given(b, "criteria"):
+        crit = _clean_criteria(b.criteria)
+        old = t["criteria"] or []
+        names = lambda cs: [(x["name"], x["max"]) for x in cs or []]
+        if names(crit) != names(old):
+            if row(c, "SELECT 1 x FROM submissions WHERE task_id = ? AND criteria_scores IS NOT NULL", (t["id"],)):
+                raise ApiError(400, "Marks are already entered per criterion, so the criteria can't be changed.")
+            total = sum(x["max"] for x in crit) if crit else t["max_score"]
+            if total != t["max_score"] and row(c, "SELECT 1 x FROM submissions WHERE task_id = ? AND score IS NOT NULL", (t["id"],)):
+                raise ApiError(400, f"Students are already graded out of {t['max_score']:g}, so the criteria must add up to {t['max_score']:g}.")
+            f["criteria"] = json.dumps(crit) if crit else None
+            f["max_score"] = total
+    if f:
+        c.execute("UPDATE tasks SET " + ", ".join(f"{k} = ?" for k in f) + " WHERE id = ?", (*f.values(), t["id"]))
+        c.commit()
+        bump_version()
+    return {"ok": True}
 
 
 @router.delete("/api/tasks/{task_id:int}")
@@ -141,9 +219,28 @@ def evaluate_task(task_id: int, b: EvaluateIn, ctx: Ctx = Depends(require_roles(
         sid = g.student_id
         if sid not in roster:
             continue
-        score = g.score
-        if score in (None, ""):
-            continue
+        crit_marks = None
+        if t["criteria"] and isinstance(g.criteria, list):
+            vals = list(g.criteria) + [None] * (len(t["criteria"]) - len(g.criteria))
+            blank = [v in (None, "") for v in vals[:len(t["criteria"])]]
+            if all(blank):
+                continue  # not graded
+            if any(blank):
+                raise ApiError(400, "Fill in every criterion for a student, or leave them all blank.")
+            crit_marks = []
+            for cr, v in zip(t["criteria"], vals):
+                try:
+                    m = float(v)
+                except (TypeError, ValueError):
+                    raise ApiError(400, f"{cr['name']}: enter a number.")
+                if not 0 <= m <= cr["max"]:
+                    raise ApiError(400, f"{cr['name']} must be between 0 and {cr['max']:g}.")
+                crit_marks.append(m)
+            score = sum(crit_marks)
+        else:
+            score = g.score
+            if score in (None, ""):
+                continue
         score = float(score)
         if not 0 <= score <= t["max_score"]:
             raise ApiError(400, f"Scores must be between 0 and {t['max_score']:g}.")
@@ -151,11 +248,13 @@ def evaluate_task(task_id: int, b: EvaluateIn, ctx: Ctx = Depends(require_roles(
             ex = row(ctx.conn, "SELECT id FROM submissions WHERE task_id=? AND student_id=?", (t["id"], sid))
             if not ex:
                 continue  # cannot grade work that was never submitted
-        ctx.conn.execute("""INSERT INTO submissions(task_id, student_id, score, feedback, evaluated_by, evaluated_at)
-                            VALUES (?,?,?,?,?,?) ON CONFLICT(task_id, student_id) DO UPDATE SET
+        ctx.conn.execute("""INSERT INTO submissions(task_id, student_id, score, feedback, evaluated_by, evaluated_at,
+                            criteria_scores) VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, student_id) DO UPDATE SET
                             score=excluded.score, feedback=excluded.feedback,
-                            evaluated_by=excluded.evaluated_by, evaluated_at=excluded.evaluated_at""",
-                         (t["id"], sid, score, g.feedback, ctx.user["id"], _now()))
+                            evaluated_by=excluded.evaluated_by, evaluated_at=excluded.evaluated_at,
+                            criteria_scores=excluded.criteria_scores""",
+                         (t["id"], sid, score, g.feedback, ctx.user["id"], _now(),
+                          json.dumps(crit_marks) if crit_marks is not None else None))
         n += 1
     ctx.conn.commit()
     bump_version()

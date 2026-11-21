@@ -5,7 +5,7 @@ import { useChanged, useSession } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
 import { Badge, BusyButton, EmptyState, Loaded, ScrollBox, StudentLink, useBusy } from "../components/ui";
-import { api, del, formData, post } from "../lib/api";
+import { api, del, formData, post, put } from "../lib/api";
 import { cls, fmtDate, fmtDT, num } from "../lib/format";
 import { BatchOptions } from "./manageModals";
 
@@ -163,6 +163,90 @@ function StaffTasks() {
   );
 }
 
+// ------------------------------------------------------------------ evaluation criteria
+type Crit = { name: string; max: number | string };
+const PRESENTATION: Crit[] = [
+  { name: "Research & Topic Understanding", max: 5 },
+  { name: "Content Structure & Clarity", max: 5 },
+  { name: "Confidence & Communication", max: 5 },
+  { name: "Voice & Body Language", max: 5 },
+  { name: "Audience Interaction & Time Management", max: 5 },
+];
+const critTotal = (c: Crit[]) => c.reduce((a, x) => a + (Number(x.max) || 0), 0);
+const cleanCrit = (c: Crit[]) => c.filter((x) => String(x.name).trim()).map((x) => ({ name: String(x.name).trim(), max: Number(x.max) }));
+
+/** Rows of criterion name + maximum mark. Each criterion becomes its own column when grading. */
+function CriteriaEditor({ value, onChange }: { value: Crit[]; onChange: (c: Crit[]) => void }) {
+  const set = (i: number, k: keyof Crit, v: string) => onChange(value.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  return (
+    <div className="crit-edit">
+      {value.map((x, i) => (
+        <div className="crit-row" key={i}>
+          <input value={x.name} placeholder={`Criterion ${i + 1}, e.g. Research`} aria-label={`Criterion ${i + 1} name`} onChange={(e) => set(i, "name", e.target.value)} />
+          <input type="number" min="1" step="0.5" value={x.max} aria-label={`Criterion ${i + 1} maximum`} onChange={(e) => set(i, "max", e.target.value)} />
+          <button type="button" className="sm ghost" aria-label={`Remove criterion ${i + 1}`} onClick={() => onChange(value.filter((_, j) => j !== i))}>
+            <Icon n="x" />
+          </button>
+        </div>
+      ))}
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="sm" onClick={() => onChange([...value, { name: "", max: 5 }])}>
+          <Icon n="plus" />
+          Add criterion
+        </button>
+        {!value.length && (
+          <button type="button" className="sm ghost" onClick={() => onChange(PRESENTATION)}>
+            Use presentation criteria (5 × 5)
+          </button>
+        )}
+        <span className="spacer" />
+        {!!value.length && <span className="small muted">Total: {num(critTotal(value))}</span>}
+      </div>
+    </div>
+  );
+}
+
+function CriteriaModal({ t, close }: { t: any; close: () => void }) {
+  const toast = useToast();
+  const changed = useChanged();
+  const [busy, run] = useBusy();
+  const [crit, setCrit] = useState<Crit[]>(t.criteria || []);
+  return (
+    <>
+      <h2>Evaluation criteria</h2>
+      <p className="muted">
+        Each criterion gets its own column when you grade, and the total is worked out for you.
+        {t.roster?.some((r: any) => r.score !== null) ? ` Students are already graded out of ${num(t.max_score)}, so the criteria must add up to ${num(t.max_score)}.` : ""}
+      </p>
+      <CriteriaEditor value={crit} onChange={setCrit} />
+      <div className="modal-actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <BusyButton
+          busy={busy}
+          className="primary"
+          onClick={() =>
+            run(async () => {
+              try {
+                await put("/api/tasks/" + t.id, { criteria: cleanCrit(crit) });
+                close();
+                toast("Criteria saved");
+                changed();
+              } catch (err: any) {
+                toast(err.message, "error");
+              }
+            })
+          }
+        >
+          <Icon n="check" />
+          Save criteria
+        </BusyButton>
+      </div>
+    </>
+  );
+}
+
 function NewTaskModal({ close }: { close: () => void }) {
   const { meta } = useSession();
   const toast = useToast();
@@ -170,6 +254,7 @@ function NewTaskModal({ close }: { close: () => void }) {
   const changed = useChanged();
   const [busy, run] = useBusy();
   const [kind, setKind] = useState("assignment");
+  const [crit, setCrit] = useState<Crit[]>([]);
   const [batch, setBatch] = useState(String(meta.batches[0]?.id ?? ""));
   const subjects = [...new Set(meta.faculty_batches.filter((x) => String(x.batch_id) === batch).map((x) => x.subject))];
   return (
@@ -180,6 +265,11 @@ function NewTaskModal({ close }: { close: () => void }) {
         onSubmit={(e) => {
           e.preventDefault();
           const v = formData(e.currentTarget);
+          const c = cleanCrit(crit);
+          if (c.length) {
+            if (c.some((x) => !(x.max > 0))) return toast("Give every criterion a maximum mark.", "error");
+            v.criteria = c;
+          }
           run(async () => {
             try {
               const r = await post("/api/tasks", v);
@@ -227,7 +317,11 @@ function NewTaskModal({ close }: { close: () => void }) {
           </div>
           <div className="field">
             <label>Max score</label>
-            <input name="max_score" type="number" min="1" defaultValue="10" />
+            {cleanCrit(crit).length ? (
+              <input type="number" value={critTotal(cleanCrit(crit))} disabled title="The total of the criteria below" />
+            ) : (
+              <input name="max_score" type="number" min="1" defaultValue="10" />
+            )}
           </div>
           <div className="field">
             <label>Weight</label>
@@ -241,6 +335,12 @@ function NewTaskModal({ close }: { close: () => void }) {
         <div className="field">
           <label>Instructions</label>
           <textarea name="description" />
+        </div>
+        <div className="field">
+          <label>
+            Evaluation criteria <span className="muted">(optional: each one is a separate column when grading)</span>
+          </label>
+          <CriteriaEditor value={crit} onChange={setCrit} />
         </div>
         <div className="modal-actions">
           <button type="button" onClick={close}>
@@ -273,19 +373,43 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
   const body = useRef<HTMLTableSectionElement>(null);
   const isA = t.kind === "assignment";
   const canEval = t.can_evaluate !== false;
+  const { open } = useModal();
+  const crit: { name: string; max: number }[] = t.criteria || [];
+  const hasCrit = crit.length > 0;
+  const retotal = (tr: HTMLTableRowElement) => {
+    const vals = [...tr.querySelectorAll<HTMLInputElement>(".crit")].map((i) => i.value);
+    const out = tr.querySelector(".tot");
+    if (out) out.textContent = vals.every((v) => v === "") ? "–" : num(vals.reduce((a, v) => a + (Number(v) || 0), 0));
+  };
   const done = t.roster.filter((r: any) => r.score !== null).length;
   const save = () =>
     run(async () => {
-      const grades = [...body.current!.querySelectorAll<HTMLTableRowElement>("tr[data-s]")]
-        .map((tr) => ({
+      const trs = [...body.current!.querySelectorAll<HTMLTableRowElement>("tr[data-s]")];
+      let grades: any[];
+      if (hasCrit) {
+        const rowsIn = trs.map((tr) => ({
+          name: tr.dataset.n!,
           student_id: +tr.dataset.s!,
-          score: tr.querySelector<HTMLInputElement>(".score")!.value,
+          criteria: [...tr.querySelectorAll<HTMLInputElement>(".crit")].map((i) => i.value),
           feedback: tr.querySelector<HTMLInputElement>(".fb")!.value,
-        }))
-        .filter((g) => g.score !== "");
+        }));
+        const partial = rowsIn.find((g) => g.criteria.some((v) => v === "") && g.criteria.some((v) => v !== ""));
+        if (partial) return toast(`Fill in every criterion for ${partial.name}, or leave them all blank.`, "error");
+        grades = rowsIn.filter((g) => g.criteria.every((v) => v !== ""));
+        const bad = grades.find((g) => g.criteria.some((v: string, k: number) => +v < 0 || +v > crit[k].max));
+        if (bad) return toast(`Check ${bad.name}'s marks: each criterion has its own maximum.`, "error");
+      } else {
+        grades = trs
+          .map((tr) => ({
+            student_id: +tr.dataset.s!,
+            score: tr.querySelector<HTMLInputElement>(".score")!.value,
+            feedback: tr.querySelector<HTMLInputElement>(".fb")!.value,
+          }))
+          .filter((g) => g.score !== "");
+        const bad = grades.find((g) => +g.score < 0 || +g.score > t.max_score);
+        if (bad) return toast(`Scores must be between 0 and ${num(t.max_score)}.`, "error");
+      }
       if (!grades.length) return toast("Enter at least one score first.", "error");
-      const bad = grades.find((g) => +g.score < 0 || +g.score > t.max_score);
-      if (bad) return toast(`Scores must be between 0 and ${num(t.max_score)}.`, "error");
       try {
         const r = await post(`/api/tasks/${t.id}/evaluate`, { grades });
         toast(`Saved ${r.evaluated} evaluations. Rankings and reports are updated.`);
@@ -309,6 +433,12 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
           </div>
         </div>
         <div className="row">
+          {canEval && (
+            <button onClick={() => open((c) => <CriteriaModal t={t} close={c} />)}>
+              <Icon n="layers" />
+              {hasCrit ? "Edit criteria" : "Add criteria"}
+            </button>
+          )}
           {(t.created_by === user.id || isHead) && (
             <button
               className="danger"
@@ -340,11 +470,19 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
           <span className="spacer" />
           {!isA && canEval && (
             <button
-              onClick={() =>
-                body.current!.querySelectorAll<HTMLInputElement>(".score").forEach((i) => {
-                  if (i.value === "") i.value = String(t.max_score);
-                })
-              }
+              onClick={() => {
+                if (hasCrit)
+                  body.current!.querySelectorAll<HTMLTableRowElement>("tr[data-s]").forEach((tr) => {
+                    tr.querySelectorAll<HTMLInputElement>(".crit").forEach((i, k) => {
+                      if (i.value === "") i.value = String(crit[k].max);
+                    });
+                    retotal(tr);
+                  });
+                else
+                  body.current!.querySelectorAll<HTMLInputElement>(".score").forEach((i) => {
+                    if (i.value === "") i.value = String(t.max_score);
+                  });
+              }}
             >
               Fill blanks with full marks
             </button>
@@ -358,6 +496,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
         </div>
         {!canEval && <div className="infobox mb">View only: {t.created_by_name}, the batch mentor or a head grades this activity.</div>}
         {canEval && !isA && <div className="infobox mb">Leave a student blank if absent; once any score is saved, blanks count as 0 (absent).</div>}
+        {hasCrit && <div className="small muted mb">Marks per criterion; the total out of {num(t.max_score)} is worked out for you.</div>}
         <div className="tablewrap">
           <table>
             <thead>
@@ -369,7 +508,18 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
                     <th>Submitted</th>
                   </>
                 )}
-                <th>Score / {num(t.max_score)}</th>
+                {hasCrit ? (
+                  <>
+                    {crit.map((c) => (
+                      <th key={c.name} className="crit-h" title={c.name}>
+                        {c.name} <span className="muted">/{num(c.max)}</span>
+                      </th>
+                    ))}
+                    <th className="num">Total / {num(t.max_score)}</th>
+                  </>
+                ) : (
+                  <th>Score / {num(t.max_score)}</th>
+                )}
                 <th>Feedback</th>
               </tr>
             </thead>
@@ -378,7 +528,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
                 const can = canEval && (!isA || r.submitted_at);
                 const late = isA && r.submitted_at && t.due_date && r.submitted_at > t.due_date;
                 return (
-                  <tr key={r.student_id} data-s={r.student_id}>
+                  <tr key={r.student_id} data-s={r.student_id} data-n={r.name} onInput={hasCrit ? (e) => retotal(e.currentTarget) : undefined}>
                     <td>
                       <StudentLink id={r.student_id}>{r.name}</StudentLink>
                       <div className="small muted">{r.roll_no}</div>
@@ -418,9 +568,31 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
                         </td>
                       </>
                     )}
-                    <td>
-                      <input className="score" type="number" step="0.5" min="0" max={t.max_score} defaultValue={r.score ?? ""} disabled={!can} />
-                    </td>
+                    {hasCrit ? (
+                      <>
+                        {crit.map((c, k) => (
+                          <td key={c.name}>
+                            <input
+                              className="crit"
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max={c.max}
+                              aria-label={`${r.name}: ${c.name}`}
+                              defaultValue={r.criteria_scores?.[k] ?? ""}
+                              disabled={!can}
+                            />
+                          </td>
+                        ))}
+                        <td className="num">
+                          <b className="tot">{r.score !== null && r.score !== undefined ? num(r.score) : "–"}</b>
+                        </td>
+                      </>
+                    ) : (
+                      <td>
+                        <input className="score" type="number" step="0.5" min="0" max={t.max_score} defaultValue={r.score ?? ""} disabled={!can} />
+                      </td>
+                    )}
                     <td>
                       <input className="fb" defaultValue={r.feedback || ""} disabled={!can} placeholder="optional" />
                     </td>
@@ -539,6 +711,20 @@ function StudentTask({ t }: { t: any }) {
           <h2>
             Result: {num(my.score)} / {num(t.max_score)}
           </h2>
+          {t.criteria?.length > 0 && my.criteria_scores && (
+            <table className="mb" style={{ maxWidth: 520 }}>
+              <tbody>
+                {t.criteria.map((c: any, k: number) => (
+                  <tr key={c.name}>
+                    <td>{c.name}</td>
+                    <td className="num">
+                      <b>{num(my.criteria_scores[k])}</b> / {num(c.max)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           {my.feedback && <div>“{my.feedback}”</div>}
         </div>
       )}
