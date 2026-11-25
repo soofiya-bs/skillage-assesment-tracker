@@ -66,7 +66,8 @@ def _plain(v):
 
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
-              "announcements", "assistant_log", "referrals", "grievances", "grievance_messages"}
+              "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
+              "suggestions", "suggestion_messages"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -285,6 +286,23 @@ CREATE TABLE IF NOT EXISTS grievance_messages (
     user_id BIGINT NOT NULL REFERENCES users(id), body TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (__NOW__));
 CREATE INDEX IF NOT EXISTS ix_griev_msg ON grievance_messages(grievance_id);
+
+-- suggestions from the Department of Operations: to a batch (its mentor) or a department (its head)
+CREATE TABLE IF NOT EXISTS suggestions (
+    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+    batch_id BIGINT REFERENCES batches(id) ON DELETE CASCADE,
+    department_id BIGINT REFERENCES departments(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','in_progress','done','declined')),
+    created_by BIGINT NOT NULL REFERENCES users(id), handled_by BIGINT REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (__NOW__), updated_at TEXT,
+    CHECK ((batch_id IS NULL) <> (department_id IS NULL)));
+CREATE INDEX IF NOT EXISTS ix_sugg_batch ON suggestions(batch_id);
+CREATE INDEX IF NOT EXISTS ix_sugg_dept ON suggestions(department_id);
+CREATE TABLE IF NOT EXISTS suggestion_messages (
+    id BIGSERIAL PRIMARY KEY, suggestion_id BIGINT NOT NULL REFERENCES suggestions(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL REFERENCES users(id), body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE INDEX IF NOT EXISTS ix_sugg_msg ON suggestion_messages(suggestion_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -540,6 +558,23 @@ CREATE TABLE IF NOT EXISTS grievance_messages (
     created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS ix_griev_msg ON grievance_messages(grievance_id);
+
+-- suggestions from the Department of Operations: to a batch (its mentor) or a department (its head)
+CREATE TABLE IF NOT EXISTS suggestions (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+    batch_id INTEGER REFERENCES batches(id) ON DELETE CASCADE,
+    department_id INTEGER REFERENCES departments(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','in_progress','done','declined')),
+    created_by INTEGER NOT NULL REFERENCES users(id), handled_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), updated_at TEXT,
+    CHECK ((batch_id IS NULL) <> (department_id IS NULL)));
+CREATE INDEX IF NOT EXISTS ix_sugg_batch ON suggestions(batch_id);
+CREATE INDEX IF NOT EXISTS ix_sugg_dept ON suggestions(department_id);
+CREATE TABLE IF NOT EXISTS suggestion_messages (
+    id INTEGER PRIMARY KEY, suggestion_id INTEGER NOT NULL REFERENCES suggestions(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_sugg_msg ON suggestion_messages(suggestion_id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);

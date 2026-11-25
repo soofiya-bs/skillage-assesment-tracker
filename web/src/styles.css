@@ -505,3 +505,9 @@ button.sm svg { width: 14px; height: 14px; }
 .crit-row { display: grid; grid-template-columns: 1fr 90px auto; gap: 6px; align-items: center; }
 input.crit { width: 64px; }
 th.crit-h { min-width: 90px; max-width: 140px; white-space: normal; line-height: 1.25; }
+
+/* suggestions */
+.nav-badge { margin-left: auto; min-width: 20px; padding: 1px 6px; border-radius: 999px; background: #e2572b; color: #fff; font-size: 11px; text-align: center; }
+.pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 190px; overflow-y: auto; padding: 10px; border: 1px solid var(--line-2); border-radius: 10px; background: #fff; }
+.pick-list .checkline { align-items: flex-start; margin: 0; font-weight: 400; }
+.pick-list .checkline input { margin-top: 3px; flex: none; }

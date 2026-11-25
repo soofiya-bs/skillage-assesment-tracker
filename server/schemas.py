@@ -161,6 +161,21 @@ class GrievanceStatusIn(Body):
     status: Text = None  # open | in_review | resolved | closed
 
 
+class SuggestionIn(Body):
+    title: Text = None
+    body: Text = None
+    batch_ids: Any = None  # [1, 2]: one suggestion each, to the batch's mentor
+    department_ids: Any = None  # [1]: one suggestion each, to the department's head
+
+
+class SuggestionReplyIn(Body):
+    body: Text = None
+
+
+class SuggestionStatusIn(Body):
+    status: Text = None  # new | in_progress | done | declined
+
+
 class AskIn(Body):
     question: Text = ""
 

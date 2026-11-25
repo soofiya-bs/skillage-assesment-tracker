@@ -1,9 +1,11 @@
 import { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth, useSession } from "./auth";
 import { Icon, Logo } from "./components/Icon";
 import { useModal } from "./components/overlay";
 import { Skeleton } from "./components/ui";
+import { api } from "./lib/api";
 import { cls, initials, label } from "./lib/format";
 import { ChangePasswordModal, ForcePassword, Login, Reset } from "./pages/Auth";
 import { Dashboard } from "./pages/Dashboard";
@@ -19,8 +21,12 @@ import { LeadsPage } from "./pages/Leads";
 import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { MyBatchesPage } from "./pages/MyBatches";
 import { DepartmentsPage } from "./pages/Departments";
+import { SuggestionPage, SuggestionsPage } from "./pages/Suggestions";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
+
+// Department of Operations sends suggestions; mentors, department heads, the admin and academic head receive them
+const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.isHead || a.user.role === "mentor" || a.user.role === "dept_head";
 
 type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>) => boolean];
 const NAV: NavItem[] = [
@@ -33,6 +39,7 @@ const NAV: NavItem[] = [
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
   ["refer", "Refer & Earn", "gift", (a) => a.isSales],
+  ["suggestions", "Suggestions", "spark", hasSuggestions],
   ["grievances", "Grievances", "alert", () => true],
   ["reports", "Reports", "chart", (a) => a.isStaff || a.isOps],
   ["assistant", "Ask (Voice)", "mic", (a) => a.canAsk],
@@ -47,6 +54,13 @@ function Shell() {
   const loc = useLocation();
   const page = loc.pathname.replace(/^\//, "").split("/")[0];
   const home = s.isSales ? "/leads" : "/dashboard";
+  const waiting = useQuery({
+    queryKey: ["suggestions-new"],
+    queryFn: () => api<{ new: number }>("/api/suggestions/new-count"),
+    enabled: hasSuggestions(s) && !s.isOps,
+    refetchInterval: 60000,
+  });
+  const badge: Record<string, number | undefined> = { suggestions: waiting.data?.new };
   const active = page === "task" ? "tasks" : page === "student" ? (s.isStaff || s.isOps ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
   useEffect(() => {
     const n = NAV.find((x) => x[0] === active);
@@ -72,6 +86,11 @@ function Shell() {
             <Link key={n[0]} to={"/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
               <Icon n={n[2]} />
               <span>{n[1]}</span>
+              {!!badge[n[0]] && (
+                <b className="nav-badge" aria-label={`${badge[n[0]]} new`}>
+                  {badge[n[0]]}
+                </b>
+              )}
             </Link>
           ))}
         </nav>
@@ -106,6 +125,8 @@ function Shell() {
           <Route path="/refer" element={<ReferPage />} />
           <Route path="/departments" element={s.isOps ? <DepartmentsPage /> : <Navigate to={home} replace />} />
           <Route path="/my-batches" element={<MyBatchesPage />} />
+          <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
+          <Route path="/suggestions/:id" element={hasSuggestions(s) ? <SuggestionPage /> : <Navigate to={home} replace />} />
           <Route path="/grievances" element={<GrievancesPage />} />
           <Route path="/grievances/:id" element={<GrievancePage />} />
           <Route path="/manage/:tab?" element={s.isHead ? <Manage /> : <Navigate to={home} replace />} />

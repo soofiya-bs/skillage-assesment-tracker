@@ -13,8 +13,8 @@ ITERATIONS = 200_000
 HEAD_ROLES = {"admin", "academic_head"}
 # leads (Refer & Earn): heads and the sales head see and update every lead; only heads mark rewards paid
 LEAD_ROLES = HEAD_ROLES | {"sales_head"}
-# Department of Operations: sees every department's data, changes nothing (no people management, grading,
-# bookings, settings, audit log, leads or other people's grievances)
+# Department of Operations: sees every department's data and sends suggestions to batches and departments;
+# changes nothing else (no people management, grading, bookings, settings, audit log, leads or others' grievances)
 VIEW_ALL_ROLES = HEAD_ROLES | {"operations"}
 STAFF_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
 TASK_CREATOR_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
