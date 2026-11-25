@@ -1,4 +1,4 @@
-export type Role = "admin" | "academic_head" | "dept_head" | "mentor" | "faculty" | "student" | "sales_head";
+export type Role = "admin" | "academic_head" | "dept_head" | "mentor" | "faculty" | "student" | "sales_head" | "operations";
 
 export interface User {
   id: number;
@@ -73,4 +73,6 @@ export const isStaffRole = (r?: Role) => !!r && STAFF_ROLES.includes(r);
 export const isHeadRole = (r?: Role) => r === "admin" || r === "academic_head";
 // the sales head works only with leads (Refer & Earn); heads see leads too, under Manage → Referrals
 export const isSalesRole = (r?: Role) => r === "sales_head";
-export const canAskRole = (r?: Role) => !!r && ["admin", "academic_head", "dept_head", "mentor"].includes(r);
+// Department of Operations: sees every department, changes nothing
+export const isOpsRole = (r?: Role) => r === "operations";
+export const canAskRole = (r?: Role) => !!r && ["admin", "academic_head", "dept_head", "mentor", "operations"].includes(r);

@@ -17,7 +17,7 @@ router = DbRouter(tags=["insights"])
 def meta(ctx: Ctx = Depends(signed_in)):
     allowed = auth.visible_batch_ids(ctx.conn, ctx.user)
     ids = ",".join(map(str, allowed)) or "-1"
-    everyone = ctx.user["role"] in auth.HEAD_ROLES
+    everyone = ctx.user["role"] in auth.VIEW_ALL_ROLES
     depts = auth.visible_department_ids(ctx.conn, ctx.user)
     dids = ",".join(str(int(d)) for d in depts if d) or "-1"
     # admin / academic head see every department and staff member; others only their own area
@@ -53,7 +53,7 @@ def dashboard(ctx: Ctx = Depends(signed_in)):
     today = datetime.now().strftime("%Y-%m-%d")
     upcoming = scheduler.list_events(c, today + " 00:00:00",
                                      (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d 23:59:59"),
-                                     allowed, u)
+                                     None if u["role"] == "operations" else allowed, u)
     if u["role"] == "faculty":
         # a faculty member's own schedule: sessions they host or booked, plus staff-wide
         # meetings/events (no batch) for their department or for everyone
@@ -111,12 +111,12 @@ register_url_convertor("report", ReportKind())
 
 
 @router.get("/api/reports/{kind:report}")
-def get_report(kind: str, ctx: Ctx = Depends(require_roles(auth.STAFF_ROLES))):
+def get_report(kind: str, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES))):
     return _report(ctx, kind, csv_ext=False)
 
 
 @router.get("/api/reports/{kind:report}.csv")
-def get_report_csv(kind: str, ctx: Ctx = Depends(require_roles(auth.STAFF_ROLES))):
+def get_report_csv(kind: str, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES))):
     return _report(ctx, kind, csv_ext=True)
 
 

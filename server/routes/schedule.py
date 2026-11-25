@@ -19,6 +19,8 @@ def get_events(ctx: Ctx = Depends(signed_in)):
     if bid:
         require(bid in allowed)
         return scheduler.list_events(ctx.conn, start, end, {bid})
+    if ctx.user["role"] == "operations":  # every department's events, including department-wide ones
+        allowed = None
     return scheduler.list_events(ctx.conn, start, end, allowed, ctx.user)
 
 
@@ -69,7 +71,7 @@ def _announcements_for(c, u):
             if a["scope"] == "all" or (a["scope"] == "department" and _int(sv) == u["department_id"]):
                 out.append(a)
             continue
-        ok = (a["scope"] == "all" or a["created_by"] == u["id"] or u["role"] in auth.HEAD_ROLES
+        ok = (a["scope"] == "all" or a["created_by"] == u["id"] or u["role"] in auth.VIEW_ALL_ROLES
               or (a["scope"] == "role" and sv in (u["role"], u.get("base_role"),
                                                   "staff" if u["role"] in auth.STAFF_ROLES else ""))
               or (a["scope"] == "batch" and _int(sv) in allowed)

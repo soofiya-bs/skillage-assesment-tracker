@@ -228,7 +228,7 @@ function ManageStaff() {
           const rows = list.filter(
             (s) =>
               (inact || s.active) &&
-              (!role || (role === "lead" ? ["dept_head", "academic_head", "sales_head", "admin"].includes(s.role) : role === "mentor" ? s.role === "mentor" || s.mentoring.length > 0 : s.role === role)) &&
+              (!role || (role === "lead" ? ["dept_head", "academic_head", "sales_head", "operations", "admin"].includes(s.role) : role === "mentor" ? s.role === "mentor" || s.mentoring.length > 0 : s.role === role)) &&
               (!ql || (s.name + " " + s.email).toLowerCase().includes(ql)),
           );
           return (

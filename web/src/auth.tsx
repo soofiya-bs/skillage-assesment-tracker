@@ -1,7 +1,7 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, post, setUnauthorizedHandler } from "./lib/api";
-import { canAskRole, isHeadRole, isSalesRole, isStaffRole, Meta, PublicConfig, User } from "./lib/types";
+import { canAskRole, isHeadRole, isOpsRole, isSalesRole, isStaffRole, Meta, PublicConfig, User } from "./lib/types";
 
 type AuthState = {
   user: User | null | undefined; // undefined while checking the session
@@ -17,6 +17,7 @@ type AuthState = {
   isStaff: boolean;
   isHead: boolean;
   isSales: boolean; // sales head: leads only
+  isOps: boolean; // Department of Operations: every department, view only
   canAsk: boolean;
 };
 
@@ -98,6 +99,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isStaff: isStaffRole(user?.role),
       isHead: isHeadRole(user?.role),
       isSales: isSalesRole(user?.role),
+      isOps: isOpsRole(user?.role),
       canAsk: canAskRole(user?.role),
     }),
     [user, ready, metaQ.data, metaQ.error, config, tempPassword, qc, reboot, signOutLocal],

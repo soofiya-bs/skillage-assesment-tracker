@@ -13,9 +13,13 @@ ITERATIONS = 200_000
 HEAD_ROLES = {"admin", "academic_head"}
 # leads (Refer & Earn): heads and the sales head see and update every lead; only heads mark rewards paid
 LEAD_ROLES = HEAD_ROLES | {"sales_head"}
+# Department of Operations: sees every department's data, changes nothing (no people management, grading,
+# bookings, settings, audit log, leads or other people's grievances)
+VIEW_ALL_ROLES = HEAD_ROLES | {"operations"}
 STAFF_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
 TASK_CREATOR_ROLES = {"admin", "academic_head", "dept_head", "mentor", "faculty"}
-ASSISTANT_ROLES = {"admin", "academic_head", "dept_head", "mentor"}
+REPORT_ROLES = STAFF_ROLES | {"operations"}
+ASSISTANT_ROLES = {"admin", "academic_head", "dept_head", "mentor", "operations"}
 # admin: whole Skillage; mentor/faculty: only batches they mentor or teach
 ANNOUNCER_ROLES = {"admin", "mentor", "faculty"}
 # Reports each restricted role may open. Roles not listed (admin, academic head,
@@ -94,7 +98,7 @@ def public_user(conn, u):
 def visible_batch_ids(conn, user):
     """Batches this user is allowed to see."""
     role = user["role"]
-    if role in HEAD_ROLES:
+    if role in VIEW_ALL_ROLES:
         q, p = "SELECT id FROM batches", ()
     elif role == "dept_head":
         q, p = "SELECT id FROM batches WHERE department_id = ?", (user["department_id"],)
@@ -110,7 +114,7 @@ def visible_batch_ids(conn, user):
 
 
 def visible_department_ids(conn, user):
-    if user["role"] in HEAD_ROLES:
+    if user["role"] in VIEW_ALL_ROLES:
         return {r["id"] for r in rows(conn, "SELECT id FROM departments")}
     if user["role"] == "dept_head":
         return {user["department_id"]}

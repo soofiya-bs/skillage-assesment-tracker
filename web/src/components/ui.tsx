@@ -165,7 +165,7 @@ export function ScrollBox({ n, what, children, footer }: { n: number; what: stri
 export const StudentLink = ({ id, children }: { id: number; children: ReactNode }) => <Link to={`/student/${id}`}>{children}</Link>;
 
 export const RoleBadge = ({ r }: { r: string }) => {
-  const ROLE: Record<string, string> = { student: "Student", faculty: "Faculty", mentor: "Mentor", dept_head: "Department head", academic_head: "Academic head", sales_head: "Sales head", admin: "Admin" };
+  const ROLE: Record<string, string> = { student: "Student", faculty: "Faculty", mentor: "Mentor", dept_head: "Department head", academic_head: "Academic head", sales_head: "Sales head", operations: "Operations", admin: "Admin" };
   return <span className={`badge b-r-${r}`}>{ROLE[r] || label(r)}</span>;
 };
 

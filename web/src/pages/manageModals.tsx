@@ -207,6 +207,7 @@ const ROLE_HELP: Record<string, string> = {
   mentor: "Mentors look after whole batches. Assign batches to them under Batches.",
   dept_head: "Department heads see everything in their department.",
   academic_head: "Academic heads see everything and can manage people and batches.",
+  operations: "The Department of Operations sees every department's batches, students, staff, activities, reports and timetable. View only: it can't change anything.",
   sales_head: "Sales heads see every lead from Refer & Earn and update its status. They don't see students' marks or reports.",
   admin: "Admins can manage everything, including other admins.",
 };
@@ -216,7 +217,7 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
   const after = useAfterChange();
   const creds = useShowCredentials();
   const edit = !!u;
-  const roles = ["faculty", "mentor", "dept_head", "academic_head", "sales_head"].concat(user.role === "admin" ? ["admin"] : []);
+  const roles = ["faculty", "mentor", "dept_head", "academic_head", "sales_head", "operations"].concat(user.role === "admin" ? ["admin"] : []);
   const [role, setRole] = useState<string>(u?.role || presetRole);
   const [batch, setBatch] = useState("");
   const subjects = subjectsOf(meta, batch);
@@ -930,6 +931,7 @@ export function QuickActions() {
     ["spark", "Add mentor", "New mentor login", () => open((c) => <StaffModal close={c} presetRole="mentor" />)],
     ["shield", "Add department head", "Sees everything in one department", () => open((c) => <StaffModal close={c} presetRole="dept_head" />)],
     ["key", "Add academic head", "Sees everything, manages people", () => open((c) => <StaffModal close={c} presetRole="academic_head" />)],
+    ["gauge", "Add operations", "Sees every department, view only", () => open((c) => <StaffModal close={c} presetRole="operations" />)],
     ["inbox", "Add sales head", "Follows up leads from Refer & Earn", () => open((c) => <StaffModal close={c} presetRole="sales_head" />)],
     ["dashboard", "Add department", "New department", () => open((c) => <DeptModal close={c} />, "sm")],
   ];

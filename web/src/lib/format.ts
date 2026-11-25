@@ -50,7 +50,7 @@ export const batchTypeText = (classDays: unknown, timing?: string | null): strin
 
 export const ROLE_LABEL: Record<string, string> = {
   student: "Student", faculty: "Faculty", mentor: "Mentor", dept_head: "Department head",
-  academic_head: "Academic head", sales_head: "Sales head", admin: "Admin",
+  academic_head: "Academic head", sales_head: "Sales head", operations: "Department of Operations", admin: "Admin",
 };
 
 export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms = 300) {

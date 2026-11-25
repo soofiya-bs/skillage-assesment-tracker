@@ -191,14 +191,19 @@ ALTER TABLE departments ADD COLUMN IF NOT EXISTS modes TEXT NOT NULL DEFAULT 'on
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head')),
+    role TEXT NOT NULL CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head','operations')),
     department_id BIGINT REFERENCES departments(id), phone TEXT,
     active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (__NOW__),
     must_change_password INTEGER NOT NULL DEFAULT 0);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
--- roles added later (sales_head): widen the role check on existing databases
-ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head'));
+-- roles added later (sales_head, operations): widen the role check, only on databases that need it
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'users'::regclass AND conname = 'users_role_check'
+                 AND position('operations' in pg_get_constraintdef(oid)) > 0) THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head','operations'));
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS login_attempts (key TEXT NOT NULL, at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_login_attempts ON login_attempts(key, at);
 CREATE TABLE IF NOT EXISTS password_resets (
@@ -350,7 +355,7 @@ CREATE TABLE IF NOT EXISTS users (
     email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL CHECK (role IN
-                  ('admin','academic_head','dept_head','mentor','faculty','student','sales_head')),
+                  ('admin','academic_head','dept_head','mentor','faculty','student','sales_head','operations')),
     department_id INTEGER REFERENCES departments(id),
     phone         TEXT,
     active        INTEGER NOT NULL DEFAULT 1,
@@ -775,13 +780,13 @@ def init_db(conn=None):
 
 
 def _widen_sqlite_role_check(conn):
-    """Databases created before the sales_head role: allow it in users.role.
+    """Databases created before the sales_head / operations roles: allow them in users.role.
     SQLite can't ALTER a CHECK constraint, so this edits the stored table definition, as the SQLite
     docs describe for constraint changes that don't affect stored rows (sqlite.org/lang_altertable.html)."""
     sql = (conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone() or [""])[0]
-    if not sql or "'sales_head'" in sql:
+    if not sql or "'operations'" in sql:
         return
-    new = sql.replace("'faculty','student')", "'faculty','student','sales_head')", 1)
+    new = re.sub(r"'faculty','student'(,'sales_head')?\)", "'faculty','student','sales_head','operations')", sql, count=1)
     if new == sql:
         return  # unexpected definition: leave it alone
     conn.commit()

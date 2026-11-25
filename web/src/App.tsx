@@ -18,6 +18,7 @@ import { ReferPage } from "./pages/Refer";
 import { LeadsPage } from "./pages/Leads";
 import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { MyBatchesPage } from "./pages/MyBatches";
+import { DepartmentsPage } from "./pages/Departments";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 
@@ -25,6 +26,7 @@ type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<t
 const NAV: NavItem[] = [
   ["leads", "Leads", "inbox", (a) => a.isSales],
   ["dashboard", "Dashboard", "dashboard", (a) => !a.isSales],
+  ["departments", "Departments", "layers", (a) => a.isOps],
   ["my-batches", "My batches", "layers", (a) => a.user.role === "mentor"],
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
@@ -32,7 +34,7 @@ const NAV: NavItem[] = [
   ["announcements", "Announcements", "megaphone", () => true],
   ["refer", "Refer & Earn", "gift", (a) => a.isSales],
   ["grievances", "Grievances", "alert", () => true],
-  ["reports", "Reports", "chart", (a) => a.isStaff],
+  ["reports", "Reports", "chart", (a) => a.isStaff || a.isOps],
   ["assistant", "Ask (Voice)", "mic", (a) => a.canAsk],
   ["manage", "Manage", "users", (a) => a.isHead],
   ["settings", "Settings", "settings", (a) => a.isHead],
@@ -45,7 +47,7 @@ function Shell() {
   const loc = useLocation();
   const page = loc.pathname.replace(/^\//, "").split("/")[0];
   const home = s.isSales ? "/leads" : "/dashboard";
-  const active = page === "task" ? "tasks" : page === "student" ? (s.isStaff ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
+  const active = page === "task" ? "tasks" : page === "student" ? (s.isStaff || s.isOps ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
   useEffect(() => {
     const n = NAV.find((x) => x[0] === active);
     document.title = (n ? n[1] + " · " : "") + s.institute;
@@ -77,7 +79,7 @@ function Shell() {
           <div className="avatar">{initials(u.name)}</div>
           <div className="who">
             <b>{u.name}</b>
-            {u.base_role ? label(u.base_role) + " · " + label(u.role) : label(u.role)}
+            {u.base_role ? label(u.base_role) + " · " + label(u.role) : s.isOps ? "Department of Operations" : label(u.role)}
             {u.batch_name ? " · " + u.batch_name : ""}
           </div>
           <button title="Change password" aria-label="Change password" onClick={() => open((close) => <ChangePasswordModal close={close} />, "sm")}>
@@ -102,11 +104,12 @@ function Shell() {
           <Route path="/student/:id" element={<StudentPage />} />
           <Route path="/assistant" element={<Assistant />} />
           <Route path="/refer" element={<ReferPage />} />
+          <Route path="/departments" element={s.isOps ? <DepartmentsPage /> : <Navigate to={home} replace />} />
           <Route path="/my-batches" element={<MyBatchesPage />} />
           <Route path="/grievances" element={<GrievancesPage />} />
           <Route path="/grievances/:id" element={<GrievancePage />} />
-          <Route path="/manage/:tab?" element={<Manage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/manage/:tab?" element={s.isHead ? <Manage /> : <Navigate to={home} replace />} />
+          <Route path="/settings" element={s.isHead ? <SettingsPage /> : <Navigate to={home} replace />} />
           <Route path="*" element={<Navigate to={home} replace />} />
         </Routes>
       </main>

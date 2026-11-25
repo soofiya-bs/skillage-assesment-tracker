@@ -35,7 +35,8 @@ def put_settings(b: SettingsIn, ctx: Ctx = Depends(require_roles("admin", "acade
 
 # ================================================================ people & structure management
 MANAGERS = {"admin", "academic_head"}
-STAFF_KINDS = ("faculty", "mentor", "dept_head", "academic_head", "sales_head", "admin")
+VIEWERS = MANAGERS | {"operations"}  # may read the lists below; only MANAGERS change anything
+STAFF_KINDS = ("faculty", "mentor", "dept_head", "academic_head", "sales_head", "operations", "admin")
 EMAIL_RX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -116,7 +117,7 @@ def admin_overview(ctx: Ctx = Depends(require_roles(MANAGERS))):
         (SELECT COUNT(*) FROM users u JOIN enrollments e ON e.student_id=u.id WHERE u.active=1) students,
         (SELECT COUNT(*) FROM users WHERE role='faculty' AND active=1) faculty,
         (SELECT COUNT(*) FROM users WHERE active=1 AND (role='mentor' OR id IN (SELECT mentor_id FROM batches))) mentors,
-        (SELECT COUNT(*) FROM users WHERE role IN ('dept_head','academic_head','sales_head','admin') AND active=1) leaders,
+        (SELECT COUNT(*) FROM users WHERE role IN ('dept_head','academic_head','sales_head','operations','admin') AND active=1) leaders,
         (SELECT COUNT(*) FROM batches) batches,
         (SELECT COUNT(*) FROM departments) departments""")
     issues = []
@@ -164,12 +165,12 @@ def _batches_full(c):
 
 
 @router.get("/api/admin/batches")
-def admin_batches(ctx: Ctx = Depends(require_roles(MANAGERS))):
+def admin_batches(ctx: Ctx = Depends(require_roles(VIEWERS))):
     return _batches_full(ctx.conn)
 
 
 @router.get("/api/admin/users")
-def admin_users(ctx: Ctx = Depends(require_roles(MANAGERS))):
+def admin_users(ctx: Ctx = Depends(require_roles(VIEWERS))):
     c = ctx.conn
     if ctx.q("kind") == "students":
         # searched and paged on the server (50 a page), so the page stays fast with thousands of students
@@ -180,6 +181,9 @@ def admin_users(ctx: Ctx = Depends(require_roles(MANAGERS))):
         if _int(ctx.q("batch_id")):
             where.append("e.batch_id = ?")
             params.append(_int(ctx.q("batch_id")))
+        if _int(ctx.q("department_id")):
+            where.append("b.department_id = ?")
+            params.append(_int(ctx.q("department_id")))
         if ctx.q("status") in ("0", "1"):
             where.append("u.active = ?")
             params.append(int(ctx.q("status")))

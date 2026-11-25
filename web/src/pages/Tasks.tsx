@@ -17,7 +17,7 @@ export function Tasks() {
 function TaskRow({ t }: { t: any }) {
   const { user } = useSession();
   const isA = t.kind === "assignment";
-  const canEval = user.role !== "faculty" || t.created_by === user.id; // faculty grade only the tasks they gave
+  const canEval = user.role !== "operations" && (user.role !== "faculty" || t.created_by === user.id); // faculty grade only the tasks they gave
   const needs = canEval ? (isA ? t.submitted - t.evaluated : t.evaluated ? 0 : 1) : 0;
   return (
     <tr>
@@ -84,14 +84,18 @@ function StaffTasks() {
               ? "Every task in the batches you teach, by any teacher. You grade the ones you gave. "
               : user.role === "mentor"
                 ? "Every task given in your batches, by any teacher. "
-                : ""}
+                : user.role === "operations"
+                  ? "Every task in every department (view only). "
+                  : ""}
             Assignments are submitted by students; class activities are scored in class.
           </div>
         </div>
-        <button className="primary" onClick={() => open((close) => <NewTaskModal close={close} />)}>
-          <Icon n="plus" />
-          New task / activity
-        </button>
+        {user.role !== "operations" && (
+          <button className="primary" onClick={() => open((close) => <NewTaskModal close={close} />)}>
+            <Icon n="plus" />
+            New task / activity
+          </button>
+        )}
       </div>
       <div className="card mb">
         <div className="filters">

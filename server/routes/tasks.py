@@ -119,6 +119,8 @@ def _task_for(ctx, task_id):
 
 def _can_grade(user, t):
     """Faculty grade (and delete) only the tasks they gave; mentors and heads grade any task in their scope."""
+    if user["role"] not in auth.TASK_CREATOR_ROLES:
+        return False  # e.g. operations: view only
     return user["role"] != "faculty" or t["created_by"] == user["id"]
 
 

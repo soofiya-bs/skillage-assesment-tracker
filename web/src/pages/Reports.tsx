@@ -122,7 +122,7 @@ export function Reports() {
   const kinds = Object.keys(REPORT_DEFS).filter((k) => (meta.report_kinds || Object.keys(REPORT_DEFS)).includes(k));
   const kind = params.kind && kinds.includes(params.kind) ? params.kind : kinds[0];
   const def = REPORT_DEFS[kind];
-  const own = !["admin", "academic_head", "dept_head"].includes(user.role);
+  const own = !["admin", "academic_head", "dept_head", "operations"].includes(user.role);
   const scopeNote = !own
     ? ""
     : ({
