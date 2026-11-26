@@ -62,8 +62,12 @@ function subjectChoices(meta: Meta, bid: unknown) {
   const lower = subs.map((x) => x.toLowerCase());
   return { subs, modules: modules.filter((m) => !lower.includes(m.name.toLowerCase())), all: modules, dept: dept?.name || "" };
 }
-function SubjectOptions({ meta, batch }: { meta: Meta; batch: string }) {
-  const { subs, modules, all, dept } = subjectChoices(meta, batch);
+function SubjectOptions({ meta, batch, exclude = [] }: { meta: Meta; batch: string; exclude?: string[] }) {
+  const choices = subjectChoices(meta, batch);
+  const out = exclude.map((x) => x.toLowerCase());
+  const { all, dept } = choices;
+  const subs = choices.subs.filter((x) => !out.includes(x.toLowerCase()));
+  const modules = choices.modules.filter((m) => !out.includes(m.name.toLowerCase()));
   const label = (x: string) => {
     const m = all.find((y) => y.name.toLowerCase() === x.toLowerCase());
     const t = teacherOf(meta, batch, x);
@@ -255,6 +259,7 @@ const ROLE_HELP: Record<string, string> = {
 
 export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; presetRole?: string; close: () => void }) {
   const { meta, user } = useSession();
+  const toast = useToast();
   const after = useAfterChange();
   const creds = useShowCredentials();
   const edit = !!u;
@@ -263,19 +268,20 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
   const teaches = ["faculty", "mentor"].includes(role);
   // faculty / mentors: any number of departments, batch assignments and modules
   const [depts, setDepts] = useState<number[]>(u?.department_ids || (u?.department_id ? [u.department_id] : []));
-  const [rows, setRows] = useState<{ batch: string; subject: string }[]>(
-    (u?.teaches || []).map((t: any) => ({ batch: String(t.batch_id), subject: t.subject })),
-  );
+  const [rows, setRows] = useState<{ batch: string; subjects: string[] }[]>(() => {
+    const by: Record<string, string[]> = {};
+    (u?.teaches || []).forEach((t: any) => (by[String(t.batch_id)] = [...(by[String(t.batch_id)] || []), t.subject]));
+    return Object.entries(by).map(([batch, subjects]) => ({ batch, subjects }));
+  });
   const mq = useQuery({ queryKey: ["all-modules"], queryFn: () => api<any[]>("/api/modules") });
   const [mods, setMods] = useState<number[]>((u?.modules || []).map((m: any) => m.id));
-  const setRow = (i: number, patch: Partial<{ batch: string; subject: string }>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const setRow = (i: number, patch: Partial<{ batch: string; subjects: string[] }>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const { busy, onSubmit } = useAdminSubmit(async (v) => {
     if (teaches) {
       delete v.department_id;
       v.department_ids = depts;
-      const done = rows.filter((r) => r.batch && r.subject);
-      if (done.length !== rows.filter((r) => r.batch || r.subject).length) throw new Error("Choose a subject for every batch (or remove the empty row).");
-      v.assignments = done.map((r) => ({ batch_id: Number(r.batch), subject: r.subject }));
+      if (rows.some((r) => r.batch && !r.subjects.length)) throw new Error("Choose at least one subject or module for every batch (or remove the empty row).");
+      v.assignments = rows.filter((r) => r.batch).flatMap((r) => r.subjects.map((subject) => ({ batch_id: Number(r.batch), subject })));
       if (mq.data) v.module_ids = mods; // only once the module list has loaded, so nothing is cleared by accident
     }
     if (edit) {
@@ -369,16 +375,47 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
               <div className="assign-list">
                 {rows.map((r, i) => {
                   const ch = subjectChoices(meta, r.batch);
+                  const left = ch.subs.length + ch.modules.length - r.subjects.length;
+                  const numbered = (x: string) => {
+                    const m = ch.all.find((y) => y.name.toLowerCase() === x.toLowerCase());
+                    return m ? `Module ${m.n}: ${x}` : x;
+                  };
                   return (
                     <div className="assign-row" key={i}>
-                      <select value={r.batch} aria-label={`Batch ${i + 1}`} onChange={(e) => setRow(i, { batch: e.target.value, subject: "" })}>
+                      <select
+                        value={r.batch}
+                        aria-label={`Batch ${i + 1}`}
+                        onChange={(e) => {
+                          const other = rows.findIndex((x, j) => j !== i && x.batch === e.target.value);
+                          if (other >= 0) return toast("That batch is already listed. Add more subjects or modules to its row.", "error");
+                          setRow(i, { batch: e.target.value, subjects: [] });
+                        }}
+                      >
                         <option value="">Choose batch</option>
                         <BatchOptions meta={meta} />
                       </select>
-                      <select value={r.subject} aria-label={`Subject ${i + 1}`} disabled={!r.batch} onChange={(e) => setRow(i, { subject: e.target.value })}>
-                        <option value="">{!r.batch ? "Choose a batch first" : ch.subs.length || ch.modules.length ? "Choose subject or module" : "No subjects or modules"}</option>
-                        {!!r.batch && <SubjectOptions meta={meta} batch={r.batch} />}
-                      </select>
+                      <div className="tags assign-subjects">
+                        {r.subjects.map((x) => (
+                          <span className="chip-tag" key={x}>
+                            {numbered(x)}
+                            <button type="button" aria-label={`Remove ${x}`} onClick={() => setRow(i, { subjects: r.subjects.filter((y) => y !== x) })}>
+                              <Icon n="x" />
+                            </button>
+                          </span>
+                        ))}
+                        <select
+                          value=""
+                          aria-label={`Subjects for batch ${i + 1}`}
+                          disabled={!r.batch || left <= 0}
+                          style={{ width: "auto" }}
+                          onChange={(e) => e.target.value && setRow(i, { subjects: [...r.subjects, e.target.value] })}
+                        >
+                          <option value="">
+                            {!r.batch ? "Choose a batch first" : left > 0 ? (r.subjects.length ? "+ Add another subject or module" : "Choose subjects / modules") : "All added"}
+                          </option>
+                          {!!r.batch && <SubjectOptions meta={meta} batch={r.batch} exclude={r.subjects} />}
+                        </select>
+                      </div>
                       <button type="button" className="sm ghost" aria-label={`Remove batch ${i + 1}`} onClick={() => setRows(rows.filter((_, j) => j !== i))}>
                         <Icon n="x" />
                       </button>
@@ -386,12 +423,12 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
                   );
                 })}
               </div>
-              <button type="button" className="sm" onClick={() => setRows([...rows, { batch: "", subject: "" }])}>
+              <button type="button" className="sm" onClick={() => setRows([...rows, { batch: "", subjects: [] }])}>
                 <Icon n="plus" />
                 {rows.length ? "Add another batch" : "Add a batch"}
               </button>
               <div className="small muted" style={{ marginTop: 4 }}>
-                Any number of batches, in any department. Choosing a module as the subject also adds it to their modules.
+                Any number of batches, in any department, and any number of subjects or modules in each. Modules chosen here are also added to their modules.
               </div>
               <h3 style={{ marginTop: 14 }}>Modules</h3>
               {mq.isLoading ? (
