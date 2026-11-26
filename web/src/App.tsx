@@ -23,6 +23,7 @@ import { MyBatchesPage } from "./pages/MyBatches";
 import { DepartmentsPage } from "./pages/Departments";
 import { SuggestionPage, SuggestionsPage } from "./pages/Suggestions";
 import { ModulesPage } from "./pages/Modules";
+import { BatchOverviewPage, DepartmentOverviewPage } from "./pages/Overview";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 
@@ -40,6 +41,7 @@ const NAV: NavItem[] = [
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
   ["refer", "Refer & Earn", "gift", (a) => a.isSales],
+  ["my-department", "My department", "dashboard", (a) => a.user.role === "dept_head" && !!a.user.department_id],
   ["modules", "Modules", "layers", (a) => a.user.role === "dept_head" && !!a.user.department_id],
   ["suggestions", "Suggestions", "spark", hasSuggestions],
   ["grievances", "Grievances", "alert", () => true],
@@ -63,7 +65,9 @@ function Shell() {
     refetchInterval: 60000,
   });
   const badge: Record<string, number | undefined> = { suggestions: waiting.data?.new };
-  const active = page === "task" ? "tasks" : page === "student" ? (s.isStaff || s.isOps ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
+  // a batch report sits under the page each role reaches it from
+  const batchHome = s.user.role === "dept_head" ? "my-department" : s.user.role === "mentor" ? "my-batches" : s.isOps ? "departments" : "reports";
+  const active = page === "batch" ? batchHome : page === "department" && s.user.role === "dept_head" ? "my-department" : page === "task" ? "tasks" : page === "student" ? (s.isStaff || s.isOps ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
   useEffect(() => {
     const n = NAV.find((x) => x[0] === active);
     document.title = (n ? n[1] + " · " : "") + s.institute;
@@ -85,7 +89,7 @@ function Shell() {
         </Link>
         <nav className="nav">
           {NAV.filter((n) => n[3](s)).map((n) => (
-            <Link key={n[0]} to={n[0] === "modules" ? `/modules/${u.department_id}` : "/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
+            <Link key={n[0]} to={n[0] === "modules" ? `/modules/${u.department_id}` : n[0] === "my-department" ? `/department/${u.department_id}` : "/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
               <Icon n={n[2]} />
               <span>{n[1]}</span>
               {!!badge[n[0]] && (
@@ -128,6 +132,8 @@ function Shell() {
           <Route path="/departments" element={s.isOps ? <DepartmentsPage /> : <Navigate to={home} replace />} />
           <Route path="/my-batches" element={<MyBatchesPage />} />
           <Route path="/modules/:id" element={<ModulesPage />} />
+          <Route path="/department/:id" element={<DepartmentOverviewPage />} />
+          <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions/:id" element={hasSuggestions(s) ? <SuggestionPage /> : <Navigate to={home} replace />} />
           <Route path="/grievances" element={<GrievancesPage />} />

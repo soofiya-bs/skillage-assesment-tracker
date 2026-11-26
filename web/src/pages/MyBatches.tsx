@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { useSession } from "../auth";
 import { Badge, EmptyState, Loaded, StatusBadge, StudentLink } from "../components/ui";
 import { api } from "../lib/api";
@@ -39,12 +40,17 @@ export function MyBatchesPage() {
                 return (
                   <div className="card mb" key={b.id}>
                     <div className="card-h">
-                      <h2>{b.name}</h2>
+                      <h2>
+                        <Link to={`/batch/${b.id}`}>{b.name}</Link>
+                      </h2>
                       <Badge s={b.mode} />
                       <span className="spacer" />
                       <span className="small muted">
                         {active} active student{active === 1 ? "" : "s"}
                       </span>
+                      <Link className="btn sm" to={`/batch/${b.id}`}>
+                        Batch report
+                      </Link>
                     </div>
                     <div className="small muted mb">
                       {b.department_name} · {batchTypeText(b.class_days, b.timing)}

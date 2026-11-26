@@ -594,6 +594,8 @@ function ManageDepartments() {
                           <td>
                             {heads.length ? heads.join(", ") : <span className="warn-text">None</span>}
                             <div className="small">
+                              <Link to={`/department/${d.id}`}>Overview</Link>
+                              {" · "}
                               <Link to={`/modules/${d.id}`}>{d.subjects?.length ? `${d.subjects.length} modules` : "Add modules"} →</Link>
                             </div>
                           </td>

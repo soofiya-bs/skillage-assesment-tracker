@@ -528,3 +528,16 @@ td.mod-n { white-space: nowrap; color: var(--muted); font-weight: 600; width: 1%
 ol.mod-list { margin: 0 0 6px 18px; padding: 0; columns: 2; column-gap: 24px; font-size: 13px; }
 @media (max-width: 560px) { ol.mod-list { columns: 1; } }
 .mod-acts { flex-wrap: nowrap; white-space: nowrap; justify-content: flex-end; }
+
+/* department & batch overview */
+.sec-h { font-size: 15px; margin: 6px 0 10px; }
+a.card.batch-tile { display: block; color: inherit; text-decoration: none; transition: box-shadow .15s, transform .15s; }
+a.card.batch-tile:hover { box-shadow: var(--shadow-lg); transform: translateY(-1px); }
+a.card.batch-tile .small { margin-top: 2px; }
+.tile-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 8px; font-size: 12px; color: var(--muted); }
+.tile-stats b { display: block; font-size: 20px; color: var(--ink); }
+.band-bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--line); margin: 6px 0 10px; }
+.band-bar i { display: block; height: 100%; }
+.band-bar i.b-excellent { background: var(--ok); } .band-bar i.b-good { background: var(--blue); }
+.band-bar i.b-average { background: var(--warn); } .band-bar i.b-at_risk { background: var(--danger); }
+.band-bar i.b-no_data { background: var(--line-2); }

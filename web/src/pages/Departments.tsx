@@ -76,7 +76,9 @@ export function DepartmentsPage() {
                   </div>
                   {!!dept && (
                     <div className="mb">
-                      <Link to={`/modules/${dept}`}>View this department's modules and who manages them →</Link>
+                      <Link to={`/department/${dept}`}>Department overview →</Link>
+                      {" · "}
+                      <Link to={`/modules/${dept}`}>Modules and who manages them →</Link>
                     </div>
                   )}
                   {tab === "batches" && <BatchTable list={bs} />}
@@ -113,7 +115,10 @@ function BatchTable({ list }: { list: any[] }) {
               {list.map((b) => (
                 <tr key={b.id}>
                   <td>
-                    <b>{b.name}</b> <Badge s={b.mode} />
+                    <Link to={`/batch/${b.id}`}>
+                      <b>{b.name}</b>
+                    </Link>{" "}
+                    <Badge s={b.mode} />
                   </td>
                   <td>{b.department_name}</td>
                   <td>{batchTypeText(b.class_days, b.timing)}</td>
