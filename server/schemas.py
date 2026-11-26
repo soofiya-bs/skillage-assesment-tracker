@@ -222,6 +222,9 @@ class NewUserIn(Body):
     roll_no: Text = None
     department_id: Any = None
     subject: Text = None
+    department_ids: Any = None  # faculty / mentors: every department they work in (the first is the main one)
+    assignments: Any = None  # faculty / mentors: [{"batch_id": 3, "subject": "Marketing"}, ...]
+    module_ids: Any = None  # faculty / mentors: the modules they manage
 
 
 class UserUpdateIn(Body):
@@ -233,6 +236,9 @@ class UserUpdateIn(Body):
     department_id: Any = None
     batch_id: Any = None
     roll_no: Text = None
+    department_ids: Any = None  # faculty / mentors (replaces the list)
+    assignments: Any = None  # faculty / mentors (replaces their batch assignments)
+    module_ids: Any = None  # faculty / mentors (replaces their modules)
 
 
 class AdminPasswordIn(Body):

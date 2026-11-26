@@ -260,9 +260,24 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
   const edit = !!u;
   const roles = ["faculty", "mentor", "dept_head", "academic_head", "sales_head", "operations"].concat(user.role === "admin" ? ["admin"] : []);
   const [role, setRole] = useState<string>(u?.role || presetRole);
-  const [batch, setBatch] = useState("");
-  const choices = subjectChoices(meta, batch);
+  const teaches = ["faculty", "mentor"].includes(role);
+  // faculty / mentors: any number of departments, batch assignments and modules
+  const [depts, setDepts] = useState<number[]>(u?.department_ids || (u?.department_id ? [u.department_id] : []));
+  const [rows, setRows] = useState<{ batch: string; subject: string }[]>(
+    (u?.teaches || []).map((t: any) => ({ batch: String(t.batch_id), subject: t.subject })),
+  );
+  const mq = useQuery({ queryKey: ["all-modules"], queryFn: () => api<any[]>("/api/modules") });
+  const [mods, setMods] = useState<number[]>((u?.modules || []).map((m: any) => m.id));
+  const setRow = (i: number, patch: Partial<{ batch: string; subject: string }>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const { busy, onSubmit } = useAdminSubmit(async (v) => {
+    if (teaches) {
+      delete v.department_id;
+      v.department_ids = depts;
+      const done = rows.filter((r) => r.batch && r.subject);
+      if (done.length !== rows.filter((r) => r.batch || r.subject).length) throw new Error("Choose a subject for every batch (or remove the empty row).");
+      v.assignments = done.map((r) => ({ batch_id: Number(r.batch), subject: r.subject }));
+      if (mq.data) v.module_ids = mods; // only once the module list has loaded, so nothing is cleared by accident
+    }
     if (edit) {
       await put("/api/users/" + u.id, v);
       close();
@@ -300,50 +315,111 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
               ))}
             </select>
           </div>
-          <div className="field">
-            <label>
-              Department <span className="muted">{role === "dept_head" ? "(required)" : ""}</span>
-            </label>
-            <select name="department_id" defaultValue={str(u?.department_id || "")}>
-              <DeptOptions meta={meta} blank="None" />
-            </select>
-          </div>
+          {teaches ? (
+            <div className="field">
+              <label>Departments</label>
+              <div className="tags" style={{ maxWidth: "none" }}>
+                {depts.map((id, i) => (
+                  <span className="chip-tag" key={id}>
+                    {meta.departments.find((d) => d.id === id)?.name || "Department #" + id}
+                    {i === 0 && depts.length > 1 && <span className="small muted">&nbsp;(main)</span>}
+                    <button type="button" aria-label="Remove department" onClick={() => setDepts(depts.filter((x) => x !== id))}>
+                      <Icon n="x" />
+                    </button>
+                  </span>
+                ))}
+                <select
+                  value=""
+                  style={{ width: "auto" }}
+                  aria-label="Add a department"
+                  onChange={(e) => e.target.value && setDepts([...depts, Number(e.target.value)])}
+                >
+                  <option value="">{depts.length ? "+ Add department" : "Choose department"}</option>
+                  {meta.departments
+                    .filter((d) => !depts.includes(d.id))
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+          ) : (
+            <div className="field">
+              <label>
+                Department <span className="muted">{role === "dept_head" ? "(required)" : ""}</span>
+              </label>
+              <select name="department_id" defaultValue={str(u?.department_id || "")}>
+                <DeptOptions meta={meta} blank="None" />
+              </select>
+            </div>
+          )}
           {!edit && (
             <>
               <div className="field" style={{ gridColumn: "1/-1" }}>
                 <label>Password</label>
                 <input name="password" placeholder="Leave blank to generate one" />
               </div>
-              <div style={{ gridColumn: "1/-1", display: ["faculty", "mentor"].includes(role) ? "" : "none" }}>
-                <h3 style={{ marginTop: 4 }}>First class (optional)</h3>
-                <div className="form-grid">
-                  <div className="field">
-                    <label>Batch</label>
-                    <select name="batch_id" value={batch} onChange={(e) => setBatch(e.target.value)}>
-                      <option value="">Assign later</option>
-                      <BatchOptions meta={meta} />
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Subject</label>
-                    <select name="subject" key={batch}>
-                      {!batch ? (
-                        <option value="">Choose a batch first</option>
-                      ) : choices.subs.length || choices.modules.length ? (
-                        <SubjectOptions meta={meta} batch={batch} />
-                      ) : (
-                        <option value="">No subjects or modules for this batch</option>
-                      )}
-                    </select>
-                    {!!batch && choices.modules.length > 0 && (
-                      <div className="small muted" style={{ marginTop: 4 }}>
-                        Choosing a module adds it to the batch and makes this person one of its module faculty.
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
             </>
+          )}
+          {teaches && (
+            <div style={{ gridColumn: "1/-1" }}>
+              <h3 style={{ marginTop: 4 }}>Batches &amp; subjects</h3>
+              <div className="assign-list">
+                {rows.map((r, i) => {
+                  const ch = subjectChoices(meta, r.batch);
+                  return (
+                    <div className="assign-row" key={i}>
+                      <select value={r.batch} aria-label={`Batch ${i + 1}`} onChange={(e) => setRow(i, { batch: e.target.value, subject: "" })}>
+                        <option value="">Choose batch</option>
+                        <BatchOptions meta={meta} />
+                      </select>
+                      <select value={r.subject} aria-label={`Subject ${i + 1}`} disabled={!r.batch} onChange={(e) => setRow(i, { subject: e.target.value })}>
+                        <option value="">{!r.batch ? "Choose a batch first" : ch.subs.length || ch.modules.length ? "Choose subject or module" : "No subjects or modules"}</option>
+                        {!!r.batch && <SubjectOptions meta={meta} batch={r.batch} />}
+                      </select>
+                      <button type="button" className="sm ghost" aria-label={`Remove batch ${i + 1}`} onClick={() => setRows(rows.filter((_, j) => j !== i))}>
+                        <Icon n="x" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <button type="button" className="sm" onClick={() => setRows([...rows, { batch: "", subject: "" }])}>
+                <Icon n="plus" />
+                {rows.length ? "Add another batch" : "Add a batch"}
+              </button>
+              <div className="small muted" style={{ marginTop: 4 }}>
+                Any number of batches, in any department. Choosing a module as the subject also adds it to their modules.
+              </div>
+              <h3 style={{ marginTop: 14 }}>Modules</h3>
+              {mq.isLoading ? (
+                <div className="small muted">Loading modules…</div>
+              ) : mq.data?.length ? (
+                <div className="mod-pick">
+                  {[...new Set(mq.data.map((m) => m.department_name))].map((dn) => (
+                    <div key={dn}>
+                      <div className="small muted">
+                        <b>{dn}</b>
+                      </div>
+                      {mq.data!
+                        .filter((m) => m.department_name === dn)
+                        .map((m) => (
+                          <label className="checkline" key={m.id}>
+                            <input type="checkbox" checked={mods.includes(m.id)} onChange={(e) => setMods(e.target.checked ? [...mods, m.id] : mods.filter((x) => x !== m.id))} />
+                            <span>
+                              Module {m.number}: {m.name}
+                            </span>
+                          </label>
+                        ))}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="small muted">No modules yet. Add them on a department's Modules page.</div>
+              )}
+            </div>
           )}
         </div>
         <div className="infobox mb">{ROLE_HELP[role]}</div>

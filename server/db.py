@@ -317,6 +317,13 @@ CREATE TABLE IF NOT EXISTS module_faculty (
     faculty_id BIGINT NOT NULL REFERENCES users(id),
     PRIMARY KEY (module_id, faculty_id));
 CREATE INDEX IF NOT EXISTS ix_module_faculty ON module_faculty(faculty_id);
+
+-- the departments a staff member works in (users.department_id is their main one)
+CREATE TABLE IF NOT EXISTS user_departments (
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    department_id BIGINT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, department_id));
+CREATE INDEX IF NOT EXISTS ix_user_departments ON user_departments(department_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -602,6 +609,13 @@ CREATE TABLE IF NOT EXISTS module_faculty (
     faculty_id INTEGER NOT NULL REFERENCES users(id),
     PRIMARY KEY (module_id, faculty_id));
 CREATE INDEX IF NOT EXISTS ix_module_faculty ON module_faculty(faculty_id);
+
+-- the departments a staff member works in (users.department_id is their main one)
+CREATE TABLE IF NOT EXISTS user_departments (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, department_id));
+CREATE INDEX IF NOT EXISTS ix_user_departments ON user_departments(department_id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);

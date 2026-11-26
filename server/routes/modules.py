@@ -176,6 +176,20 @@ def delete_module(mid: int, ctx: Ctx = Depends(signed_in)):
     return {"ok": True, "department_id": m["department_id"]}
 
 
+@router.get("/api/modules")
+def all_modules(ctx: Ctx = Depends(signed_in)):
+    """Every department's modules (for choosing someone's modules); admin, academic head and department heads."""
+    require(ctx.user["role"] in auth.HEAD_ROLES | {"dept_head"}, "Only heads can see every department's modules.")
+    mods = rows(ctx.conn, """SELECT dm.id, dm.name, dm.position, dm.department_id, d.name department_name
+                             FROM department_modules dm JOIN departments d ON d.id = dm.department_id
+                             ORDER BY d.name, dm.position, dm.id""")
+    n = {}
+    for m in mods:
+        n[m["department_id"]] = n.get(m["department_id"], 0) + 1
+        m["number"] = n[m["department_id"]]
+    return mods
+
+
 @router.get("/api/me/modules")
 def my_modules(ctx: Ctx = Depends(signed_in)):
     """The modules this person manages (their profile), with who else shares each one."""

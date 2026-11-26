@@ -286,7 +286,7 @@ function ManageStaff() {
                                 </>
                               )}
                             </td>
-                            <td>{s.department_name || "–"}</td>
+                            <td>{(s.department_names?.length ? s.department_names.join(", ") : s.department_name) || "–"}</td>
                             <td>
                               {["faculty", "mentor"].includes(s.role) ? (
                                 <div className="tags">

@@ -38,11 +38,12 @@ def department_overview(did: int, ctx: Ctx = Depends(signed_in)):
     ids = ",".join(str(int(i)) for i in bids) or "-1"
     staff = rows(c, f"""SELECT id, name, email, phone, role, department_id FROM users
                         WHERE active = 1 AND role IN ('faculty', 'mentor', 'dept_head')
-                          AND (department_id = ? OR id IN (SELECT faculty_id FROM faculty_batches WHERE batch_id IN ({ids}))
+                          AND (department_id = ? OR id IN (SELECT user_id FROM user_departments WHERE department_id = ?)
+                               OR id IN (SELECT faculty_id FROM faculty_batches WHERE batch_id IN ({ids}))
                                OR id IN (SELECT mentor_id FROM batches WHERE id IN ({ids}) AND mentor_id IS NOT NULL)
                                OR id IN (SELECT mf.faculty_id FROM module_faculty mf
                                          JOIN department_modules dm ON dm.id = mf.module_id WHERE dm.department_id = ?))
-                        ORDER BY name""", (did, did))
+                        ORDER BY name""", (did, did, did))
     teach = rows(c, f"""SELECT fb.faculty_id, fb.subject, b.id batch_id, b.name batch_name FROM faculty_batches fb
                         JOIN batches b ON b.id = fb.batch_id WHERE fb.batch_id IN ({ids}) ORDER BY b.name, fb.subject""")
     mods = rows(c, """SELECT mf.faculty_id, dm.name, dm.position FROM module_faculty mf

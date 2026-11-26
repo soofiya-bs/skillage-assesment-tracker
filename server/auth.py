@@ -119,10 +119,14 @@ def visible_department_ids(conn, user):
     if user["role"] == "dept_head":
         return {user["department_id"]}
     bids = visible_batch_ids(conn, user)
-    if not bids:
-        return set()
-    q = "SELECT DISTINCT department_id FROM batches WHERE id IN (%s)" % ",".join("?" * len(bids))
-    return {r["department_id"] for r in rows(conn, q, tuple(bids))}
+    out = set()
+    if bids:
+        q = "SELECT DISTINCT department_id FROM batches WHERE id IN (%s)" % ",".join("?" * len(bids))
+        out = {r["department_id"] for r in rows(conn, q, tuple(bids))}
+    if user["role"] in ("faculty", "mentor"):  # the departments they work in
+        out |= {r["department_id"] for r in rows(conn, "SELECT department_id FROM user_departments WHERE user_id = ?",
+                                                  (user["id"],))}
+    return out
 
 
 def can_see_student(conn, user, student_id):

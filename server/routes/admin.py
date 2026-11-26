@@ -210,7 +210,14 @@ def admin_users(ctx: Ctx = Depends(require_roles(VIEWERS))):
     mods = rows(c, """SELECT mf.faculty_id, dm.id, dm.name, d.name department_name FROM module_faculty mf
                       JOIN department_modules dm ON dm.id = mf.module_id JOIN departments d ON d.id = dm.department_id
                       ORDER BY d.name, dm.position, dm.id""")
+    ud = rows(c, """SELECT ud.user_id, d.id, d.name FROM user_departments ud JOIN departments d ON d.id = ud.department_id
+                    ORDER BY d.name""")
     for s in staff:
+        extra = [x for x in ud if x["user_id"] == s["id"]]
+        s["department_ids"] = ([s["department_id"]] if s["department_id"] else []) + \
+            [x["id"] for x in extra if x["id"] != s["department_id"]]
+        s["department_names"] = ([s["department_name"]] if s["department_name"] else []) + \
+            [x["name"] for x in extra if x["id"] != s["department_id"]]
         s["modules"] = [{"id": m["id"], "name": m["name"], "department_name": m["department_name"]}
                         for m in mods if m["faculty_id"] == s["id"]]
         s["teaches"] = [t for t in teach if t["faculty_id"] == s["id"]]
@@ -241,13 +248,14 @@ def create_user(b: NewUserIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
             uid = c.execute("""INSERT INTO users(name, email, password_hash, role, department_id, phone)
                                VALUES (?,?,?,?,?,?)""", (name, email, auth.hash_password(pw), role, dept,
                                                          (b.phone or "").strip() or None)).lastrowid
-            # optional first teaching assignment for faculty / mentors
-            if role in ("faculty", "mentor") and b.batch_id and (b.subject or "").strip():
-                batch = _batch(c, b.batch_id)
-                subject = _teach_subject(c, batch, b.subject.strip())
-                c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)",
-                          (uid, batch["id"], subject))
-                _link_module(c, batch, subject, uid)
+            # faculty / mentors: departments, batch assignments (any number, any department) and modules
+            if role in ("faculty", "mentor"):
+                if b.batch_id and (b.subject or "").strip():  # the single "first class" older callers send
+                    extra = [{"batch_id": b.batch_id, "subject": b.subject}]
+                    b.assignments = (b.assignments if isinstance(b.assignments, list) else []) + extra
+                if dept and not b.department_ids:
+                    b.department_ids = [dept]
+                _apply_teaching(c, uid, b, creating=True)
             c.execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (uid,))
             res = {"id": uid, "email": email, "password": pw, "generated": not (b.password or "").strip()}
         c.commit()
@@ -308,6 +316,14 @@ def update_user(uid: int, b: UserUpdateIn, ctx: Ctx = Depends(require_roles(MANA
     if fields:
         c.execute("UPDATE users SET " + ", ".join(f"{k} = ?" for k in fields) + " WHERE id = ?",
                   (*fields.values(), uid))
+    role_now = fields.get("role", u["role"])
+    if role_now in ("faculty", "mentor"):
+        if given(b, "department_id") and not given(b, "department_ids"):  # older callers: main department only
+            if fields.get("department_id"):
+                c.execute("INSERT OR IGNORE INTO user_departments(user_id, department_id) VALUES (?,?)", (uid, fields["department_id"]))
+        _apply_teaching(c, uid, b, creating=False)
+    elif any(given(b, k) for k in ("department_ids", "assignments", "module_ids")):
+        raise ApiError(400, "Departments, batch assignments and modules are for faculty and mentors.")
     if fields.get("active") == 0:
         c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
     c.commit()
@@ -528,6 +544,60 @@ def _teach_subject(c, batch, subject):
         raise ApiError(400, f"{subject} is not a subject of this batch or a module of its department.")
     c.execute("INSERT OR IGNORE INTO batch_subjects(batch_id, subject) VALUES (?,?)", (batch["id"], m["name"]))
     return m["name"]
+
+
+def _apply_teaching(c, uid, b, creating):
+    """Faculty / mentors: their departments, batch assignments and modules, each replaced when sent.
+    Teaching a subject that is one of the department's modules also makes them that module's faculty."""
+    if given(b, "department_ids") or (creating and b.department_ids):
+        dids = []
+        for x in (b.department_ids if isinstance(b.department_ids, list) else []):
+            i = _int(x)
+            if i is None or not row(c, "SELECT 1 x FROM departments WHERE id = ?", (i,)):
+                raise ApiError(400, "One of the chosen departments doesn't exist.")
+            if i not in dids:
+                dids.append(i)
+        c.execute("DELETE FROM user_departments WHERE user_id = ?", (uid,))
+        c.executemany("INSERT INTO user_departments(user_id, department_id) VALUES (?,?)", [(uid, i) for i in dids])
+        c.execute("UPDATE users SET department_id = ? WHERE id = ?", (dids[0] if dids else None, uid))
+    linked = set()
+    wanted_assign = None
+    if given(b, "assignments") or (creating and b.assignments):
+        if not isinstance(b.assignments, list):
+            raise ApiError(400, "Send the batch assignments as a list.")
+        wanted_assign = []
+        for a in b.assignments:
+            a = a if isinstance(a, dict) else {}
+            subject = str(a.get("subject") or "").strip()
+            if not _int(a.get("batch_id")) or not subject:
+                raise ApiError(400, "Each batch assignment needs a batch and a subject.")
+            batch = _batch(c, a.get("batch_id"))
+            subject = _teach_subject(c, batch, subject)
+            if (batch["id"], subject) not in wanted_assign:
+                wanted_assign.append((batch["id"], subject))
+            m = row(c, "SELECT id FROM department_modules WHERE department_id = ? AND lower(name) = lower(?)",
+                    (batch["department_id"], subject))
+            if m:
+                linked.add(m["id"])
+        have = {(r["batch_id"], r["subject"]) for r in rows(c, "SELECT batch_id, subject FROM faculty_batches WHERE faculty_id = ?", (uid,))}
+        for bid, subject in have - set(wanted_assign):
+            c.execute("DELETE FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND subject = ?", (uid, bid, subject))
+        for bid, subject in wanted_assign:
+            if (bid, subject) not in have:
+                c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)", (uid, bid, subject))
+    if given(b, "module_ids") or (creating and b.module_ids):
+        mids = set()
+        for x in (b.module_ids if isinstance(b.module_ids, list) else []):
+            i = _int(x)
+            if i is None or not row(c, "SELECT 1 x FROM department_modules WHERE id = ?", (i,)):
+                raise ApiError(400, "One of the chosen modules doesn't exist.")
+            mids.add(i)
+        mids |= linked
+        c.execute("DELETE FROM module_faculty WHERE faculty_id = ?", (uid,))
+        c.executemany("INSERT INTO module_faculty(module_id, faculty_id) VALUES (?,?)", [(i, uid) for i in sorted(mids)])
+    else:
+        for i in linked:
+            c.execute("INSERT OR IGNORE INTO module_faculty(module_id, faculty_id) VALUES (?,?)", (i, uid))
 
 
 def _link_module(c, batch, subject, faculty_id):

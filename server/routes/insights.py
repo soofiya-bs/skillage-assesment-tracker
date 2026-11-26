@@ -24,6 +24,7 @@ def meta(ctx: Ctx = Depends(signed_in)):
     dids = ",".join(str(int(d)) for d in depts if d) or "-1"
     # admin / academic head see every department and staff member; others only their own area
     staff_scope = "" if everyone else f"""AND (department_id IN ({dids})
+                     OR id IN (SELECT user_id FROM user_departments WHERE department_id IN ({dids}))
                      OR id IN (SELECT faculty_id FROM faculty_batches WHERE batch_id IN ({ids}))
                      OR id IN (SELECT mentor_id FROM batches WHERE id IN ({ids}) AND mentor_id IS NOT NULL))"""
     return {
