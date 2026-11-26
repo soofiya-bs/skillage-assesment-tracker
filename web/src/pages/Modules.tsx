@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "react-router-dom";
+import { Link, Navigate, useParams } from "react-router-dom";
 import { useChanged, useSession } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
-import { BackButton, BusyButton, EmptyState, Loaded, useBusy } from "../components/ui";
+import { BusyButton, EmptyState, Loaded, useBusy } from "../components/ui";
 import { api, del, post, put } from "../lib/api";
 
 // A department's modules (its syllabus), in order, with the faculty who manage each one.
@@ -129,6 +129,50 @@ function ModuleRow({ m, n, total, d, manage, ids }: { m: any; n: number; total: 
   );
 }
 
+/** Department tabs at the top of the Modules page (for anyone who can see more than one department). */
+function DeptTabs({ current }: { current: number }) {
+  const { meta } = useSession();
+  if (meta.departments.length < 2) return null;
+  return (
+    <div className="tabs">
+      {meta.departments.map((dep) => (
+        <Link key={dep.id} to={`/modules/${dep.id}`} className={dep.id === current ? "active" : ""}>
+          {dep.name}
+          {dep.subjects?.length ? <span className="small muted"> · {dep.subjects.length}</span> : null}
+        </Link>
+      ))}
+    </div>
+  );
+}
+
+/** /modules from the menu: a department head goes to their department, everyone else to the first one. */
+export function ModulesIndex() {
+  const { meta, user } = useSession();
+  const to = user.role === "dept_head" && user.department_id ? user.department_id : meta.departments[0]?.id;
+  if (!to)
+    return (
+      <div className="card">
+        <EmptyState msg="There are no departments yet. Add one under Manage → Departments, then add its modules here." ic="layers" />
+      </div>
+    );
+  return <Navigate to={`/modules/${to}`} replace />;
+}
+
+/** "My modules" in the menu: the modules this person manages, by department. */
+export function MyModulesPage() {
+  return (
+    <>
+      <div className="head">
+        <div>
+          <h1>My modules</h1>
+          <div className="muted">The modules you manage, and who shares each one with you.</div>
+        </div>
+      </div>
+      <MyModules full />
+    </>
+  );
+}
+
 export function ModulesPage() {
   const { id } = useParams();
   const d = Number(id);
@@ -142,7 +186,7 @@ export function ModulesPage() {
         const ids = r.modules.map((m: any) => m.id);
         return (
           <>
-            <BackButton />
+            <DeptTabs current={d} />
             <div className="head">
               <div>
                 <h1>{r.department.name}: modules</h1>
@@ -198,10 +242,15 @@ export function ModulesPage() {
 }
 
 /** "Modules I manage" for a faculty member (dashboard / profile). */
-export function MyModules() {
+export function MyModules({ full = false }: { full?: boolean }) {
   const { user } = useSession();
   const q = useQuery({ queryKey: ["my-modules"], queryFn: () => api<any[]>("/api/me/modules") });
-  if (!q.data?.length) return null;
+  if (!q.data?.length)
+    return full ? (
+      <div className="card">
+        <EmptyState msg={q.isLoading ? "Loading…" : "You don't manage any modules yet. Your department head assigns them."} ic="layers" />
+      </div>
+    ) : null;
   return (
     <div className="card mb">
       <div className="card-h">

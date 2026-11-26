@@ -22,15 +22,17 @@ import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { MyBatchesPage } from "./pages/MyBatches";
 import { DepartmentsPage } from "./pages/Departments";
 import { SuggestionPage, SuggestionsPage } from "./pages/Suggestions";
-import { ModulesPage } from "./pages/Modules";
+import { ModulesIndex, ModulesPage, MyModulesPage } from "./pages/Modules";
 import { BatchOverviewPage, DepartmentOverviewPage } from "./pages/Overview";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 
 // Department of Operations sends suggestions; mentors, department heads, the admin and academic head receive them
+// who opens the Modules page from the menu: the admin / academic head, department heads and operations
+const seesModules = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps || (a.user.role === "dept_head" && !!a.user.department_id);
 const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.isHead || a.user.role === "mentor" || a.user.role === "dept_head";
 
-type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>) => boolean];
+type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>, extra: { myModules: number }) => boolean];
 const NAV: NavItem[] = [
   ["leads", "Leads", "inbox", (a) => a.isSales],
   ["dashboard", "Dashboard", "dashboard", (a) => !a.isSales],
@@ -42,7 +44,8 @@ const NAV: NavItem[] = [
   ["announcements", "Announcements", "megaphone", () => true],
   ["refer", "Refer & Earn", "gift", (a) => a.isSales],
   ["my-department", "My department", "dashboard", (a) => a.user.role === "dept_head" && !!a.user.department_id],
-  ["modules", "Modules", "layers", (a) => a.user.role === "dept_head" && !!a.user.department_id],
+  ["modules", "Modules", "layers", seesModules],
+  ["my-modules", "My modules", "layers", (_a, x) => x.myModules > 0],
   ["suggestions", "Suggestions", "spark", hasSuggestions],
   ["grievances", "Grievances", "alert", () => true],
   ["reports", "Reports", "chart", (a) => a.isStaff || a.isOps],
@@ -65,6 +68,9 @@ function Shell() {
     refetchInterval: 60000,
   });
   const badge: Record<string, number | undefined> = { suggestions: waiting.data?.new };
+  // faculty / mentors (and anyone else) who manage modules get "My modules" in the menu
+  const myMods = useQuery({ queryKey: ["my-modules"], queryFn: () => api<any[]>("/api/me/modules"), enabled: !s.isSales && u.role !== "student" });
+  const extra = { myModules: myMods.data?.length || 0 };
   // a batch report sits under the page each role reaches it from
   const batchHome = s.user.role === "dept_head" ? "my-department" : s.user.role === "mentor" ? "my-batches" : s.isOps ? "departments" : "reports";
   const active = page === "batch" ? batchHome : page === "department" && s.user.role === "dept_head" ? "my-department" : page === "task" ? "tasks" : page === "student" ? (s.isStaff || s.isOps ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
@@ -88,8 +94,8 @@ function Shell() {
           </div>
         </Link>
         <nav className="nav">
-          {NAV.filter((n) => n[3](s)).map((n) => (
-            <Link key={n[0]} to={n[0] === "modules" ? `/modules/${u.department_id}` : n[0] === "my-department" ? `/department/${u.department_id}` : "/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
+          {NAV.filter((n) => n[3](s, extra)).map((n) => (
+            <Link key={n[0]} to={n[0] === "modules" && u.role === "dept_head" ? `/modules/${u.department_id}` : n[0] === "my-department" ? `/department/${u.department_id}` : "/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
               <Icon n={n[2]} />
               <span>{n[1]}</span>
               {!!badge[n[0]] && (
@@ -131,7 +137,9 @@ function Shell() {
           <Route path="/refer" element={<ReferPage />} />
           <Route path="/departments" element={s.isOps ? <DepartmentsPage /> : <Navigate to={home} replace />} />
           <Route path="/my-batches" element={<MyBatchesPage />} />
+          <Route path="/modules" element={<ModulesIndex />} />
           <Route path="/modules/:id" element={<ModulesPage />} />
+          <Route path="/my-modules" element={<MyModulesPage />} />
           <Route path="/department/:id" element={<DepartmentOverviewPage />} />
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
