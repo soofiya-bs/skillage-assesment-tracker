@@ -501,7 +501,8 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
         {!canEval && <div className="infobox mb">View only: {t.created_by_name}, the batch mentor or a head grades this activity.</div>}
         {canEval && !isA && <div className="infobox mb">Leave a student blank if absent; once any score is saved, blanks count as 0 (absent).</div>}
         {hasCrit && <div className="small muted mb">Marks per criterion; the total out of {num(t.max_score)} is worked out for you.</div>}
-        <div className="tablewrap">
+        {/* its own scroll area, so the column headings and student names stay in view while grading */}
+        <div className="tablewrap grade-wrap">
           <table>
             <thead>
               <tr>
@@ -583,6 +584,8 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
                               min="0"
                               max={c.max}
                               aria-label={`${r.name}: ${c.name}`}
+                              title={`${c.name} (out of ${num(c.max)})`}
+                              placeholder={`/${num(c.max)}`}
                               defaultValue={r.criteria_scores?.[k] ?? ""}
                               disabled={!can}
                             />
