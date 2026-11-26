@@ -9,6 +9,7 @@ from .. import assistant, auth, reports, scheduler, scoring
 from ..db import get_settings, row, rows
 from ..schemas import AskIn
 from .common import ApiError, Ctx, DbRouter, Depends, RawResponse, _int, _now, require, require_roles, signed_in
+from .modules import module_names
 from .schedule import _announcements_for
 
 router = DbRouter(tags=["insights"])
@@ -26,7 +27,7 @@ def meta(ctx: Ctx = Depends(signed_in)):
                      OR id IN (SELECT faculty_id FROM faculty_batches WHERE batch_id IN ({ids}))
                      OR id IN (SELECT mentor_id FROM batches WHERE id IN ({ids}) AND mentor_id IS NOT NULL))"""
     return {
-        "departments": [dict(d, subjects=_json_list(d.get("subjects"))) for d in rows(
+        "departments": [dict(d, subjects=module_names(ctx.conn, d["id"]) or _json_list(d.get("subjects"))) for d in rows(
             ctx.conn, "SELECT * FROM departments " + ("" if everyone else f"WHERE id IN ({dids}) ") + "ORDER BY name")],
         "batches": rows(ctx.conn, f"""SELECT b.*, d.name department_name, u.name mentor_name,
                         (SELECT COUNT(*) FROM enrollments e JOIN users su ON su.id=e.student_id WHERE su.active=1 AND e.batch_id=b.id) students

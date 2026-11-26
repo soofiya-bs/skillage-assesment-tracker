@@ -295,6 +295,11 @@ function ManageStaff() {
                                       {t.batch_name} · {t.subject}
                                     </span>
                                   ))}
+                                  {(s.modules || []).map((m: any) => (
+                                    <span className="tag mod-tag" key={"m" + m.id} title={m.department_name + " module"}>
+                                      Module: {m.name}
+                                    </span>
+                                  ))}
                                   <button className="sm ghost" onClick={() => open((c) => <TeacherModal close={c} facultyId={s.id} />, "sm")}>
                                     <Icon n="plus" />
                                   </button>
@@ -558,7 +563,7 @@ function ManageDepartments() {
                     <th className="num">Batches</th>
                     <th className="num">Students</th>
                     <th className="num">Staff</th>
-                    <th>Head &amp; subjects</th>
+                    <th>Head &amp; modules</th>
                     <th className="num">Actions</th>
                   </tr>
                 </thead>
@@ -588,7 +593,9 @@ function ManageDepartments() {
                           <td className="num">{st.length}</td>
                           <td>
                             {heads.length ? heads.join(", ") : <span className="warn-text">None</span>}
-                            <div className="small muted">{d.subjects?.length ? d.subjects.join(", ") : "No subjects set"}</div>
+                            <div className="small">
+                              <Link to={`/modules/${d.id}`}>{d.subjects?.length ? `${d.subjects.length} modules` : "Add modules"} →</Link>
+                            </div>
                           </td>
                           <td className="num">
                             <div className="acts">

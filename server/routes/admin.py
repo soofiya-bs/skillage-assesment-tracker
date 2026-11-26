@@ -15,6 +15,7 @@ from ..db import bump_version, get_settings, row, rows
 from ..schemas import (AdminPasswordIn, BatchIn, DepartmentIn, FacultyAssignIn, ImportIn, NewUserIn,
                        SettingsIn, UserUpdateIn, given)
 from .common import ApiError, Ctx, DbRouter, Depends, _int, require_roles
+from .modules import sync_modules
 
 router = DbRouter(tags=["admin"])
 
@@ -206,7 +207,12 @@ def admin_users(ctx: Ctx = Depends(require_roles(VIEWERS))):
     teach = rows(c, """SELECT fb.faculty_id, fb.batch_id, fb.subject, b.name batch_name FROM faculty_batches fb
                        JOIN batches b ON b.id=fb.batch_id ORDER BY b.name""")
     ment = rows(c, "SELECT id, name, mentor_id FROM batches WHERE mentor_id IS NOT NULL ORDER BY name")
+    mods = rows(c, """SELECT mf.faculty_id, dm.id, dm.name, d.name department_name FROM module_faculty mf
+                      JOIN department_modules dm ON dm.id = mf.module_id JOIN departments d ON d.id = dm.department_id
+                      ORDER BY d.name, dm.position, dm.id""")
     for s in staff:
+        s["modules"] = [{"id": m["id"], "name": m["name"], "department_name": m["department_name"]}
+                        for m in mods if m["faculty_id"] == s["id"]]
         s["teaches"] = [t for t in teach if t["faculty_id"] == s["id"]]
         s["mentoring"] = [{"id": b["id"], "name": b["name"]} for b in ment if b["mentor_id"] == s["id"]]
     return staff
@@ -375,8 +381,9 @@ def create_department(b: DepartmentIn, ctx: Ctx = Depends(require_roles(MANAGERS
         raise ApiError(400, "Name and short code are required.")
     if row(c, "SELECT 1 x FROM departments WHERE name = ? OR code = ?", (name, code)):
         raise ApiError(400, "A department with that name or code already exists.")
-    cur = c.execute("INSERT INTO departments(name, code, modes, subjects) VALUES (?,?,?,?)",
-                    (name, code, _clean_modes(b.modes), _dept_subjects(b.subjects)))
+    cur = c.execute("INSERT INTO departments(name, code, modes) VALUES (?,?,?)", (name, code, _clean_modes(b.modes)))
+    if _dept_subjects(b.subjects):
+        sync_modules(c, cur.lastrowid, json.loads(_dept_subjects(b.subjects)))
     if given(b, "head_ids"):
         _set_heads(c, cur.lastrowid, b.head_ids)
     c.commit()
@@ -385,12 +392,12 @@ def create_department(b: DepartmentIn, ctx: Ctx = Depends(require_roles(MANAGERS
 
 
 def _dept_subjects(v):
-    """The department's subject list as JSON (or None when it has none)."""
+    """The department's module names, cleaned, as JSON (or None when it has none)."""
     if v in (None, "", []):
         return None
     subs = _clean_subjects(v)
-    if len(subs) > 60 or any(len(x) > 80 for x in subs):
-        raise ApiError(400, "Use at most 60 subjects, each under 80 characters.")
+    if len(subs) > 100 or any(len(x) > 120 for x in subs):
+        raise ApiError(400, "Use at most 100 modules, each under 120 characters.")
     return json.dumps(subs)
 
 
@@ -451,8 +458,10 @@ def update_department(did: int, b: DepartmentIn, ctx: Ctx = Depends(require_role
     if not row(c, "SELECT 1 x FROM departments WHERE id = ?", (did,)):
         raise ApiError(404, "Department not found.")
     c.execute("UPDATE departments SET name = ?, code = ?, modes = ? WHERE id = ?", (name, code, modes, int(did)))
-    if given(b, "subjects"):
-        c.execute("UPDATE departments SET subjects = ? WHERE id = ?", (_dept_subjects(b.subjects), did))
+    if given(b, "subjects"):  # the department's modules: kept ones keep their faculty
+        subs = _dept_subjects(b.subjects)
+        sync_modules(c, did, json.loads(subs) if subs else [])
+        c.execute("UPDATE departments SET subjects = NULL WHERE id = ?", (did,))
     if given(b, "head_ids"):
         _set_heads(c, did, b.head_ids)
     c.commit()

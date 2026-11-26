@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages"}
+              "suggestions", "suggestion_messages", "department_modules"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -305,6 +305,18 @@ CREATE TABLE IF NOT EXISTS suggestion_messages (
     user_id BIGINT NOT NULL REFERENCES users(id), body TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (__NOW__));
 CREATE INDEX IF NOT EXISTS ix_sugg_msg ON suggestion_messages(suggestion_id);
+
+-- department modules (the syllabus), in order, and the faculty who manage each one
+CREATE TABLE IF NOT EXISTS department_modules (
+    id BIGSERIAL PRIMARY KEY, department_id BIGINT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE INDEX IF NOT EXISTS ix_modules_dept ON department_modules(department_id, position);
+CREATE TABLE IF NOT EXISTS module_faculty (
+    module_id BIGINT NOT NULL REFERENCES department_modules(id) ON DELETE CASCADE,
+    faculty_id BIGINT NOT NULL REFERENCES users(id),
+    PRIMARY KEY (module_id, faculty_id));
+CREATE INDEX IF NOT EXISTS ix_module_faculty ON module_faculty(faculty_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -578,6 +590,18 @@ CREATE TABLE IF NOT EXISTS suggestion_messages (
     user_id INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
 CREATE INDEX IF NOT EXISTS ix_sugg_msg ON suggestion_messages(suggestion_id);
+
+-- department modules (the syllabus), in order, and the faculty who manage each one
+CREATE TABLE IF NOT EXISTS department_modules (
+    id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_modules_dept ON department_modules(department_id, position);
+CREATE TABLE IF NOT EXISTS module_faculty (
+    module_id INTEGER NOT NULL REFERENCES department_modules(id) ON DELETE CASCADE,
+    faculty_id INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (module_id, faculty_id));
+CREATE INDEX IF NOT EXISTS ix_module_faculty ON module_faculty(faculty_id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);

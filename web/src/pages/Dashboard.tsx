@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useSession } from "../auth";
+import { MyModules } from "./Modules";
 import { Icon } from "../components/Icon";
 import { useModal } from "../components/overlay";
 import { Badge, EmptyState, Kpi, Loaded, RoleBadge, StudentLink } from "../components/ui";
@@ -106,6 +107,7 @@ function StaffDashboard({ d }: { d: any }) {
         <Kpi ic="gauge" l="Average score" v={num(st.avg_score)} />
         <Kpi ic="alert" l="Students at risk" v={st.at_risk} alert={st.at_risk > 0} />
       </div>
+      <MyModules />
       <div className="grid g3 mb">
         <Champ title={`Best student · ${institute}`} s={b.skillage} sub={b.skillage && b.skillage.department_name} />
         <Champ title="Best online student" s={b.online} />

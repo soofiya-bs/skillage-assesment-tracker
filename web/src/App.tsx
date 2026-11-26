@@ -22,6 +22,7 @@ import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { MyBatchesPage } from "./pages/MyBatches";
 import { DepartmentsPage } from "./pages/Departments";
 import { SuggestionPage, SuggestionsPage } from "./pages/Suggestions";
+import { ModulesPage } from "./pages/Modules";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 
@@ -39,6 +40,7 @@ const NAV: NavItem[] = [
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
   ["refer", "Refer & Earn", "gift", (a) => a.isSales],
+  ["modules", "Modules", "layers", (a) => a.user.role === "dept_head" && !!a.user.department_id],
   ["suggestions", "Suggestions", "spark", hasSuggestions],
   ["grievances", "Grievances", "alert", () => true],
   ["reports", "Reports", "chart", (a) => a.isStaff || a.isOps],
@@ -83,7 +85,7 @@ function Shell() {
         </Link>
         <nav className="nav">
           {NAV.filter((n) => n[3](s)).map((n) => (
-            <Link key={n[0]} to={"/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
+            <Link key={n[0]} to={n[0] === "modules" ? `/modules/${u.department_id}` : "/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
               <Icon n={n[2]} />
               <span>{n[1]}</span>
               {!!badge[n[0]] && (
@@ -125,6 +127,7 @@ function Shell() {
           <Route path="/refer" element={<ReferPage />} />
           <Route path="/departments" element={s.isOps ? <DepartmentsPage /> : <Navigate to={home} replace />} />
           <Route path="/my-batches" element={<MyBatchesPage />} />
+          <Route path="/modules/:id" element={<ModulesPage />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions/:id" element={hasSuggestions(s) ? <SuggestionPage /> : <Navigate to={home} replace />} />
           <Route path="/grievances" element={<GrievancesPage />} />

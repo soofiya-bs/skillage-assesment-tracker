@@ -176,6 +176,20 @@ class SuggestionStatusIn(Body):
     status: Text = None  # new | in_progress | done | declined
 
 
+class ModuleIn(Body):
+    name: Text = None
+    faculty_ids: Any = None  # who manages the module
+
+
+class ModuleUpdateIn(Body):
+    name: Text = None
+    faculty_ids: Any = None
+
+
+class ModuleOrderIn(Body):
+    ids: Any = None  # every module of the department, in the new order
+
+
 class AskIn(Body):
     question: Text = ""
 
@@ -236,7 +250,7 @@ class DepartmentIn(Body):
     name: Text = None
     code: Text = None
     modes: Any = "online,offline"  # "online,offline" or a list
-    subjects: Any = None  # the department's subjects; new batches start with them
+    subjects: Any = None  # the department's modules (names, in order); new batches start with them
     head_ids: Any = None  # the department heads (faculty / mentors chosen here become department heads)
 
 

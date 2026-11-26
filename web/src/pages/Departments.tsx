@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { useSession } from "../auth";
 import { Badge, EmptyState, Kpi, Loaded, Pager, RoleBadge, StatusBadge, StudentLink } from "../components/ui";
 import { api } from "../lib/api";
@@ -73,6 +74,11 @@ export function DepartmentsPage() {
                       </a>
                     ))}
                   </div>
+                  {!!dept && (
+                    <div className="mb">
+                      <Link to={`/modules/${dept}`}>View this department's modules and who manages them →</Link>
+                    </div>
+                  )}
                   {tab === "batches" && <BatchTable list={bs} />}
                   {tab === "staff" && <StaffTable list={st} />}
                   {tab === "students" && <StudentTable key={dept} dept={dept} />}
@@ -159,7 +165,9 @@ function StaffTable({ list }: { list: any[] }) {
                     <RoleBadge r={s.role} />
                   </td>
                   <td>{s.department_name || "–"}</td>
-                  <td className="small">{s.teaches.map((t: any) => `${t.batch_name} · ${t.subject}`).join(", ") || "–"}</td>
+                  <td className="small">
+                    {[...s.teaches.map((t: any) => `${t.batch_name} · ${t.subject}`), ...(s.modules || []).map((m: any) => `Module: ${m.name}`)].join(", ") || "–"}
+                  </td>
                   <td className="small">{s.mentoring.map((m: any) => m.name).join(", ") || "–"}</td>
                   <td className="small">
                     {s.email}

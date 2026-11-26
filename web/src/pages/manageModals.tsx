@@ -1,6 +1,7 @@
 // Forms used by the admin dashboard and the Manage pages (admin + academic head).
 import { FormEvent, ReactNode, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { useSession, useChanged } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
@@ -810,7 +811,7 @@ export function DeptModal({ d, close }: { d?: any; close: () => void }) {
   const { busy, onSubmit } = useAdminSubmit(async (v) => {
     v.modes = ["online", "offline"].filter((m) => modes.includes(m));
     if (!v.modes.length) return toast("Pick at least one mode.", "error");
-    v.subjects = subjects;
+    if (!d) v.subjects = subjects; // after that, modules are managed on the Modules page
     if (heads !== null) v.head_ids = heads;
     if (d) await put("/api/departments/" + d.id, v);
     else await post("/api/departments", v);
@@ -893,10 +894,27 @@ export function DeptModal({ d, close }: { d?: any; close: () => void }) {
           </div>
         </div>
         <div className="field">
-          <label>Subjects</label>
-          <SubjectChips value={subjects} onChange={setSubjects} suggest={used} />
+          <label>Modules</label>
+          {d ? (
+            <div>
+              {subjects.length ? (
+                <ol className="mod-list">
+                  {subjects.map((x) => (
+                    <li key={x}>{x}</li>
+                  ))}
+                </ol>
+              ) : (
+                <span className="muted">No modules yet.</span>
+              )}
+              <Link to={`/modules/${d.id}`} onClick={close}>
+                Add, edit or assign faculty to modules →
+              </Link>
+            </div>
+          ) : (
+            <SubjectChips value={subjects} onChange={setSubjects} suggest={used} />
+          )}
           <div className="small muted" style={{ marginTop: 4 }}>
-            New batches in this department start with these subjects (you can still change them per batch).
+            The department's syllabus. New batches in this department start with these modules as their subjects.
           </div>
         </div>
         <Actions close={close} busy={busy}>

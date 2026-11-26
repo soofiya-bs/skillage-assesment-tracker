@@ -519,3 +519,12 @@ th.crit-h { min-width: 90px; max-width: 140px; white-space: normal; line-height:
 .grade-wrap tbody td:first-child { z-index: 1; min-width: 150px; }
 .grade-wrap thead th:first-child { z-index: 3; background: var(--panel-2); }
 .grade-wrap tbody tr:hover td:first-child { background: var(--panel-2); }
+
+/* department modules */
+td.mod-n { white-space: nowrap; color: var(--muted); font-weight: 600; width: 1%; }
+.mod-add { gap: 8px; margin-top: 14px; }
+.mod-add input { max-width: 420px; }
+.tag.mod-tag { background: var(--teal-soft); color: var(--teal-2); }
+ol.mod-list { margin: 0 0 6px 18px; padding: 0; columns: 2; column-gap: 24px; font-size: 13px; }
+@media (max-width: 560px) { ol.mod-list { columns: 1; } }
+.mod-acts { flex-wrap: nowrap; white-space: nowrap; justify-content: flex-end; }
