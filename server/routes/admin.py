@@ -243,10 +243,11 @@ def create_user(b: NewUserIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
                                                          (b.phone or "").strip() or None)).lastrowid
             # optional first teaching assignment for faculty / mentors
             if role in ("faculty", "mentor") and b.batch_id and (b.subject or "").strip():
-                _batch(c, b.batch_id)
-                _require_batch_subject(c, _int(b.batch_id), b.subject.strip())
+                batch = _batch(c, b.batch_id)
+                subject = _teach_subject(c, batch, b.subject.strip())
                 c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)",
-                          (uid, _int(b.batch_id), b.subject.strip()))
+                          (uid, batch["id"], subject))
+                _link_module(c, batch, subject, uid)
             c.execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (uid,))
             res = {"id": uid, "email": email, "password": pw, "generated": not (b.password or "").strip()}
         c.commit()
@@ -516,9 +517,25 @@ def _clean_subjects(v):
     return out
 
 
-def _require_batch_subject(c, bid, subject):
-    if not row(c, "SELECT 1 x FROM batch_subjects WHERE batch_id = ? AND subject = ?", (bid, subject)):
-        raise ApiError(400, f"{subject} is not a subject of this batch. Add it to the batch first.")
+def _teach_subject(c, batch, subject):
+    """The subject a teacher is given in a batch: one of the batch's subjects, or a module of the batch's
+    department (which is then added to the batch's subjects). Returns the subject's exact name."""
+    if row(c, "SELECT 1 x FROM batch_subjects WHERE batch_id = ? AND subject = ?", (batch["id"], subject)):
+        return subject
+    m = row(c, "SELECT name FROM department_modules WHERE department_id = ? AND lower(name) = lower(?)",
+            (batch["department_id"], subject))
+    if not m:
+        raise ApiError(400, f"{subject} is not a subject of this batch or a module of its department.")
+    c.execute("INSERT OR IGNORE INTO batch_subjects(batch_id, subject) VALUES (?,?)", (batch["id"], m["name"]))
+    return m["name"]
+
+
+def _link_module(c, batch, subject, faculty_id):
+    """Teaching a subject that is one of the department's modules makes the teacher one of that module's faculty."""
+    m = row(c, "SELECT id FROM department_modules WHERE department_id = ? AND lower(name) = lower(?)",
+            (batch["department_id"], subject))
+    if m:
+        c.execute("INSERT OR IGNORE INTO module_faculty(module_id, faculty_id) VALUES (?,?)", (m["id"], faculty_id))
 
 
 def _batch_fields(c, b: BatchIn, partial=False):
@@ -620,12 +637,13 @@ def assign_faculty(bid: int, b: FacultyAssignIn, ctx: Ctx = Depends(require_role
         raise ApiError(400, "Choose an active faculty member.")
     if not subject:
         raise ApiError(400, "Subject is required.")
-    _require_batch_subject(c, batch["id"], subject)
+    subject = _teach_subject(c, batch, subject)
     if row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id=? AND batch_id=? AND subject=?",
            (f["id"], batch["id"], subject)):
         raise ApiError(400, "This teacher already teaches that subject in this batch.")
     c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)",
               (f["id"], batch["id"], subject))
+    _link_module(c, batch, subject, f["id"])
     c.commit()
     bump_version()
     return {"ok": True}

@@ -53,6 +53,45 @@ const MentorOptions = ({ meta }: { meta: Meta }) => (
 const subjectsOf = (meta: Meta, bid: unknown) => meta.batch_subjects.filter((x) => String(x.batch_id) === String(bid)).map((x) => x.subject);
 const teacherOf = (meta: Meta, bid: unknown, subject: string) =>
   meta.faculty_batches.filter((x) => String(x.batch_id) === String(bid) && x.subject === subject).map((x) => x.faculty_name);
+// the subjects a teacher can be given in a batch: its own subjects, then its department's modules
+function subjectChoices(meta: Meta, bid: unknown) {
+  const subs = subjectsOf(meta, bid);
+  const b = meta.batches.find((x) => String(x.id) === String(bid));
+  const dept = b ? meta.departments.find((d) => d.id === b.department_id) : undefined;
+  const modules = (dept?.subjects || []).map((name, i) => ({ name, n: i + 1 }));
+  const lower = subs.map((x) => x.toLowerCase());
+  return { subs, modules: modules.filter((m) => !lower.includes(m.name.toLowerCase())), all: modules, dept: dept?.name || "" };
+}
+function SubjectOptions({ meta, batch }: { meta: Meta; batch: string }) {
+  const { subs, modules, all, dept } = subjectChoices(meta, batch);
+  const label = (x: string) => {
+    const m = all.find((y) => y.name.toLowerCase() === x.toLowerCase());
+    const t = teacherOf(meta, batch, x);
+    return (m ? `Module ${m.n}: ` : "") + x + (t.length ? " · " + t.join(", ") : " · no teacher yet");
+  };
+  return (
+    <>
+      {subs.length > 0 && (
+        <optgroup label="Batch subjects">
+          {subs.map((x) => (
+            <option key={x} value={x}>
+              {label(x)}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {modules.length > 0 && (
+        <optgroup label={`Modules of ${dept}`}>
+          {modules.map((m) => (
+            <option key={m.name} value={m.name}>
+              Module {m.n}: {m.name}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
+}
 const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 
 // shared submit wrapper for admin forms: busy spinner + error toast
@@ -222,7 +261,7 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
   const roles = ["faculty", "mentor", "dept_head", "academic_head", "sales_head", "operations"].concat(user.role === "admin" ? ["admin"] : []);
   const [role, setRole] = useState<string>(u?.role || presetRole);
   const [batch, setBatch] = useState("");
-  const subjects = subjectsOf(meta, batch);
+  const choices = subjectChoices(meta, batch);
   const { busy, onSubmit } = useAdminSubmit(async (v) => {
     if (edit) {
       await put("/api/users/" + u.id, v);
@@ -290,20 +329,17 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
                     <select name="subject" key={batch}>
                       {!batch ? (
                         <option value="">Choose a batch first</option>
-                      ) : subjects.length ? (
-                        subjects.map((x) => {
-                          const t = teacherOf(meta, batch, x);
-                          return (
-                            <option key={x} value={x}>
-                              {x}
-                              {t.length ? " · " + t.join(", ") : " · no teacher yet"}
-                            </option>
-                          );
-                        })
+                      ) : choices.subs.length || choices.modules.length ? (
+                        <SubjectOptions meta={meta} batch={batch} />
                       ) : (
-                        <option value="">No subjects in this batch</option>
+                        <option value="">No subjects or modules for this batch</option>
                       )}
                     </select>
+                    {!!batch && choices.modules.length > 0 && (
+                      <div className="small muted" style={{ marginTop: 4 }}>
+                        Choosing a module adds it to the batch and makes this person one of its module faculty.
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -668,8 +704,9 @@ export function TeacherModal({ batchId, facultyId, subject, close }: { batchId?:
   const after = useAfterChange();
   const [batch, setBatch] = useState<string>(str(batchId || meta.batches[0]?.id || ""));
   const [wanted, setWanted] = useState<string | null | undefined>(subject);
-  const list = subjectsOf(meta, batch);
-  const openSubj = list.filter((x) => !teacherOf(meta, batch, x).length);
+  const choices = subjectChoices(meta, batch);
+  const list = [...choices.subs, ...choices.modules.map((m) => m.name)];
+  const openSubj = choices.subs.filter((x) => !teacherOf(meta, batch, x).length);
   const pick = wanted && list.includes(wanted) ? wanted : openSubj[0] || list[0];
   const { busy, onSubmit } = useAdminSubmit(async (v) => {
     await post(`/api/batches/${v.batch_id}/faculty`, v);
@@ -699,22 +736,14 @@ export function TeacherModal({ batchId, facultyId, subject, close }: { batchId?:
         <div className="field">
           <label>Subject</label>
           <select name="subject" required key={batch} defaultValue={pick}>
-            {list.length ? (
-              list.map((x) => {
-                const t = teacherOf(meta, batch, x);
-                return (
-                  <option key={x} value={x}>
-                    {x}
-                    {t.length ? " · " + t.join(", ") : " · no teacher yet"}
-                  </option>
-                );
-              })
-            ) : (
-              <option value="">This batch has no subjects yet</option>
-            )}
+            {list.length ? <SubjectOptions meta={meta} batch={batch} /> : <option value="">This batch has no subjects or modules yet</option>}
           </select>
           <div className="small muted" style={{ marginTop: 4 }}>
-            {list.length ? "Subjects come from the batch. Edit the batch to add more." : <span className="warn-text">Edit the batch and add its subjects first.</span>}
+            {list.length ? (
+              "The batch's subjects, then its department's modules. Choosing a module adds it to the batch."
+            ) : (
+              <span className="warn-text">Edit the batch to add subjects, or add modules to its department.</span>
+            )}
           </div>
         </div>
         <div className="field">
