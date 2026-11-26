@@ -1,4 +1,5 @@
 """Dashboards, rankings, reports, student profiles and the voice assistant."""
+import json
 import os
 from datetime import datetime, timedelta
 
@@ -25,8 +26,8 @@ def meta(ctx: Ctx = Depends(signed_in)):
                      OR id IN (SELECT faculty_id FROM faculty_batches WHERE batch_id IN ({ids}))
                      OR id IN (SELECT mentor_id FROM batches WHERE id IN ({ids}) AND mentor_id IS NOT NULL))"""
     return {
-        "departments": rows(ctx.conn, "SELECT * FROM departments " + ("" if everyone else f"WHERE id IN ({dids}) ")
-                            + "ORDER BY name"),
+        "departments": [dict(d, subjects=_json_list(d.get("subjects"))) for d in rows(
+            ctx.conn, "SELECT * FROM departments " + ("" if everyone else f"WHERE id IN ({dids}) ") + "ORDER BY name")],
         "batches": rows(ctx.conn, f"""SELECT b.*, d.name department_name, u.name mentor_name,
                         (SELECT COUNT(*) FROM enrollments e JOIN users su ON su.id=e.student_id WHERE su.active=1 AND e.batch_id=b.id) students
                         FROM batches b JOIN departments d ON d.id=b.department_id
@@ -45,6 +46,14 @@ def meta(ctx: Ctx = Depends(signed_in)):
 
 
 # ================================================================ dashboard
+def _json_list(v):
+    try:
+        out = json.loads(v) if v else []
+    except ValueError:
+        return []
+    return out if isinstance(out, list) else []
+
+
 @router.get("/api/dashboard")
 def dashboard(ctx: Ctx = Depends(signed_in)):
     c, u = ctx.conn, ctx.user

@@ -87,7 +87,7 @@ The **admin dashboard** is the control room. Its quick actions add students (one
 
 **Manage** (admin and academic head) has four tabs: Students, Faculty & staff, Batches and Departments. Use them to edit, move a student to another batch, reset passwords and deactivate people. Deactivated people can't sign in, and students drop out of rankings, but their history is kept. Only an empty batch or department can be deleted.
 
-**Departments** each have a set of allowed batch modes. The demo data has Digital Marketing (online and offline), Business Administration and Hospital Management (online and offline) and Accounting (offline only). A batch can only use its department's modes, and a mode can't be removed while a batch still uses it.
+**Departments** each have a set of allowed batch modes, a **department head** and a list of **subjects**, all set in the department's Add / Edit form. Choosing a faculty member or mentor as head makes them a department head (someone who mentors a batch must hand it over first); a head who is removed there becomes faculty in the same department. New batches start with the department's subjects, which can still be changed per batch. The demo data has Digital Marketing (online and offline), Business Administration and Hospital Management (online and offline) and Accounting (offline only). A batch can only use its department's modes, and a mode can't be removed while a batch still uses it.
 
 **Department heads** see only their own department: its batches, faculty, students, tasks, timetable (plus institute-wide events), reports, and announcements that are general or for their department.
 

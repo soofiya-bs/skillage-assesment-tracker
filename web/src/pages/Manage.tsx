@@ -558,7 +558,7 @@ function ManageDepartments() {
                     <th className="num">Batches</th>
                     <th className="num">Students</th>
                     <th className="num">Staff</th>
-                    <th>Head</th>
+                    <th>Head &amp; subjects</th>
                     <th className="num">Actions</th>
                   </tr>
                 </thead>
@@ -567,7 +567,7 @@ function ManageDepartments() {
                     meta.departments.map((d) => {
                       const bs = batches.filter((b) => b.department_id === d.id),
                         st = staff.filter((s) => s.department_id === d.id && s.active);
-                      const headU = st.find((s) => s.role === "dept_head");
+                      const heads = st.filter((s) => s.role === "dept_head").map((s) => s.name);
                       return (
                         <tr key={d.id}>
                           <td>
@@ -586,10 +586,13 @@ function ManageDepartments() {
                           <td className="num">{bs.length}</td>
                           <td className="num">{bs.reduce((a, b) => a + b.students, 0)}</td>
                           <td className="num">{st.length}</td>
-                          <td>{headU ? headU.name : <span className="warn-text">None</span>}</td>
+                          <td>
+                            {heads.length ? heads.join(", ") : <span className="warn-text">None</span>}
+                            <div className="small muted">{d.subjects?.length ? d.subjects.join(", ") : "No subjects set"}</div>
+                          </td>
                           <td className="num">
                             <div className="acts">
-                              <button className="sm" onClick={() => open((c) => <DeptModal close={c} d={d} />, "sm")}>
+                              <button className="sm" onClick={() => open((c) => <DeptModal close={c} d={d} />)}>
                                 Edit
                               </button>
                               {!(bs.length || st.length) && (

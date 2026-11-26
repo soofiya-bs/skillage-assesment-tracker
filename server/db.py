@@ -187,8 +187,10 @@ CREATE OR REPLACE AGGREGATE sum(boolean) (SFUNC = sk_bool_add, STYPE = bigint, I
 
 CREATE TABLE IF NOT EXISTS departments (
     id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE,
-    modes TEXT NOT NULL DEFAULT 'online,offline');
+    modes TEXT NOT NULL DEFAULT 'online,offline', subjects TEXT);
 ALTER TABLE departments ADD COLUMN IF NOT EXISTS modes TEXT NOT NULL DEFAULT 'online,offline';
+-- the department's subjects (added later): JSON list; new batches start with them
+ALTER TABLE departments ADD COLUMN IF NOT EXISTS subjects TEXT;
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
@@ -364,7 +366,8 @@ CREATE TABLE IF NOT EXISTS departments (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
     code        TEXT NOT NULL UNIQUE,
-    modes       TEXT NOT NULL DEFAULT 'online,offline'   -- batch modes this department runs
+    modes       TEXT NOT NULL DEFAULT 'online,offline',  -- batch modes this department runs
+    subjects    TEXT            -- the department's subjects (JSON list); new batches start with them
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -801,6 +804,8 @@ def init_db(conn=None):
         dcols = {r[1] for r in conn.execute("PRAGMA table_info(departments)")}
         if "modes" not in dcols:
             conn.execute("ALTER TABLE departments ADD COLUMN modes TEXT NOT NULL DEFAULT 'online,offline'")
+        if "subjects" not in dcols:
+            conn.execute("ALTER TABLE departments ADD COLUMN subjects TEXT")
         ucols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
         if "must_change_password" not in ucols:
             conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")

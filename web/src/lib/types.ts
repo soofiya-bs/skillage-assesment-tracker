@@ -29,6 +29,7 @@ export interface Department {
   name: string;
   code: string;
   modes?: string | null;
+  subjects?: string[]; // the department's subjects; new batches start with them
 }
 
 export interface StaffLite {

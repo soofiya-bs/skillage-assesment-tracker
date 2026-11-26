@@ -1,10 +1,11 @@
 // Forms used by the admin dashboard and the Manage pages (admin + academic head).
 import { FormEvent, ReactNode, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useSession, useChanged } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
 import { BusyButton, useBusy } from "../components/ui";
-import { del, formData, post, put } from "../lib/api";
+import { api, del, formData, post, put } from "../lib/api";
 import { BATCH_TYPES, cls, DAYS, daysOf, ROLE_LABEL, TIMING_LABEL } from "../lib/format";
 import { Meta } from "../lib/types";
 
@@ -326,8 +327,10 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
   const [busy, run] = useBusy();
   const edit = !!b;
   const [days, setDays] = useState<number[]>(edit ? daysOf(b.class_days) : [0, 1, 2, 3, 4]);
-  const [subjects, setSubjects] = useState<string[]>(edit ? (b.subjects ? b.subjects.map((x: any) => x.subject) : subjectsOf(meta, b.id)) : []);
+  const deptSubjects = (id: string) => meta.departments.find((x) => String(x.id) === id)?.subjects || [];
   const [dept, setDept] = useState<string>(str(b?.department_id || meta.departments[0]?.id || ""));
+  // a new batch starts with its department's subjects
+  const [subjects, setSubjects] = useState<string[]>(edit ? (b.subjects ? b.subjects.map((x: any) => x.subject) : subjectsOf(meta, b.id)) : deptSubjects(dept));
   const [mode, setModeRaw] = useState<string>(b?.mode || "offline");
   const [timing, setTiming] = useState<string>(b?.timing || "full_day");
   // teachers per subject, edited here and saved with the batch
@@ -348,7 +351,7 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
   const effMode = okModes.includes(mode) ? mode : okModes[0];
   const sugg = useMemo(() => {
     const same = meta.batches.filter((x) => String(x.department_id) === dept).map((x) => x.id);
-    return [...new Set(meta.batch_subjects.filter((x) => same.includes(x.batch_id)).map((x) => x.subject))];
+    return [...new Set([...deptSubjects(dept), ...meta.batch_subjects.filter((x) => same.includes(x.batch_id)).map((x) => x.subject)])];
   }, [meta, dept]);
 
   const addSubj = (list = subjects): string[] => {
@@ -420,7 +423,16 @@ export function BatchModal({ b, close }: { b?: any; close: () => void }) {
           </div>
           <div className="field">
             <label>Department</label>
-            <select name="department_id" required value={dept} onChange={(e) => setDept(e.target.value)}>
+            <select
+              name="department_id"
+              required
+              value={dept}
+              onChange={(e) => {
+                // a new batch's subjects follow the department, unless they were already changed by hand
+                if (!edit && subjects.join("|") === deptSubjects(dept).join("|")) setSubjects(deptSubjects(e.target.value));
+                setDept(e.target.value);
+              }}
+            >
               <DeptOptions meta={meta} />
             </select>
           </div>
@@ -724,18 +736,90 @@ export function TeacherModal({ batchId, facultyId, subject, close }: { batchId?:
 }
 
 // ------------------------------------------------------------------ department
+/** Subjects typed as chips: Enter or comma adds one. */
+function SubjectChips({ value, onChange, suggest = [] }: { value: string[]; onChange: (v: string[]) => void; suggest?: string[] }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const add = () => {
+    const el = ref.current!;
+    const next = [...value];
+    el.value
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .forEach((x) => {
+        if (!next.some((y) => y.toLowerCase() === x.toLowerCase())) next.push(x);
+      });
+    el.value = "";
+    onChange(next);
+    return next;
+  };
+  return (
+    <>
+      <div className="chipin" onClick={() => ref.current?.focus()}>
+        <span>
+          {value.map((x, k) => (
+            <span className="chip-tag" key={x}>
+              {x}
+              <button type="button" aria-label={`Remove ${x}`} onClick={() => onChange(value.filter((_, j) => j !== k))}>
+                <Icon n="x" />
+              </button>
+            </span>
+          ))}
+        </span>
+        <input
+          ref={ref}
+          list="deptSubjSug"
+          placeholder="Type a subject and press Enter"
+          aria-label="Add a subject"
+          onBlur={add}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === ",") {
+              e.preventDefault();
+              add();
+            }
+          }}
+        />
+      </div>
+      <datalist id="deptSubjSug">
+        {suggest.filter((x) => !value.includes(x)).map((x) => (
+          <option key={x} value={x} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+
 export function DeptModal({ d, close }: { d?: any; close: () => void }) {
+  const { meta } = useSession();
   const toast = useToast();
   const after = useAfterChange();
   const [modes, setModes] = useState<string[]>(String(d?.modes || "online,offline").split(","));
+  const [subjects, setSubjects] = useState<string[]>(d?.subjects || []);
+  const sq = useQuery({ queryKey: ["admin-staff"], queryFn: () => api<any[]>("/api/admin/users?kind=staff") });
+  const staff: any[] = sq.data || [];
+  const current = useMemo(() => (d ? staff.filter((s) => s.active && s.role === "dept_head" && s.department_id === d.id).map((s) => s.id) : []), [staff, d]);
+  const [heads, setHeads] = useState<number[] | null>(null); // null = not changed yet
+  const chosen = heads ?? current;
+  const person = (id: number) => staff.find((s) => s.id === id);
+  const deptName = (id: number) => meta.departments.find((x) => x.id === id)?.name || "another department";
+  // subjects already used by this department's batches, offered as suggestions
+  const used = useMemo(() => {
+    const ids = new Set(meta.batches.filter((b) => d && b.department_id === d.id).map((b) => b.id));
+    return [...new Set(meta.batch_subjects.filter((x) => ids.has(x.batch_id)).map((x) => x.subject))].sort();
+  }, [meta, d]);
   const { busy, onSubmit } = useAdminSubmit(async (v) => {
     v.modes = ["online", "offline"].filter((m) => modes.includes(m));
     if (!v.modes.length) return toast("Pick at least one mode.", "error");
+    v.subjects = subjects;
+    if (heads !== null) v.head_ids = heads;
     if (d) await put("/api/departments/" + d.id, v);
     else await post("/api/departments", v);
     close();
     after(d ? "Department updated" : `${v.name} added`);
   });
+  const options = staff
+    .filter((s) => s.active && ["dept_head", "faculty", "mentor"].includes(s.role) && !chosen.includes(s.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
       <h2>{d ? "Edit department" : "Add department"}</h2>
@@ -760,6 +844,59 @@ export function DeptModal({ d, close }: { d?: any; close: () => void }) {
           </div>
           <div className="small muted" style={{ marginTop: 4 }}>
             New batches in this department can only use these modes.
+          </div>
+        </div>
+        <div className="field">
+          <label>Department head</label>
+          <div className="tags" style={{ maxWidth: "none" }}>
+            {chosen.map((id) => {
+              const p = person(id);
+              const was = current.includes(id);
+              return (
+                <span className="chip-tag" key={id}>
+                  {p ? p.name : "…"}
+                  {p && !was && p.role !== "dept_head" && <span className="small muted">&nbsp;(becomes department head)</span>}
+                  {p && !was && p.role === "dept_head" && p.department_id && <span className="small muted">&nbsp;(moves from {deptName(p.department_id)})</span>}
+                  <button type="button" aria-label={`Remove ${p ? p.name : "head"}`} onClick={() => setHeads(chosen.filter((x) => x !== id))}>
+                    <Icon n="x" />
+                  </button>
+                </span>
+              );
+            })}
+            <select
+              value=""
+              aria-label="Add a department head"
+              style={{ width: "auto" }}
+              disabled={sq.isLoading}
+              onChange={(e) => e.target.value && setHeads([...chosen, Number(e.target.value)])}
+            >
+              <option value="">{chosen.length ? "+ Add another head" : "Choose the head"}</option>
+              {options.map((s) => (
+                <option key={s.id} value={s.id} disabled={s.mentoring.length > 0}>
+                  {s.name} ({s.role === "dept_head" ? "head of " + deptName(s.department_id) : s.role === "mentor" ? "mentor" : "faculty"}
+                  {s.mentoring.length ? ", mentors a batch" : ""})
+                </option>
+              ))}
+            </select>
+          </div>
+          {current.filter((id) => !chosen.includes(id)).length > 0 && (
+            <div className="warnbox" style={{ marginTop: 6 }}>
+              {current
+                .filter((id) => !chosen.includes(id))
+                .map((id) => person(id)?.name)
+                .join(", ")}{" "}
+              will no longer be department head and becomes faculty in this department.
+            </div>
+          )}
+          <div className="small muted" style={{ marginTop: 4 }}>
+            The head sees everything in this department and receives its suggestions. A faculty member or mentor chosen here becomes department head.
+          </div>
+        </div>
+        <div className="field">
+          <label>Subjects</label>
+          <SubjectChips value={subjects} onChange={setSubjects} suggest={used} />
+          <div className="small muted" style={{ marginTop: 4 }}>
+            New batches in this department start with these subjects (you can still change them per batch).
           </div>
         </div>
         <Actions close={close} busy={busy}>

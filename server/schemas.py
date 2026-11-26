@@ -236,6 +236,8 @@ class DepartmentIn(Body):
     name: Text = None
     code: Text = None
     modes: Any = "online,offline"  # "online,offline" or a list
+    subjects: Any = None  # the department's subjects; new batches start with them
+    head_ids: Any = None  # the department heads (faculty / mentors chosen here become department heads)
 
 
 class BatchIn(Body):

@@ -5,6 +5,7 @@ dashboards, rankings and reports pick it up at once.
 """
 import csv
 import io
+import json
 import re
 import secrets
 from datetime import datetime
@@ -374,11 +375,48 @@ def create_department(b: DepartmentIn, ctx: Ctx = Depends(require_roles(MANAGERS
         raise ApiError(400, "Name and short code are required.")
     if row(c, "SELECT 1 x FROM departments WHERE name = ? OR code = ?", (name, code)):
         raise ApiError(400, "A department with that name or code already exists.")
-    cur = c.execute("INSERT INTO departments(name, code, modes) VALUES (?,?,?)",
-                    (name, code, _clean_modes(b.modes)))
+    cur = c.execute("INSERT INTO departments(name, code, modes, subjects) VALUES (?,?,?,?)",
+                    (name, code, _clean_modes(b.modes), _dept_subjects(b.subjects)))
+    if given(b, "head_ids"):
+        _set_heads(c, cur.lastrowid, b.head_ids)
     c.commit()
     bump_version()
     return {"id": cur.lastrowid}
+
+
+def _dept_subjects(v):
+    """The department's subject list as JSON (or None when it has none)."""
+    if v in (None, "", []):
+        return None
+    subs = _clean_subjects(v)
+    if len(subs) > 60 or any(len(x) > 80 for x in subs):
+        raise ApiError(400, "Use at most 60 subjects, each under 80 characters.")
+    return json.dumps(subs)
+
+
+def _set_heads(c, did, head_ids):
+    """Make exactly these people the department's heads.
+    A faculty member or mentor chosen here becomes a department head; a department head from another
+    department moves here; a head who is taken off becomes faculty (in the same department)."""
+    if head_ids in (None, ""):
+        head_ids = []
+    if not isinstance(head_ids, list):
+        raise ApiError(400, "Choose the department heads from the list.")
+    wanted = []
+    for x in head_ids:
+        i = _int(x)
+        if i is not None and i not in wanted:
+            wanted.append(i)
+    for uid in wanted:
+        u = row(c, "SELECT id, name, role, active, department_id FROM users WHERE id = ?", (uid,))
+        if not u or not u["active"] or u["role"] not in ("dept_head", "faculty", "mentor"):
+            raise ApiError(400, "A department head must be an active department head, faculty member or mentor.")
+        if u["role"] in ("faculty", "mentor") and row(c, "SELECT 1 x FROM batches WHERE mentor_id = ?", (uid,)):
+            raise ApiError(400, f"{u['name']} mentors a batch. Give that batch another mentor first.")
+        c.execute("UPDATE users SET role = 'dept_head', department_id = ? WHERE id = ?", (did, uid))
+    for u in rows(c, "SELECT id FROM users WHERE role = 'dept_head' AND department_id = ? AND active = 1", (did,)):
+        if u["id"] not in wanted:
+            c.execute("UPDATE users SET role = 'faculty' WHERE id = ?", (u["id"],))
 
 
 def _clean_modes(v):
@@ -410,7 +448,13 @@ def update_department(did: int, b: DepartmentIn, ctx: Ctx = Depends(require_role
                 ",".join("?" * len(modes.split(","))) + ") LIMIT 1", (int(did), *modes.split(",")))
     if clash:
         raise ApiError(400, f"{clash['name']} is an {clash['mode']} batch. Change or remove it before dropping that mode.")
+    if not row(c, "SELECT 1 x FROM departments WHERE id = ?", (did,)):
+        raise ApiError(404, "Department not found.")
     c.execute("UPDATE departments SET name = ?, code = ?, modes = ? WHERE id = ?", (name, code, modes, int(did)))
+    if given(b, "subjects"):
+        c.execute("UPDATE departments SET subjects = ? WHERE id = ?", (_dept_subjects(b.subjects), did))
+    if given(b, "head_ids"):
+        _set_heads(c, did, b.head_ids)
     c.commit()
     bump_version()
     return {"ok": True}
