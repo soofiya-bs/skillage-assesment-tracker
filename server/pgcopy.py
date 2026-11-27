@@ -22,7 +22,8 @@ from .auth import hash_password
 TABLES = ["departments", "users", "batches", "batch_subjects", "enrollments", "faculty_batches", "tasks",
           "submissions", "events", "announcements", "settings", "assistant_log", "referrals",
           "grievances", "grievance_messages", "suggestions", "suggestion_messages",
-          "department_modules", "module_faculty", "user_departments"]
+          "department_modules", "module_faculty", "user_departments",
+          "batch_groups", "group_members"]
 SERIAL_TABLES = [t for t in TABLES if t in db._ID_TABLES]
 
 

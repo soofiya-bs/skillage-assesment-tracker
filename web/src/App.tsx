@@ -20,6 +20,7 @@ import { ReferPage } from "./pages/Refer";
 import { LeadsPage } from "./pages/Leads";
 import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { MyBatchesPage } from "./pages/MyBatches";
+import { GroupsPage } from "./pages/Groups";
 import { DepartmentsPage } from "./pages/Departments";
 import { SuggestionPage, SuggestionsPage } from "./pages/Suggestions";
 import { ModulesIndex, ModulesPage, MyModulesPage } from "./pages/Modules";
@@ -142,6 +143,7 @@ function Shell() {
           <Route path="/my-modules" element={<MyModulesPage />} />
           <Route path="/department/:id" element={<DepartmentOverviewPage />} />
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
+          <Route path="/batch/:id/groups" element={<GroupsPage />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions/:id" element={hasSuggestions(s) ? <SuggestionPage /> : <Navigate to={home} replace />} />
           <Route path="/grievances" element={<GrievancesPage />} />

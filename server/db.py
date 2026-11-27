@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -242,6 +242,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     assigned_on TEXT NOT NULL, due_date TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__), criteria TEXT);
 -- evaluation criteria (added later): JSON [{"name": ..., "max": ...}], per-criterion marks on submissions
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS criteria TEXT;
+-- group-wise evaluation (added later): one mark per group, given to every member
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS group_wise INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS submissions (
     id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     student_id BIGINT NOT NULL REFERENCES users(id), content TEXT, link TEXT, submitted_at TEXT,
@@ -324,6 +326,18 @@ CREATE TABLE IF NOT EXISTS user_departments (
     department_id BIGINT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
     PRIMARY KEY (user_id, department_id));
 CREATE INDEX IF NOT EXISTS ix_user_departments ON user_departments(department_id);
+
+-- class groups: the batch mentor splits the class into named groups, each with a leader
+CREATE TABLE IF NOT EXISTS batch_groups (
+    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, leader_id BIGINT REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE INDEX IF NOT EXISTS ix_groups_batch ON batch_groups(batch_id);
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id BIGINT NOT NULL REFERENCES batch_groups(id) ON DELETE CASCADE,
+    student_id BIGINT NOT NULL REFERENCES users(id),
+    PRIMARY KEY (group_id, student_id));
+CREATE INDEX IF NOT EXISTS ix_group_members ON group_members(student_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -467,7 +481,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     assigned_on TEXT NOT NULL,
     due_date    TEXT,
     created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    criteria    TEXT            -- optional evaluation criteria: JSON [{"name": ..., "max": ...}]
+    criteria    TEXT,           -- optional evaluation criteria: JSON [{"name": ..., "max": ...}]
+    group_wise  INTEGER NOT NULL DEFAULT 0  -- 1 = graded per group (every member gets the group's mark)
 );
 
 -- For assignments: a row appears when the student submits.
@@ -616,6 +631,18 @@ CREATE TABLE IF NOT EXISTS user_departments (
     department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
     PRIMARY KEY (user_id, department_id));
 CREATE INDEX IF NOT EXISTS ix_user_departments ON user_departments(department_id);
+
+-- class groups: the batch mentor splits the class into named groups, each with a leader
+CREATE TABLE IF NOT EXISTS batch_groups (
+    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, leader_id INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_groups_batch ON batch_groups(batch_id);
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id INTEGER NOT NULL REFERENCES batch_groups(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (group_id, student_id));
+CREATE INDEX IF NOT EXISTS ix_group_members ON group_members(student_id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);
@@ -839,6 +866,9 @@ def init_db(conn=None):
             tcols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
             if tcols and col not in tcols:  # (a table that doesn't exist yet is created below with the column)
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+        tcols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+        if tcols and "group_wise" not in tcols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN group_wise INTEGER NOT NULL DEFAULT 0")
         dcols = {r[1] for r in conn.execute("PRAGMA table_info(departments)")}
         if "modes" not in dcols:
             conn.execute("ALTER TABLE departments ADD COLUMN modes TEXT NOT NULL DEFAULT 'online,offline'")

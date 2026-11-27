@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { MyGroupCard } from "./Groups";
 import { Link } from "react-router-dom";
 import { useSession } from "../auth";
 import { Icon } from "../components/Icon";
@@ -193,6 +194,7 @@ function StudentDashboard({ d }: { d: any }) {
       <div className="grid g-21">
         <div className="grid" style={{ alignContent: "start" }}>
           <ProfileCard m={m} />
+          <MyGroupCard />
           <div className="card">
             <div className="card-h">
               <h2>

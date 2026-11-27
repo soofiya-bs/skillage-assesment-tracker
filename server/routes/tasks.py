@@ -5,6 +5,7 @@ from .. import auth
 from ..db import bump_version, row, rows
 from ..schemas import EvaluateIn, SubmissionIn, TaskIn, TaskUpdateIn, given
 from .common import ApiError, Ctx, DbRouter, Depends, _int, _now, require, require_roles, signed_in
+from .groups import batch_groups, group_of
 
 router = DbRouter(tags=["tasks"])
 
@@ -89,6 +90,9 @@ def create_task(b: TaskIn, ctx: Ctx = Depends(require_roles(auth.TASK_CREATOR_RO
     if kind == "assignment" and not b.due_date:
         raise ApiError(400, "Assignments need a due date.")
     crit = _clean_criteria(b.criteria)
+    group_wise = 1 if b.group_wise in (True, 1, "1", "true", "on") else 0
+    if group_wise and not row(c, "SELECT 1 x FROM batch_groups WHERE batch_id = ?", (bid,)):
+        raise ApiError(400, "This batch has no groups yet. The batch mentor creates them under My batches → Groups.")
     due = b.due_date
     if due:
         due = due.replace("T", " ")
@@ -96,11 +100,11 @@ def create_task(b: TaskIn, ctx: Ctx = Depends(require_roles(auth.TASK_CREATOR_RO
         due = due if len(due) > 16 else due + ":00"
     max_score = sum(x["max"] for x in crit) if crit else float(b.max_score or 10)
     cur = c.execute("""INSERT INTO tasks(title, description, kind, category, batch_id, created_by,
-                       max_score, weight, assigned_on, due_date, criteria) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                       max_score, weight, assigned_on, due_date, criteria, group_wise) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (b.title.strip(), b.description, kind, b.category or "General",
                      bid, u["id"], max_score, float(b.weight or 1),
                      (b.assigned_on or _now()).replace("T", " "), due if kind == "assignment" else None,
-                     json.dumps(crit) if crit else None))
+                     json.dumps(crit) if crit else None, group_wise))
     c.commit()
     bump_version()
     return {"id": cur.lastrowid}
@@ -133,6 +137,8 @@ def get_task(task_id: int, ctx: Ctx = Depends(signed_in)):
                       (t["id"], ctx.user["id"]))
         if t["my"]:
             t["my"]["criteria_scores"] = _parse(t["my"].get("criteria_scores"))
+        if t["group_wise"]:
+            t["my_group"] = group_of(ctx.conn, t["batch_id"], ctx.user["id"])
         return t
     t["roster"] = rows(ctx.conn, """SELECT u.id student_id, u.name, e.roll_no, s.id submission_id,
                     s.content, s.link, s.submitted_at, s.score, s.feedback, s.evaluated_at, s.criteria_scores
@@ -141,6 +147,11 @@ def get_task(task_id: int, ctx: Ctx = Depends(signed_in)):
                     WHERE e.batch_id=? ORDER BY u.name""", (t["id"], t["batch_id"]))
     for r in t["roster"]:
         r["criteria_scores"] = _parse(r["criteria_scores"])
+    if t["group_wise"]:
+        t["groups"] = batch_groups(ctx.conn, t["batch_id"])
+        where = {m["id"]: g["id"] for g in t["groups"] for m in g["members"]}
+        for r in t["roster"]:
+            r["group_id"] = where.get(r["student_id"])
     return t
 
 
@@ -197,10 +208,17 @@ def submit_task(task_id: int, b: SubmissionIn, ctx: Ctx = Depends(require_roles(
     ex = row(ctx.conn, "SELECT * FROM submissions WHERE task_id=? AND student_id=?", (t["id"], ctx.user["id"]))
     if ex and ex["score"] is not None:
         raise ApiError(400, "Already evaluated; resubmission is closed.")
-    ctx.conn.execute("""INSERT INTO submissions(task_id, student_id, content, link, submitted_at)
-                        VALUES (?,?,?,?,?) ON CONFLICT(task_id, student_id) DO UPDATE SET
-                        content=excluded.content, link=excluded.link, submitted_at=excluded.submitted_at""",
-                     (t["id"], ctx.user["id"], b.content, b.link, _now()))
+    who = [ctx.user["id"]]
+    if t["group_wise"]:  # one hand-in for the whole group: every member sees it
+        g = group_of(ctx.conn, t["batch_id"], ctx.user["id"])
+        if g:
+            who = [m["id"] for m in g["members"]]
+    now = _now()
+    for sid in who:
+        ctx.conn.execute("""INSERT INTO submissions(task_id, student_id, content, link, submitted_at)
+                            VALUES (?,?,?,?,?) ON CONFLICT(task_id, student_id) DO UPDATE SET
+                            content=excluded.content, link=excluded.link, submitted_at=excluded.submitted_at""",
+                         (t["id"], sid, b.content, b.link, now))
     ctx.conn.commit()
     bump_version()
     late = bool(t["due_date"] and _now() > t["due_date"])
@@ -216,10 +234,18 @@ def evaluate_task(task_id: int, b: EvaluateIn, ctx: Ctx = Depends(require_roles(
     require(_can_grade(ctx.user, t), "Only the teacher who gave this activity, the batch mentor or a head can grade it.")
     roster = {r["student_id"] for r in rows(ctx.conn, "SELECT student_id FROM enrollments WHERE batch_id=?",
                                             (t["batch_id"],))}
+    groups = {g["id"]: [m["id"] for m in g["members"]] for g in batch_groups(ctx.conn, t["batch_id"])} if t["group_wise"] else {}
     n = 0
     for g in b.grades:
         sid = g.student_id
-        if sid not in roster:
+        members = None
+        if g.group_id is not None:
+            if g.group_id not in groups:
+                continue  # not a group-wise task, or not a group of this batch
+            members = groups[g.group_id]
+            if not members:
+                continue
+        elif sid not in roster:
             continue
         crit_marks = None
         if t["criteria"] and isinstance(g.criteria, list):
@@ -246,18 +272,21 @@ def evaluate_task(task_id: int, b: EvaluateIn, ctx: Ctx = Depends(require_roles(
         score = float(score)
         if not 0 <= score <= t["max_score"]:
             raise ApiError(400, f"Scores must be between 0 and {t['max_score']:g}.")
+        who = members or [sid]
         if t["kind"] == "assignment":
-            ex = row(ctx.conn, "SELECT id FROM submissions WHERE task_id=? AND student_id=?", (t["id"], sid))
-            if not ex:
-                continue  # cannot grade work that was never submitted
-        ctx.conn.execute("""INSERT INTO submissions(task_id, student_id, score, feedback, evaluated_by, evaluated_at,
-                            criteria_scores) VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, student_id) DO UPDATE SET
-                            score=excluded.score, feedback=excluded.feedback,
-                            evaluated_by=excluded.evaluated_by, evaluated_at=excluded.evaluated_at,
-                            criteria_scores=excluded.criteria_scores""",
-                         (t["id"], sid, score, g.feedback, ctx.user["id"], _now(),
-                          json.dumps(crit_marks) if crit_marks is not None else None))
-        n += 1
+            marks = ",".join("?" * len(who))
+            if not row(ctx.conn, f"SELECT 1 x FROM submissions WHERE task_id=? AND student_id IN ({marks}) AND submitted_at IS NOT NULL",
+                       (t["id"], *who)):
+                continue  # cannot grade work that was never submitted (a group's work counts for every member)
+        for one in who:
+            ctx.conn.execute("""INSERT INTO submissions(task_id, student_id, score, feedback, evaluated_by, evaluated_at,
+                                criteria_scores) VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id, student_id) DO UPDATE SET
+                                score=excluded.score, feedback=excluded.feedback,
+                                evaluated_by=excluded.evaluated_by, evaluated_at=excluded.evaluated_at,
+                                criteria_scores=excluded.criteria_scores""",
+                             (t["id"], one, score, g.feedback, ctx.user["id"], _now(),
+                              json.dumps(crit_marks) if crit_marks is not None else None))
+            n += 1
     ctx.conn.commit()
     bump_version()
     return {"ok": True, "evaluated": n}

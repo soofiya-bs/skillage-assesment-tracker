@@ -74,6 +74,7 @@ class TaskIn(Body):
     assigned_on: Text = None
     due_date: Text = None  # "YYYY-MM-DD", "YYYY-MM-DDTHH:MM" or with seconds
     criteria: Any = None  # optional [{"name": "Research", "max": 5}, ...]; max_score becomes their total
+    group_wise: Any = None  # true = graded per group: every member gets the group's mark
 
 
 class TaskUpdateIn(Body):
@@ -89,6 +90,7 @@ class SubmissionIn(Body):
 
 class Grade(Body):
     student_id: Id = None
+    group_id: Id = None  # group-wise tasks: grade the whole group (every member gets this mark)
     score: Any = None  # blank / null = not graded
     criteria: Any = None  # marks per criterion (same order as the task's criteria); the score is their total
     feedback: Text = None
@@ -174,6 +176,16 @@ class SuggestionReplyIn(Body):
 
 class SuggestionStatusIn(Body):
     status: Text = None  # new | in_progress | done | declined
+
+
+class GroupIn(Body):
+    name: Text = None
+    leader_id: Id = None
+    member_ids: Any = None  # the students in the group (the leader is added if missing)
+
+
+class GroupAutoIn(Body):
+    count: Id = None  # split the students who have no group yet into this many groups
 
 
 class ModuleIn(Body):

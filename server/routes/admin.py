@@ -306,6 +306,8 @@ def update_user(uid: int, b: UserUpdateIn, ctx: Ctx = Depends(require_roles(MANA
         if given(b, "batch_id") and _int(b.batch_id):
             batch = _batch(c, b.batch_id)
             c.execute("UPDATE enrollments SET batch_id = ? WHERE student_id = ?", (batch["id"], uid))
+            c.execute("""DELETE FROM group_members WHERE student_id = ? AND group_id IN
+                         (SELECT id FROM batch_groups WHERE batch_id != ?)""", (uid, batch["id"]))  # groups of the old batch
             fields["department_id"] = batch["department_id"]
         if given(b, "roll_no") and (b.roll_no or "").strip():
             roll = b.roll_no.strip()

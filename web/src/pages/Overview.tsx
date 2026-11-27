@@ -190,6 +190,10 @@ export function BatchOverviewPage() {
                     Department overview
                   </Link>
                 )}
+                <Link className="btn" to={`/batch/${b.id}/groups`}>
+                  <Icon n="users" />
+                  Groups
+                </Link>
                 <a className="btn" href={`/api/reports/students.csv?batch_id=${b.id}`}>
                   <Icon n="download" />
                   Students CSV

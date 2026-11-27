@@ -551,3 +551,8 @@ a.card.batch-tile .small { margin-top: 2px; }
   padding: 10px; border: 1px solid var(--line-2); border-radius: 10px; background: #fff; }
 .mod-pick .checkline { align-items: flex-start; margin: 4px 0; font-weight: 400; font-size: 13px; }
 .mod-pick .checkline input { margin-top: 2px; flex: none; }
+/* class groups */
+.group-pick { max-height: 320px; overflow: auto; }
+.group-mine { outline: 2px solid var(--teal); }
+@media (max-width: 1100px) { .group-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .group-grid { grid-template-columns: 1fr; } }

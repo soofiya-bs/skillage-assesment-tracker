@@ -23,6 +23,7 @@ function TaskRow({ t }: { t: any }) {
     <tr>
       <td>
         <Link to={`/task/${t.id}`}>{t.title}</Link>
+        {!!t.group_wise && <span className="badge b-good" style={{ marginLeft: 6 }}>Group</span>}
       </td>
       <td>
         <Badge s={t.kind} />
@@ -260,6 +261,8 @@ function NewTaskModal({ close }: { close: () => void }) {
   const [kind, setKind] = useState("assignment");
   const [crit, setCrit] = useState<Crit[]>([]);
   const [batch, setBatch] = useState(String(meta.batches[0]?.id ?? ""));
+  const [groupWise, setGroupWise] = useState(false);
+  const gq = useQuery({ queryKey: ["groups", Number(batch)], queryFn: () => api<any>(`/api/batches/${batch}/groups`), enabled: groupWise && !!batch });
   const subjects = [...new Set(meta.faculty_batches.filter((x) => String(x.batch_id) === batch).map((x) => x.subject))];
   return (
     <>
@@ -269,6 +272,8 @@ function NewTaskModal({ close }: { close: () => void }) {
         onSubmit={(e) => {
           e.preventDefault();
           const v = formData(e.currentTarget);
+          v.group_wise = groupWise;
+          if (groupWise && gq.data && !gq.data.groups.length) return toast("This batch has no groups yet. The batch mentor creates them first.", "error");
           const c = cleanCrit(crit);
           if (c.length) {
             if (c.some((x) => !(x.max > 0))) return toast("Give every criterion a maximum mark.", "error");
@@ -337,6 +342,26 @@ function NewTaskModal({ close }: { close: () => void }) {
           </div>
         </div>
         <div className="field">
+          <label className="checkline">
+            <input type="checkbox" checked={groupWise} onChange={(e) => setGroupWise(e.target.checked)} />
+            <span>
+              <b>Group-wise evaluation</b> <span className="muted">: one mark per group, given to every member</span>
+            </span>
+          </label>
+          {groupWise && gq.data && (
+            gq.data.groups.length ? (
+              <div className="small muted">
+                {gq.data.groups.length} groups: {gq.data.groups.map((g: any) => g.name).join(", ")}
+                {gq.data.ungrouped?.length ? ` · ${gq.data.ungrouped.length} students not in a group are graded on their own` : ""}
+              </div>
+            ) : (
+              <div className="warnbox" style={{ marginTop: 6 }}>
+                This batch has no groups yet. The batch mentor creates them under My batches → Groups.
+              </div>
+            )
+          )}
+        </div>
+        <div className="field">
           <label>Instructions</label>
           <textarea name="description" />
         </div>
@@ -386,14 +411,30 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
     if (out) out.textContent = vals.every((v) => v === "") ? "–" : num(vals.reduce((a, v) => a + (Number(v) || 0), 0));
   };
   const done = t.roster.filter((r: any) => r.score !== null).length;
+  const gw = !!t.group_wise;
+  // the rows to grade: each group once (showing a member's submission and marks), then students with no group
+  const units: { key: string; group?: any; r: any }[] = gw
+    ? [
+        ...(t.groups || [])
+          .filter((g: any) => g.members.length)
+          .map((g: any) => {
+            const mine = t.roster.filter((r: any) => r.group_id === g.id);
+            const rep = mine.find((r: any) => r.submitted_at) || mine.find((r: any) => r.score !== null) || mine[0] || {};
+            return { key: "g" + g.id, group: g, r: { ...rep, name: g.name } };
+          }),
+        ...t.roster.filter((r: any) => !r.group_id).map((r: any) => ({ key: "s" + r.student_id, r })),
+      ]
+    : t.roster.map((r: any) => ({ key: "s" + r.student_id, r }));
+  const ROWS = "tr[data-s],tr[data-g]";
+  const who = (tr: HTMLTableRowElement) => (tr.dataset.g ? { group_id: +tr.dataset.g } : { student_id: +tr.dataset.s! });
   const save = () =>
     run(async () => {
-      const trs = [...body.current!.querySelectorAll<HTMLTableRowElement>("tr[data-s]")];
+      const trs = [...body.current!.querySelectorAll<HTMLTableRowElement>(ROWS)];
       let grades: any[];
       if (hasCrit) {
         const rowsIn = trs.map((tr) => ({
           name: tr.dataset.n!,
-          student_id: +tr.dataset.s!,
+          ...who(tr),
           criteria: [...tr.querySelectorAll<HTMLInputElement>(".crit")].map((i) => i.value),
           feedback: tr.querySelector<HTMLInputElement>(".fb")!.value,
         }));
@@ -405,7 +446,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
       } else {
         grades = trs
           .map((tr) => ({
-            student_id: +tr.dataset.s!,
+            ...who(tr),
             score: tr.querySelector<HTMLInputElement>(".score")!.value,
             feedback: tr.querySelector<HTMLInputElement>(".fb")!.value,
           }))
@@ -476,7 +517,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
             <button
               onClick={() => {
                 if (hasCrit)
-                  body.current!.querySelectorAll<HTMLTableRowElement>("tr[data-s]").forEach((tr) => {
+                  body.current!.querySelectorAll<HTMLTableRowElement>(ROWS).forEach((tr) => {
                     tr.querySelectorAll<HTMLInputElement>(".crit").forEach((i, k) => {
                       if (i.value === "") i.value = String(crit[k].max);
                     });
@@ -499,14 +540,22 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
           )}
         </div>
         {!canEval && <div className="infobox mb">View only: {t.created_by_name}, the batch mentor or a head grades this activity.</div>}
-        {canEval && !isA && <div className="infobox mb">Leave a student blank if absent; once any score is saved, blanks count as 0 (absent).</div>}
+        {gw && (
+          <div className="infobox mb">
+            Group-wise: each group is graded once and every member gets the group's mark.
+            {(t.groups || []).length ? "" : " This batch has no groups yet; students are listed one by one."}{" "}
+            <Link to={`/batch/${t.batch_id}/groups`}>See the groups</Link>
+          </div>
+        )}
+        {canEval && !isA && !gw && <div className="infobox mb">Leave a student blank if absent; once any score is saved, blanks count as 0 (absent).</div>}
+        {canEval && !isA && gw && <div className="infobox mb">Leave a group blank if it didn't take part; once any score is saved, blanks count as 0 (absent).</div>}
         {hasCrit && <div className="small muted mb">Marks per criterion; the total out of {num(t.max_score)} is worked out for you.</div>}
         {/* its own scroll area, so the column headings and student names stay in view while grading */}
         <div className="tablewrap grade-wrap">
           <table>
             <thead>
               <tr>
-                <th>Student</th>
+                <th>{gw ? "Group / student" : "Student"}</th>
                 {isA && (
                   <>
                     <th>Submission</th>
@@ -529,15 +578,34 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
               </tr>
             </thead>
             <tbody ref={body} key={stamp}>
-              {t.roster.map((r: any) => {
+              {units.map(({ key, group, r }) => {
                 const can = canEval && (!isA || r.submitted_at);
                 const late = isA && r.submitted_at && t.due_date && r.submitted_at > t.due_date;
                 return (
-                  <tr key={r.student_id} data-s={r.student_id} data-n={r.name} onInput={hasCrit ? (e) => retotal(e.currentTarget) : undefined}>
-                    <td>
-                      <StudentLink id={r.student_id}>{r.name}</StudentLink>
-                      <div className="small muted">{r.roll_no}</div>
-                    </td>
+                  <tr
+                    key={key}
+                    data-s={group ? undefined : r.student_id}
+                    data-g={group ? group.id : undefined}
+                    data-n={r.name}
+                    className={group ? "group-row" : undefined}
+                    onInput={hasCrit ? (e) => retotal(e.currentTarget) : undefined}
+                  >
+                    {group ? (
+                      <td>
+                        <b>{group.name}</b>
+                        <div className="small muted">
+                          {group.members.map((m: any) => (m.id === group.leader_id ? m.name + " (leader)" : m.name)).join(", ")}
+                        </div>
+                      </td>
+                    ) : (
+                      <td>
+                        <StudentLink id={r.student_id}>{r.name}</StudentLink>
+                        <div className="small muted">
+                          {r.roll_no}
+                          {gw ? " · not in a group" : ""}
+                        </div>
+                      </td>
+                    )}
                     {isA && (
                       <>
                         <td>
@@ -713,6 +781,18 @@ function StudentTask({ t }: { t: any }) {
         </div>
       </div>
       {t.description && <div className="card mb">{t.description}</div>}
+      {!!t.group_wise && (
+        <div className="infobox mb">
+          {t.my_group ? (
+            <>
+              Group activity for <b>{t.my_group.name}</b> (leader: {t.my_group.leader_name || "not chosen"}). Your group gets one mark together
+              {t.kind === "assignment" ? ", and one submission counts for everyone in the group" : ""}.
+            </>
+          ) : (
+            "This is a group activity. You aren't in a group yet, so you're graded on your own."
+          )}
+        </div>
+      )}
       {closed && (
         <div className="card mb">
           <h2>

@@ -48,6 +48,9 @@ export function MyBatchesPage() {
                       <span className="small muted">
                         {active} active student{active === 1 ? "" : "s"}
                       </span>
+                      <Link className="btn sm" to={`/batch/${b.id}/groups`}>
+                        Groups
+                      </Link>
                       <Link className="btn sm" to={`/batch/${b.id}`}>
                         Batch report
                       </Link>
