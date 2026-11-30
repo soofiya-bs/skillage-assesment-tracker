@@ -88,7 +88,7 @@ function StaffTasks() {
                 : user.role === "operations"
                   ? "Every task in every department (view only). "
                   : ""}
-            Assignments are submitted by students; class activities are scored in class.
+            Assignments are submitted by students; class activities are scored in class. Either can be evaluated per student or per group.
           </div>
         </div>
         {user.role !== "operations" && (
@@ -107,6 +107,7 @@ function StaffTasks() {
             <option value="">All types</option>
             <option value="assignment">Assignments</option>
             <option value="class_activity">Class activities</option>
+            <option value="group">Group evaluations</option>
           </select>
           <label className="check">
             <input type="checkbox" checked={!!qs.get("mine")} onChange={(e) => apply("mine", e.target.checked ? "1" : "")} /> Only mine
@@ -305,6 +306,30 @@ function NewTaskModal({ close }: { close: () => void }) {
         </div>
         <input type="hidden" name="kind" value={kind} />
         <div className="field">
+          <label>Evaluation</label>
+          <div className="seg">
+            <button type="button" className={cls(!groupWise && "on")} onClick={() => setGroupWise(false)}>
+              Individual (a mark for each student)
+            </button>
+            <button type="button" className={cls(groupWise && "on")} onClick={() => setGroupWise(true)}>
+              <Icon n="users" />
+              Group (one mark per group)
+            </button>
+          </div>
+          {groupWise && gq.data && (
+            gq.data.groups.length ? (
+              <div className="small muted" style={{ marginTop: 6 }}>
+                Every member gets their group's mark. {gq.data.groups.length} groups: {gq.data.groups.map((g: any) => g.name).join(", ")}
+                {gq.data.ungrouped?.length ? ` · ${gq.data.ungrouped.length} students not in a group are graded on their own` : ""}
+              </div>
+            ) : (
+              <div className="warnbox" style={{ marginTop: 6 }}>
+                This batch has no groups yet. The batch mentor creates them under My batches → Groups.
+              </div>
+            )
+          )}
+        </div>
+        <div className="field">
           <label>Title</label>
           <input name="title" required placeholder="e.g. React hooks practice set" />
         </div>
@@ -340,26 +365,6 @@ function NewTaskModal({ close }: { close: () => void }) {
             <label>Due date & time</label>
             <input name="due_date" type="datetime-local" />
           </div>
-        </div>
-        <div className="field">
-          <label className="checkline">
-            <input type="checkbox" checked={groupWise} onChange={(e) => setGroupWise(e.target.checked)} />
-            <span>
-              <b>Group-wise evaluation</b> <span className="muted">: one mark per group, given to every member</span>
-            </span>
-          </label>
-          {groupWise && gq.data && (
-            gq.data.groups.length ? (
-              <div className="small muted">
-                {gq.data.groups.length} groups: {gq.data.groups.map((g: any) => g.name).join(", ")}
-                {gq.data.ungrouped?.length ? ` · ${gq.data.ungrouped.length} students not in a group are graded on their own` : ""}
-              </div>
-            ) : (
-              <div className="warnbox" style={{ marginTop: 6 }}>
-                This batch has no groups yet. The batch mentor creates them under My batches → Groups.
-              </div>
-            )
-          )}
         </div>
         <div className="field">
           <label>Instructions</label>
@@ -473,11 +478,30 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
           </Link>
           <h1>{t.title}</h1>
           <div className="muted">
-            <Badge s={t.kind} /> {t.batch_name} · by {t.created_by_name} · max {num(t.max_score)} · weight {num(t.weight)}
+            <Badge s={t.kind} /> {gw && <span className="badge b-good">Group evaluation</span>} {t.batch_name} · by {t.created_by_name} · max {num(t.max_score)} · weight {num(t.weight)}
             {t.due_date ? " · due " + fmtDT(t.due_date) : ""}
           </div>
         </div>
         <div className="row">
+          {canEval && done === 0 && (
+            <BusyButton
+              busy={busy}
+              onClick={() =>
+                run(async () => {
+                  try {
+                    await put("/api/tasks/" + t.id, { group_wise: !gw });
+                    toast(gw ? "Now evaluated per student" : "Now evaluated per group");
+                    await changed();
+                  } catch (err: any) {
+                    toast(err.message, "error");
+                  }
+                })
+              }
+            >
+              <Icon n="users" />
+              {gw ? "Evaluate individually" : "Evaluate by group"}
+            </BusyButton>
+          )}
           {canEval && (
             <button onClick={() => open((c) => <CriteriaModal t={t} close={c} />)}>
               <Icon n="layers" />

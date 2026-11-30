@@ -25,6 +25,8 @@ def list_tasks(ctx: Ctx = Depends(signed_in)):
         extra = " AND t.created_by = %d" % u["id"]
     if ctx.q("kind") in ("assignment", "class_activity"):
         extra += " AND t.kind = '%s'" % ctx.q("kind")
+    elif ctx.q("kind") == "group":  # group evaluations of either kind
+        extra += " AND t.group_wise = 1"
     base = f"""SELECT t.*, b.name batch_name, b.mode, u.name created_by_name,
                (SELECT COUNT(*) FROM enrollments e WHERE e.batch_id=t.batch_id) roster,
                (SELECT COUNT(*) FROM submissions s WHERE s.task_id=t.id AND s.submitted_at IS NOT NULL) submitted,
@@ -180,6 +182,14 @@ def update_task(task_id: int, b: TaskUpdateIn, ctx: Ctx = Depends(require_roles(
                 raise ApiError(400, f"Students are already graded out of {t['max_score']:g}, so the criteria must add up to {t['max_score']:g}.")
             f["criteria"] = json.dumps(crit) if crit else None
             f["max_score"] = total
+    if given(b, "group_wise"):
+        gw = 1 if b.group_wise in (True, 1, "1", "true", "on") else 0
+        if gw != (t["group_wise"] or 0):
+            if row(c, "SELECT 1 x FROM submissions WHERE task_id = ? AND score IS NOT NULL", (t["id"],)):
+                raise ApiError(400, "Students are already graded, so the evaluation can't switch between individual and group.")
+            if gw and not row(c, "SELECT 1 x FROM batch_groups WHERE batch_id = ?", (t["batch_id"],)):
+                raise ApiError(400, "This batch has no groups yet. The batch mentor creates them under My batches → Groups.")
+            f["group_wise"] = gw
     if f:
         c.execute("UPDATE tasks SET " + ", ".join(f"{k} = ?" for k in f) + " WHERE id = ?", (*f.values(), t["id"]))
         c.commit()

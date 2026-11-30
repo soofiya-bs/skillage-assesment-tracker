@@ -81,6 +81,7 @@ class TaskUpdateIn(Body):
     title: Text = None
     description: Text = None
     criteria: Any = None
+    group_wise: Any = None  # switch to / from group evaluation (only before anyone is graded)
 
 
 class SubmissionIn(Body):
