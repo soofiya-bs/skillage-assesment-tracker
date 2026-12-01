@@ -1,7 +1,8 @@
 """Attendance: one record per student per class day, with arrival (check-in) and leaving (check-out) times.
 
-Whoever teaches or mentors a batch marks it (faculty of the batch, its mentor, the department head, the
-admin / academic head); the Department of Operations can read every batch. Students see their own record.
+Any faculty member, mentor or department head can take attendance for any batch (they usually work in
+their own: a mentor's batches, the batches a faculty member teaches, a head's department); the admin and
+academic head can too. The Department of Operations can read every batch. Students see their own record.
 Each record keeps who marked it and when (India time), so changes can be traced.
 """
 import re
@@ -42,21 +43,28 @@ def _time(v, what):
     return v
 
 
+MARKERS = auth.HEAD_ROLES | {"dept_head", "mentor", "faculty"}  # may take attendance in any batch
+READERS = MARKERS | {"operations"}
+
+
 def can_mark(c, user, batch):
+    return user["role"] in MARKERS
+
+
+def own_batch_ids(c, user):
+    """The batches shown first: a mentor's batches, the ones a faculty member teaches, a head's department."""
     role = user["role"]
-    if role in auth.HEAD_ROLES:
-        return True
-    if role == "dept_head":
-        return user["department_id"] == batch["department_id"]
-    if role in ("mentor", "faculty"):
-        return batch["mentor_id"] == user["id"] or bool(
-            row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id = ? AND batch_id = ?", (user["id"], batch["id"])))
-    return False
+    if role == "mentor":
+        own = {r["id"] for r in rows(c, "SELECT id FROM batches WHERE mentor_id = ?", (user["id"],))}
+        return own or auth.visible_batch_ids(c, user)  # a mentor with no batch of their own: the ones they teach
+    if role in ("faculty", "dept_head"):
+        return auth.visible_batch_ids(c, user)
+    return {r["id"] for r in rows(c, "SELECT id FROM batches")}
 
 
 def _batch(ctx, bid):
     b = row(ctx.conn, "SELECT id, name, department_id, mentor_id, class_days, timing FROM batches WHERE id = ?", (bid,))
-    if not b or ctx.user["role"] == "student" or bid not in auth.visible_batch_ids(ctx.conn, ctx.user):
+    if not b or ctx.user["role"] not in READERS:
         raise ApiError(404, "Batch not found.")
     return b
 
@@ -71,6 +79,19 @@ def _summary(records):
     counted = out["present"] + out["late"] + out["absent"]  # leave days don't count against the student
     out["days"] = len(records)
     out["pct"] = round(100.0 * (out["present"] + out["late"]) / counted, 1) if counted else None
+    return out
+
+
+@router.get("/api/attendance/batches")
+def attendance_batches(ctx: Ctx = Depends(signed_in)):
+    """Every batch (for choosing one), with the user's own batches marked; own ones are shown by default."""
+    require(ctx.user["role"] in READERS, "Only staff take attendance.")
+    own = own_batch_ids(ctx.conn, ctx.user)
+    out = rows(ctx.conn, """SELECT b.id, b.name, b.mode, d.name department_name, u.name mentor_name FROM batches b
+                            JOIN departments d ON d.id = b.department_id LEFT JOIN users u ON u.id = b.mentor_id
+                            ORDER BY d.name, b.name""")
+    for b in out:
+        b["mine"] = b["id"] in own
     return out
 
 
@@ -102,7 +123,7 @@ def save_sheet(bid: int, b: AttendanceIn, ctx: Ctx = Depends(signed_in)):
     """Save a day's attendance. A record with a blank status clears that student's mark for the day."""
     c = ctx.conn
     batch = _batch(ctx, bid)
-    require(can_mark(c, ctx.user, batch), "Only the batch's teachers, its mentor or a head can take attendance.")
+    require(can_mark(c, ctx.user, batch), "Only faculty, mentors and heads can take attendance.")
     day = _day(b.day)
     if day > now_ist().date().isoformat():
         raise ApiError(400, "Attendance can't be taken for a future date.")

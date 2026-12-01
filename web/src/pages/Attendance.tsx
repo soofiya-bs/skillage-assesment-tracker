@@ -6,7 +6,6 @@ import { Icon } from "../components/Icon";
 import { useToast } from "../components/overlay";
 import { BusyButton, EmptyState, Kpi, Loaded, StudentLink, useBusy } from "../components/ui";
 import { api, post } from "../lib/api";
-import { BatchOptions } from "./manageModals";
 import { cls, fmtDate, fmtDT, pct } from "../lib/format";
 
 // Attendance: one mark per student per day (present / late / absent / leave) with check-in and check-out times.
@@ -37,9 +36,16 @@ export function AttendancePage() {
 }
 
 function StaffAttendance() {
-  const { meta } = useSession();
+  const { user } = useSession();
   const [qs, setQs] = useSearchParams();
-  const batch = qs.get("batch") || String(meta.batches[0]?.id ?? "");
+  const bq = useQuery({ queryKey: ["attendance-batches"], queryFn: () => api<any[]>("/api/attendance/batches") });
+  const all = bq.data || [];
+  const mine = all.filter((b) => b.mine);
+  const batch = qs.get("batch") || String((mine[0] || all[0])?.id ?? "");
+  // your own batches by default (a mentor: the batches they mentor); any faculty member can switch to all batches
+  const chosen = all.find((b) => String(b.id) === batch);
+  const showAll = qs.get("all") === "1" || (!!chosen && !chosen.mine) || !mine.length;
+  const list = showAll ? all : mine;
   const tab = qs.get("tab") === "report" ? "report" : "take";
   const set = (k: string, v: string) => {
     const n = new URLSearchParams(qs);
@@ -53,10 +59,46 @@ function StaffAttendance() {
           <h1>Attendance</h1>
           <div className="muted">Mark each student present, late, absent or on leave, with the time they arrived and left.</div>
         </div>
-        <select value={batch} style={{ maxWidth: 280 }} onChange={(e) => set("batch", e.target.value)} aria-label="Batch">
-          <BatchOptions meta={meta} />
-        </select>
+        <div className="row" style={{ gap: 10 }}>
+          {mine.length > 0 && mine.length < all.length && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={showAll}
+                onChange={(e) => {
+                  const n = new URLSearchParams(qs);
+                  if (e.target.checked) n.set("all", "1");
+                  else {
+                    n.delete("all");
+                    n.set("batch", String(mine[0].id));
+                  }
+                  setQs(n, { replace: true });
+                }}
+              />{" "}
+              All batches
+            </label>
+          )}
+          <select value={batch} style={{ maxWidth: 300 }} onChange={(e) => set("batch", e.target.value)} aria-label="Batch">
+            {[...new Set(list.map((b) => b.department_name))].map((dn) => (
+              <optgroup key={dn} label={dn}>
+                {list
+                  .filter((b) => b.department_name === dn)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                      {showAll && b.mine ? (user.role === "mentor" ? " (your batch)" : " (yours)") : ""}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
       </div>
+      {chosen && !chosen.mine && mine.length > 0 && (
+        <div className="infobox mb">
+          {chosen.name} isn't one of your batches{chosen.mentor_name ? ` (mentor: ${chosen.mentor_name})` : ""}. You can still take its attendance.
+        </div>
+      )}
       <div className="tabs">
         <a href="#" className={cls(tab === "take" && "active")} onClick={(e) => (e.preventDefault(), set("tab", "take"))}>
           Take attendance
@@ -65,7 +107,7 @@ function StaffAttendance() {
           Report
         </a>
       </div>
-      {!batch ? (
+      {bq.isLoading ? null : !batch ? (
         <div className="card">
           <EmptyState msg="You don't have any batches yet." ic="users" />
         </div>
@@ -146,7 +188,7 @@ function TakeAttendance({ bid }: { bid: number }) {
               ))}
               <span className="badge">Not marked {unmarked}</span>
             </div>
-            {!can && <div className="infobox mb">View only: the batch's teachers, its mentor or a head take attendance.</div>}
+            {!can && <div className="infobox mb">View only: faculty, mentors and heads take attendance.</div>}
             {can && (
               <div className="row mb att-actions">
                 <button
