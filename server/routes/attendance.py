@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from .. import auth
 from ..db import row, rows
+from ..reports import ATTENDANCE_MIN_PCT, LATE_WARN_DAYS, attendance_info, attendance_summary, late_streak
 from ..schemas import AttendanceIn
 from .common import ApiError, Ctx, DbRouter, Depends, require, signed_in
 
@@ -74,12 +75,15 @@ def _roster(c, bid):
                       WHERE e.batch_id = ? AND u.active = 1 ORDER BY e.roll_no, u.name""", (bid,))
 
 
-def _summary(records):
-    out = {k: sum(1 for r in records if r["status"] == k) for k in STATUSES}
-    counted = out["present"] + out["late"] + out["absent"]  # leave days don't count against the student
-    out["days"] = len(records)
-    out["pct"] = round(100.0 * (out["present"] + out["late"]) / counted, 1) if counted else None
-    return out
+_summary = attendance_summary  # leave days don't count against the student
+
+
+def _streaks(c, bid):
+    """Each student's current run of late days in this batch."""
+    by = {}
+    for r in rows(c, "SELECT student_id, day, status FROM attendance WHERE batch_id = ?", (bid,)):
+        by.setdefault(r["student_id"], []).append(r)
+    return {sid: late_streak(recs)[0] for sid, recs in by.items()}
 
 
 @router.get("/api/attendance/batches")
@@ -104,17 +108,18 @@ def day_sheet(bid: int, ctx: Ctx = Depends(signed_in)):
     recs = {r["student_id"]: r for r in rows(c, """SELECT a.*, u.name marked_by_name FROM attendance a
                                                    LEFT JOIN users u ON u.id = a.marked_by
                                                    WHERE a.batch_id = ? AND a.day = ?""", (bid, day))}
+    streak = _streaks(c, bid)
     students = []
     for s in _roster(c, bid):
         r = recs.get(s["id"]) or {}
-        students.append(dict(s, status=r.get("status"), check_in=r.get("check_in"), check_out=r.get("check_out"),
+        students.append(dict(s, late_streak=streak.get(s["id"], 0), status=r.get("status"), check_in=r.get("check_in"), check_out=r.get("check_out"),
                              note=r.get("note"), marked_by_name=r.get("marked_by_name"), marked_at=r.get("marked_at")))
     marked = [s for s in students if s["status"]]
     weekday = date.fromisoformat(day).weekday()  # Monday = 0, like batches.class_days
     days = [int(x) for x in str(b["class_days"] or "").split(",") if x.strip().isdigit()]
     return {"batch": {"id": b["id"], "name": b["name"], "timing": b["timing"]}, "day": day,
             "today": now_ist().date().isoformat(), "class_day": not days or weekday in days,
-            "can_mark": can_mark(c, ctx.user, b), "students": students,
+            "can_mark": can_mark(c, ctx.user, b), "students": students, "late_warn_days": LATE_WARN_DAYS,
             "summary": dict(_summary(marked), unmarked=len(students) - len(marked))}
 
 
@@ -173,16 +178,18 @@ def batch_report(bid: int, ctx: Ctx = Depends(signed_in)):
     frm, to = _range(ctx)
     recs = rows(c, "SELECT student_id, day, status, check_in FROM attendance WHERE batch_id = ? AND day BETWEEN ? AND ?",
                 (bid, frm, to))
+    streak = _streaks(c, bid)
     students = []
     for s in _roster(c, bid):
         mine = [r for r in recs if r["student_id"] == s["id"]]
         ins = sorted(r["check_in"] for r in mine if r["check_in"])
-        students.append(dict(s, **_summary(mine), first_in=ins[0] if ins else None, last_in=ins[-1] if ins else None))
+        students.append(dict(s, **_summary(mine), first_in=ins[0] if ins else None, last_in=ins[-1] if ins else None,
+                             late_streak=streak.get(s["id"], 0)))
     days = {}
     for r in recs:
         d = days.setdefault(r["day"], {k: 0 for k in STATUSES})
         d[r["status"]] += 1
-    return {"from": frm, "to": to, "students": students,
+    return {"from": frm, "to": to, "students": students, "min_pct": ATTENDANCE_MIN_PCT, "late_warn_days": LATE_WARN_DAYS,
             "days": [dict(day=k, **v) for k, v in sorted(days.items(), reverse=True)], "summary": _summary(recs)}
 
 
@@ -190,8 +197,8 @@ def batch_report(bid: int, ctx: Ctx = Depends(signed_in)):
 def my_attendance(ctx: Ctx = Depends(signed_in)):
     """A student's own attendance: totals and the days marked (newest first)."""
     if ctx.user["role"] != "student":
-        return {"records": [], "summary": _summary([])}
+        return {"records": [], "summary": _summary([]), "info": None}
     recs = rows(ctx.conn, """SELECT a.day, a.status, a.check_in, a.check_out, a.note, b.name batch_name FROM attendance a
                              JOIN batches b ON b.id = a.batch_id WHERE a.student_id = ? ORDER BY a.day DESC LIMIT 400""",
                 (ctx.user["id"],))
-    return {"records": recs, "summary": _summary(recs)}
+    return {"records": recs, "summary": _summary(recs), "info": attendance_info(ctx.conn, ctx.user["id"])}

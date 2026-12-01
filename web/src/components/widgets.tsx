@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useAuth } from "../auth";
+import { useAuth, useSession } from "../auth";
 import { Icon } from "./Icon";
 import { Badge, Bar, EmptyState, StudentLink, Trend } from "./ui";
-import { cls, fmtDT, num, pct, time, ymd } from "../lib/format";
+import { cls, fmtDate, fmtDT, num, pct, time, ymd } from "../lib/format";
 
 // live date / day / time
 export function Clock() {
@@ -228,11 +228,29 @@ export function ScoreRing({ v }: { v?: number | null }) {
   );
 }
 
+/** Warning when a student was late on their most recent days in a row. */
+export function LateWarning({ a, you = false }: { a: any; you?: boolean }) {
+  if (!a?.late_warning) return null;
+  const days = (a.late_days || []).map((d: string) => fmtDate(d)).join(", ");
+  return (
+    <div className="warnbox att-warn" role="alert">
+      <Icon n="alert" />
+      <span>
+        <b>{you ? "You were" : "Late"} {you ? "late " : ""}{a.late_streak} days in a row</b>
+        {days ? ` (${days})` : ""}.{you ? " Please be on time." : " Talk to the student about arriving on time."}
+      </span>
+    </div>
+  );
+}
+
 export function ProfileCard({ m }: { m: any }) {
   const { institute } = useAuth();
+  const { user } = useSession();
   const cats = Object.entries<number>(m.categories || {}).sort((a, b) => b[1] - a[1]);
+  const att = m.attendance;
   return (
     <div className="card">
+      <LateWarning a={att} you={user.role === "student"} />
       <div className="row" style={{ gap: 20, alignItems: "flex-start" }}>
         <ScoreRing v={m.composite} />
         <div style={{ flex: 1, minWidth: 220 }}>
@@ -290,6 +308,18 @@ export function ProfileCard({ m }: { m: any }) {
           <div className="small muted">
             Evaluated {m.evaluated_tasks} · missed {m.missed} · absent {m.absent} · awaiting evaluation {m.awaiting_evaluation}
           </div>
+          {att && att.days > 0 && (
+            <div className="barrow" style={{ marginTop: 10 }} title={`Below ${att.min_pct}% is shown in red`}>
+              <span>Attendance</span>
+              <Bar v={att.pct} c={att.low ? "red" : "green"} />
+              <b className={att.low ? "att-low" : ""}>{pct(att.pct)}</b>
+            </div>
+          )}
+          {att && att.days > 0 && (
+            <div className="small muted">
+              Present {att.present} · late {att.late} · absent {att.absent} · leave {att.leave}
+            </div>
+          )}
         </div>
         <div>
           <h3>By subject</h3>

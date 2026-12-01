@@ -7,6 +7,9 @@ import { useToast } from "../components/overlay";
 import { BusyButton, EmptyState, Kpi, Loaded, StudentLink, useBusy } from "../components/ui";
 import { api, post } from "../lib/api";
 import { cls, fmtDate, fmtDT, pct } from "../lib/format";
+import { LateWarning } from "../components/widgets";
+
+const MIN_PCT = 90; // below this, attendance is shown in red (server: reports.ATTENDANCE_MIN_PCT)
 
 // Attendance: one mark per student per day (present / late / absent / leave) with check-in and check-out times.
 // Teachers of a batch, its mentor and heads take it; operations can read it; students see their own.
@@ -120,7 +123,7 @@ function StaffAttendance() {
   );
 }
 
-type Rec = { id: number; name: string; roll_no: string; status: string | null; check_in: string | null; check_out: string | null; note: string | null; marked_by_name?: string; marked_at?: string };
+type Rec = { id: number; name: string; roll_no: string; late_streak?: number; status: string | null; check_in: string | null; check_out: string | null; note: string | null; marked_by_name?: string; marked_at?: string };
 
 function TakeAttendance({ bid }: { bid: number }) {
   const toast = useToast();
@@ -242,6 +245,11 @@ function TakeAttendance({ bid }: { bid: number }) {
                         <tr key={r.id}>
                           <td>
                             <StudentLink id={r.id}>{r.name}</StudentLink>
+                            {(r.late_streak || 0) >= d.late_warn_days && (
+                              <span className="badge b-missed att-flag" title="Late on their most recent days in a row">
+                                Late {r.late_streak} days in a row
+                              </span>
+                            )}
                             <div className="small muted" title={r.marked_at ? `Marked by ${r.marked_by_name || "?"}, ${fmtDT(r.marked_at)}` : undefined}>
                               {r.roll_no}
                               {r.marked_at ? ` · marked ${r.marked_at.slice(11, 16)}` : ""}
@@ -323,7 +331,7 @@ function AttendanceReport({ bid }: { bid: number }) {
           <>
             <div className="kpis">
               <Kpi ic="calendar" l="Days taken" v={r.days.length} />
-              <Kpi ic="check" l="Attendance" v={pct(r.summary.pct)} />
+              <Kpi ic="check" l="Attendance" v={<span className={r.summary.pct !== null && r.summary.pct < r.min_pct ? "att-low" : ""}>{pct(r.summary.pct)}</span>} />
               <Kpi ic="clock" l="Late marks" v={r.summary.late} alert={r.summary.late > 0} />
               <Kpi ic="alert" l="Absences" v={r.summary.absent} alert={r.summary.absent > 0} />
             </div>
@@ -347,6 +355,11 @@ function AttendanceReport({ bid }: { bid: number }) {
                       <tr key={s.id}>
                         <td>
                           <StudentLink id={s.id}>{s.name}</StudentLink>
+                          {s.late_streak >= r.late_warn_days && (
+                            <span className="badge b-missed att-flag" title="Late on their most recent days in a row">
+                              Late {s.late_streak} days in a row
+                            </span>
+                          )}
                           <div className="small muted">{s.roll_no}</div>
                         </td>
                         <td className="num">{s.present}</td>
@@ -354,7 +367,7 @@ function AttendanceReport({ bid }: { bid: number }) {
                         <td className="num">{s.absent}</td>
                         <td className="num">{s.leave}</td>
                         <td className="num">
-                          <b className={s.pct !== null && s.pct < 75 ? "att-low" : ""}>{pct(s.pct)}</b>
+                          <b className={s.pct !== null && s.pct < r.min_pct ? "att-low" : ""}>{pct(s.pct)}</b>
                         </td>
                         <td>{s.first_in ? `${s.first_in} – ${s.last_in}` : <span className="muted">–</span>}</td>
                       </tr>
@@ -363,7 +376,7 @@ function AttendanceReport({ bid }: { bid: number }) {
                 </table>
               </div>
               <div className="small muted" style={{ marginTop: 8 }}>
-                Below 75% is shown in red.
+                Below {r.min_pct}% is shown in red. A warning shows when a student was late {r.late_warn_days} or more days in a row.
               </div>
             </div>
             <div className="card">
@@ -419,8 +432,14 @@ function MyAttendance() {
       <Loaded q={q}>
         {(r) => (
           <>
+            <LateWarning a={r.info} you />
             <div className="kpis">
-              <Kpi ic="check" l="Attendance" v={pct(r.summary.pct)} alert={r.summary.pct !== null && r.summary.pct < 75} />
+              <Kpi
+                ic="check"
+                l="Attendance"
+                v={<span className={r.summary.pct !== null && r.summary.pct < MIN_PCT ? "att-low" : ""}>{pct(r.summary.pct)}</span>}
+                alert={r.summary.pct !== null && r.summary.pct < MIN_PCT}
+              />
               <Kpi ic="calendar" l="Present" v={r.summary.present} />
               <Kpi ic="clock" l="Late" v={r.summary.late} />
               <Kpi ic="alert" l="Absent" v={r.summary.absent} />

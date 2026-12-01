@@ -222,6 +222,7 @@ label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2); 
 .bar { height: 8px; background: #f0ece0; border-radius: 99px; overflow: hidden; min-width: 60px; }
 .bar > i { display: block; height: 100%; background: var(--navy); border-radius: 99px; transition: width .5s; }
 .bar.green > i { background: var(--teal); }
+.bar.red > i { background: #d92d20; }
 .barrow { display: grid; grid-template-columns: 140px 1fr 48px; gap: 10px; align-items: center; margin-bottom: 9px; }
 .barrow b { text-align: right; font-variant-numeric: tabular-nums; }
 .ring { width: 116px; height: 116px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; }
@@ -569,3 +570,6 @@ a.card.batch-tile .small { margin-top: 2px; }
 .att-table td:nth-child(3), .att-table td:nth-child(4) { height: 49px; }
 .att-low { color: #b42318; }
 .att-actions { gap: 6px; flex-wrap: wrap; }
+.att-warn { display: flex; gap: 8px; align-items: flex-start; }
+.att-warn svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+.att-flag { margin-left: 6px; font-size: 11px; }

@@ -186,6 +186,40 @@ def student_report(conn, allowed, batch_id=None):
     return sorted(out, key=lambda s: (s["batch_name"], -(s["composite"] or -1)))
 
 
+# ---------------------------------------------------------------- attendance
+ATTENDANCE_MIN_PCT = 90   # below this, attendance is shown in red
+LATE_WARN_DAYS = 2        # this many late days in a row (most recent marked days) puts a warning on the profile
+
+
+def attendance_summary(records):
+    """Totals and % for attendance records (each with a "status"); leave days don't count against the student."""
+    out = {k: sum(1 for r in records if r["status"] == k) for k in ("present", "late", "absent", "leave")}
+    counted = out["present"] + out["late"] + out["absent"]
+    out["days"] = len(records)
+    out["pct"] = round(100.0 * (out["present"] + out["late"]) / counted, 1) if counted else None
+    return out
+
+
+def late_streak(records):
+    """How many of the most recent marked days in a row were late (records: dicts with "day" and "status").
+    Leave days are skipped; any other status ends the streak. Returns (count, those days newest first)."""
+    days = []
+    for r in sorted(records, key=lambda r: r["day"], reverse=True):
+        if r["status"] == "leave":
+            continue
+        if r["status"] != "late":
+            break
+        days.append(r["day"])
+    return len(days), days
+
+
+def attendance_info(conn, student_id):
+    recs = rows(conn, "SELECT day, status, check_in FROM attendance WHERE student_id = ? ORDER BY day DESC", (student_id,))
+    n, days = late_streak(recs)
+    return dict(attendance_summary(recs), late_streak=n, late_days=days, late_warning=n >= LATE_WARN_DAYS,
+                min_pct=ATTENDANCE_MIN_PCT, low=(lambda p: p is not None and p < ATTENDANCE_MIN_PCT)(attendance_summary(recs)["pct"]))
+
+
 def student_detail(conn, student_id):
     s = compute_all(conn).get(student_id)
     if not s:
@@ -217,6 +251,7 @@ def student_detail(conn, student_id):
                                 AND (department_id IS NULL OR department_id = ?)))
           AND start_at >= datetime('now','localtime') ORDER BY start_at LIMIT 5""",
                          (s["batch_id"], s["department_id"]))
+    s["attendance"] = attendance_info(conn, student_id)
     return s
 
 
