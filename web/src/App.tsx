@@ -21,6 +21,7 @@ import { LeadsPage } from "./pages/Leads";
 import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { MyBatchesPage } from "./pages/MyBatches";
 import { GroupsPage } from "./pages/Groups";
+import { AttendancePage } from "./pages/Attendance";
 import { DepartmentsPage } from "./pages/Departments";
 import { SuggestionPage, SuggestionsPage } from "./pages/Suggestions";
 import { ModulesIndex, ModulesPage, MyModulesPage } from "./pages/Modules";
@@ -40,6 +41,7 @@ const NAV: NavItem[] = [
   ["departments", "Departments", "layers", (a) => a.isOps],
   ["my-batches", "My batches", "layers", (a) => a.user.role === "mentor"],
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
+  ["attendance", "Attendance", "check", (a) => a.isStaff || a.isOps || a.user.role === "student"],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
@@ -144,6 +146,7 @@ function Shell() {
           <Route path="/department/:id" element={<DepartmentOverviewPage />} />
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/batch/:id/groups" element={<GroupsPage />} />
+          <Route path="/attendance" element={<AttendancePage />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions/:id" element={hasSuggestions(s) ? <SuggestionPage /> : <Navigate to={home} replace />} />
           <Route path="/grievances" element={<GrievancesPage />} />

@@ -179,6 +179,19 @@ class SuggestionStatusIn(Body):
     status: Text = None  # new | in_progress | done | declined
 
 
+class AttendanceRecord(Body):
+    student_id: Id = None
+    status: Text = None  # present | late | absent | leave; blank = not marked (clears the day's record)
+    check_in: Text = None  # "HH:MM"
+    check_out: Text = None
+    note: Text = None
+
+
+class AttendanceIn(Body):
+    day: Text = None  # "YYYY-MM-DD"
+    records: List[AttendanceRecord] = []
+
+
 class GroupIn(Body):
     name: Text = None
     leader_id: Id = None

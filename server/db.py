@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -338,6 +338,17 @@ CREATE TABLE IF NOT EXISTS group_members (
     student_id BIGINT NOT NULL REFERENCES users(id),
     PRIMARY KEY (group_id, student_id));
 CREATE INDEX IF NOT EXISTS ix_group_members ON group_members(student_id);
+
+-- attendance: one row per student per class day (status, arrival / leaving time, who marked it and when)
+CREATE TABLE IF NOT EXISTS attendance (
+    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    student_id BIGINT NOT NULL REFERENCES users(id), day TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('present','late','absent','leave')),
+    check_in TEXT, check_out TEXT, note TEXT,
+    marked_by BIGINT REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (__NOW__),
+    UNIQUE (batch_id, student_id, day));
+CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(batch_id, day);
+CREATE INDEX IF NOT EXISTS ix_attendance_student ON attendance(student_id, day);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -643,6 +654,17 @@ CREATE TABLE IF NOT EXISTS group_members (
     student_id INTEGER NOT NULL REFERENCES users(id),
     PRIMARY KEY (group_id, student_id));
 CREATE INDEX IF NOT EXISTS ix_group_members ON group_members(student_id);
+
+-- attendance: one row per student per class day (status, arrival / leaving time, who marked it and when)
+CREATE TABLE IF NOT EXISTS attendance (
+    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES users(id), day TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('present','late','absent','leave')),
+    check_in TEXT, check_out TEXT, note TEXT,
+    marked_by INTEGER REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE (batch_id, student_id, day));
+CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(batch_id, day);
+CREATE INDEX IF NOT EXISTS ix_attendance_student ON attendance(student_id, day);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);

@@ -556,3 +556,16 @@ a.card.batch-tile .small { margin-top: 2px; }
 .group-mine { outline: 2px solid var(--teal); }
 @media (max-width: 1100px) { .group-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .group-grid { grid-template-columns: 1fr; } }
+/* attendance */
+.att-bar { gap: 8px; }
+.att-seg { flex-wrap: nowrap; }
+.att-seg button { padding: 6px 10px; font-size: 13px; white-space: nowrap; }
+.att-seg button.on.att-present { background: #dff3e8; color: #166534; }
+.att-seg button.on.att-late { background: var(--warn-soft); color: #8a4407; }
+.att-seg button.on.att-absent { background: #fde2e1; color: #b42318; }
+.att-seg button.on.att-leave { background: #e6eefc; color: #1d4ed8; }
+.att-table td { vertical-align: middle; }
+.att-table th:nth-child(3), .att-table th:nth-child(4) { min-width: 156px; }
+.att-table td:nth-child(3), .att-table td:nth-child(4) { height: 49px; }
+.att-low { color: #b42318; }
+.att-actions { gap: 6px; flex-wrap: wrap; }
