@@ -36,6 +36,8 @@ import { NotificationsPage, useUnreadNotifications } from "./pages/Notifications
 const seesModules = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps || (a.user.role === "dept_head" && !!a.user.department_id);
 // leave requests go to the batch mentor; department heads and the academic head can decide too, operations can read them (not the admin)
 const seesLeaves = (a: ReturnType<typeof useSession>) => a.user.role === "academic_head" || a.isOps || a.user.role === "mentor" || a.user.role === "dept_head";
+// the admin doesn't take attendance: they see each student's attendance in the student report
+const seesAttendance = (a: ReturnType<typeof useSession>) => (a.isStaff && a.user.role !== "admin") || a.isOps || a.user.role === "student";
 const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.isHead || a.user.role === "mentor" || a.user.role === "dept_head";
 
 type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>, extra: { myModules: number }) => boolean];
@@ -45,7 +47,7 @@ const NAV: NavItem[] = [
   ["departments", "Departments", "layers", (a) => a.isOps],
   ["my-batches", "My batches", "layers", (a) => a.user.role === "mentor"],
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
-  ["attendance", "Attendance", "check", (a) => a.isStaff || a.isOps || a.user.role === "student"],
+  ["attendance", "Attendance", "check", seesAttendance],
   ["leaves", "Leave requests", "calendar", seesLeaves],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
@@ -159,7 +161,7 @@ function Shell() {
           <Route path="/department/:id" element={<DepartmentOverviewPage />} />
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/batch/:id/groups" element={<GroupsPage />} />
-          <Route path="/attendance" element={<AttendancePage />} />
+          <Route path="/attendance" element={seesAttendance(s) ? <AttendancePage /> : <Navigate to={home} replace />} />
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/leaves" element={seesLeaves(s) ? <LeavesPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
