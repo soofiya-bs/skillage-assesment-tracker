@@ -34,8 +34,8 @@ import { NotificationsPage, useUnreadNotifications } from "./pages/Notifications
 // Department of Operations sends suggestions; mentors, department heads, the admin and academic head receive them
 // who opens the Modules page from the menu: the admin / academic head, department heads and operations
 const seesModules = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps || (a.user.role === "dept_head" && !!a.user.department_id);
-// leave requests go to the batch mentor; department heads and heads can decide too, operations can read them
-const seesLeaves = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps || a.user.role === "mentor" || a.user.role === "dept_head";
+// leave requests go to the batch mentor; department heads and the academic head can decide too, operations can read them (not the admin)
+const seesLeaves = (a: ReturnType<typeof useSession>) => a.user.role === "academic_head" || a.isOps || a.user.role === "mentor" || a.user.role === "dept_head";
 const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.isHead || a.user.role === "mentor" || a.user.role === "dept_head";
 
 type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>, extra: { myModules: number }) => boolean];

@@ -442,7 +442,7 @@ export function LeavesPage() {
 /** On a mentor's (or head's) dashboard: the leave requests waiting for them. Shows nothing when there are none. */
 export function PendingLeavesCard() {
   const { user } = useSession();
-  const q = useLeaves(["mentor", "dept_head", "admin", "academic_head"].includes(user.role));
+  const q = useLeaves(["mentor", "dept_head", "academic_head"].includes(user.role));
   const waiting = (q.data || []).filter((l) => l.can_decide && l.for_me);
   if (!waiting.length) return null;
   return (

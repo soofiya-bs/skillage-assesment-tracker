@@ -1,7 +1,7 @@
 """Leave requests: a student applies for leave (dates and a reason) and it goes to their batch mentor.
 
 The batch mentor approves or rejects it, with an optional reply. If the batch has no mentor, the head of the
-department, the admin or the academic head can decide instead (they can always step in). Approving marks the
+department or the academic head can decide instead (they can always step in). Approving marks the
 batch's class days in that range as "Leave" in attendance; a day already marked present or late is kept.
 A student can cancel a request while it is still pending. The Department of Operations can read them all.
 A request can carry one supporting document (a PDF or a photo, e.g. a medical certificate); the student gets a
@@ -12,7 +12,6 @@ import binascii
 import re
 from datetime import date, timedelta
 
-from .. import auth
 from ..db import row, rows
 from ..schemas import LeaveDecisionIn, LeaveIn
 from .attendance import now_ist
@@ -23,6 +22,8 @@ router = DbRouter(tags=["leaves"])
 
 MAX_DAYS = 30
 STATUSES = ("pending", "approved", "rejected", "cancelled")
+DECIDE_ALL = {"academic_head"}  # may decide any request (the admin doesn't deal with leave)
+READ_ALL = DECIDE_ALL | {"operations"}
 DOC_MAX = 3 * 1024 * 1024  # the request (base64) must stay under the 4.5 MB Vercel / 5 MB app body limit
 DOC_TYPES = {  # what a supporting document may be, recognised by its first bytes (the browser's type isn't trusted)
     "application/pdf": (lambda b: b[:5] == b"%PDF-", ".pdf"),
@@ -82,9 +83,9 @@ def _class_days(lv):
 
 
 def can_decide(user, lv):
-    """The batch mentor, the head of the batch's department, the admin and the academic head."""
+    """The batch mentor, the head of the batch's department and the academic head (not the admin)."""
     role = user["role"]
-    if role in auth.HEAD_ROLES:
+    if role in DECIDE_ALL:
         return True
     if role == "dept_head" and lv.get("department_id") == user.get("department_id"):
         return True
@@ -97,7 +98,7 @@ def _visible(ctx):
     role = u["role"]
     if role == "student":
         where, p = "l.student_id = ?", (u["id"],)
-    elif role in auth.VIEW_ALL_ROLES:
+    elif role in READ_ALL:
         where, p = "1 = 1", ()
     elif role == "dept_head":
         where, p = "b.department_id = ?", (u["department_id"],)
@@ -117,7 +118,7 @@ def _visible(ctx):
 
 @router.get("/api/leaves")
 def list_leaves(ctx: Ctx = Depends(signed_in)):
-    """Students: their own requests. Mentors: their batches'. Department heads: their department's. Heads and operations: all."""
+    """Students: their own requests. Mentors: their batches'. Department heads: their department's. The academic head and operations: all. The admin: none."""
     return _visible(ctx)
 
 
@@ -223,7 +224,7 @@ def leave_document(lid: int, ctx: Ctx = Depends(signed_in)):
     """The supporting document: for the student, whoever can decide on the request, and operations."""
     c, u = ctx.conn, ctx.user
     lv = _get(c, lid)
-    if not (lv["student_id"] == u["id"] or can_decide(u, lv) or u["role"] in auth.VIEW_ALL_ROLES):
+    if not (lv["student_id"] == u["id"] or can_decide(u, lv) or u["role"] in READ_ALL):
         raise ApiError(404, "Leave request not found.")
     d = row(c, "SELECT filename, mime, data FROM leave_documents WHERE leave_id = ?", (lid,))
     if not d:
