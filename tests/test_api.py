@@ -1,0 +1,1414 @@
+"""End-to-end API tests. Run:  python -m unittest discover tests -v"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+TMP = tempfile.mkdtemp()
+os.environ["SKILLAGE_DB"] = str(Path(TMP) / "test.db")
+os.environ["SKILLAGE_QUIET"] = "1"
+os.environ.pop("ANTHROPIC_API_KEY", None)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from server import app, seed  # noqa: E402
+
+PORT = 8765
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+def call(method, path, body=None, token=None, raw=False):
+    req = urllib.request.Request(BASE + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json",
+                                          **({"Authorization": "Bearer " + token} if token else {})})
+    try:
+        with urllib.request.urlopen(req) as r:
+            data = r.read()
+            return r.status, (data.decode() if raw else json.loads(data))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def login(email, pw):
+    s, r = call("POST", "/api/login", {"email": email, "password": pw, "want_token": True})
+    assert s == 200, r
+    return r["token"]
+
+
+class ApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        seed.seed()
+        pg = os.environ.get("TEST_DATABASE_URL")
+        if pg:  # run the whole suite against Postgres instead (copy the seeded data over)
+            from server import pgcopy
+            pgcopy.copy(os.environ["SKILLAGE_DB"], pg, reset=True, quiet=True)
+            os.environ["DATABASE_URL"] = pg
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", PORT), app.Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.head = login("head@skillage.in", "head123")
+        cls.faculty = login("ravi@skillage.in", "staff123")
+        cls.mentor = login("suresh.mentor@skillage.in", "staff123")
+        cls.student = login("diya.chopra@student.skillage.in", "student123")
+        cls.acc_head = login("acc.head@skillage.in", "staff123")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_auth_required_and_bad_login(self):
+        self.assertEqual(call("GET", "/api/dashboard")[0], 401)
+        self.assertEqual(call("POST", "/api/login", {"email": "head@skillage.in", "password": "x"})[0], 401)
+
+    def test_assignment_flow_submit_evaluate_rank(self):
+        s, me = call("GET", "/api/me", token=self.student)
+        s, r = call("POST", "/api/tasks", {"title": "Test JS task", "kind": "assignment", "batch_id": me["batch_id"],
+                                           "category": "JavaScript", "max_score": 20,
+                                           "due_date": "2099-01-01T23:59"}, self.faculty)
+        self.assertEqual(s, 200, r)
+        tid = r["id"]
+        s, r = call("POST", f"/api/tasks/{tid}/submit", {"content": "my answer", "link": "https://x.y"}, self.student)
+        self.assertEqual(s, 200, r)
+        self.assertFalse(r["late"])
+        s, t = call("GET", f"/api/tasks/{tid}", token=self.faculty)
+        row = [x for x in t["roster"] if x["student_id"] == me["id"]][0]
+        self.assertIsNotNone(row["submitted_at"])
+        # out-of-range score rejected
+        s, r = call("POST", f"/api/tasks/{tid}/evaluate", {"grades": [{"student_id": me["id"], "score": 25}]}, self.faculty)
+        self.assertEqual(s, 400)
+        s, r = call("POST", f"/api/tasks/{tid}/evaluate", {"grades": [{"student_id": me["id"], "score": 19, "feedback": "Great"}]}, self.faculty)
+        self.assertEqual(r["evaluated"], 1)
+        # resubmission after evaluation is blocked
+        s, r = call("POST", f"/api/tasks/{tid}/submit", {"content": "again"}, self.student)
+        self.assertEqual(s, 400)
+        s, d = call("GET", f"/api/students/{me['id']}", token=self.head)
+        self.assertTrue(any(x["task_id"] == tid and x["status"] == "evaluated" for x in d["tasks"]))
+
+    def test_class_activity_cannot_be_submitted_and_absent_counts_zero(self):
+        s, me = call("GET", "/api/me", token=self.student)
+        s, r = call("POST", "/api/tasks", {"title": "Live quiz", "kind": "class_activity", "batch_id": me["batch_id"],
+                                           "max_score": 10}, self.faculty)
+        tid = r["id"]
+        self.assertEqual(call("POST", f"/api/tasks/{tid}/submit", {"content": "x"}, self.student)[0], 400)
+        s, t = call("GET", f"/api/tasks/{tid}", token=self.faculty)
+        others = [x["student_id"] for x in t["roster"] if x["student_id"] != me["id"]]
+        s, r = call("POST", f"/api/tasks/{tid}/evaluate",
+                    {"grades": [{"student_id": sid, "score": 8} for sid in others]}, self.faculty)
+        self.assertEqual(r["evaluated"], len(others))
+        s, d = call("GET", f"/api/students/{me['id']}", token=self.head)
+        quiz = [x for x in d["tasks"] if x["task_id"] == tid][0]
+        self.assertEqual(quiz["status"], "absent")
+
+    def test_student_cannot_create_tasks_or_see_reports(self):
+        self.assertEqual(call("POST", "/api/tasks", {"title": "x", "batch_id": 1}, self.student)[0], 403)
+        self.assertEqual(call("GET", "/api/reports/mentors", token=self.student)[0], 403)
+        self.assertEqual(call("POST", "/api/assistant/ask", {"question": "hi"}, self.student)[0], 403)
+
+    def test_faculty_cannot_task_other_departments(self):
+        s, meta = call("GET", "/api/meta", token=self.head)
+        dm = [b for b in meta["batches"] if b["name"].startswith("ACC")][0]
+        s, r = call("POST", "/api/tasks", {"title": "x", "kind": "class_activity", "batch_id": dm["id"]}, self.faculty)
+        self.assertEqual(s, 403)
+
+    def test_faculty_sees_batch_tasks_but_grades_own(self):
+        _, me = call("GET", "/api/me", token=self.faculty)
+        _, mine = call("GET", "/api/tasks?mine=1", token=self.faculty)
+        self.assertTrue(mine)
+        self.assertTrue(all(t["created_by"] == me["id"] for t in mine))
+        # all faculty see every activity in the batches they teach (not only their own)
+        _, seen = call("GET", "/api/tasks", token=self.faculty)
+        taught = {x["batch_id"] for x in mine}
+        self.assertGreater(len({t["created_by"] for t in seen}), 1)
+        _, meta = call("GET", "/api/meta", token=self.faculty)
+        self.assertTrue({t["batch_id"] for t in seen} <= {b["id"] for b in meta["batches"]})
+        # mentor sees every teacher's tasks in their batches; head sees everything
+        _, ment = call("GET", "/api/tasks", token=self.mentor)
+        self.assertGreater(len({t["created_by"] for t in ment}), 1)
+        other = next(t for t in seen if t["created_by"] != me["id"] and t["batch_id"] in taught)
+        s, d = call("GET", f"/api/tasks/{other['id']}", token=self.faculty)
+        self.assertEqual(s, 200)
+        self.assertFalse(d["can_evaluate"])
+        self.assertTrue(call("GET", f"/api/tasks/{mine[0]['id']}", token=self.faculty)[1]["can_evaluate"])
+        # ...but only grade or delete their own
+        s, _ = call("POST", f"/api/tasks/{other['id']}/evaluate", {"grades": []}, token=self.faculty)
+        self.assertEqual(s, 403)
+        self.assertEqual(call("DELETE", f"/api/tasks/{other['id']}", token=self.faculty)[0], 403)
+        _, d = call("GET", "/api/dashboard", token=self.faculty)
+        for e in d["upcoming"]:
+            self.assertTrue(me["id"] in (e["host_id"], e["created_by"]) or e["batch_id"] is None, e)
+        self.assertEqual(d["stats"]["activities"], len(mine))
+
+    def test_mentor_sees_students_of_their_batches(self):
+        _, me = call("GET", "/api/me", token=self.mentor)
+        s, mb = call("GET", "/api/my-batches", token=self.mentor)
+        self.assertEqual(s, 200, mb)
+        self.assertTrue(mb)
+        self.assertTrue(all(b["mentor_id"] == me["id"] for b in mb))
+        studs = [x for b in mb for x in b["students"]]
+        self.assertTrue(studs)
+        self.assertTrue(all(x["email"] and x["roll_no"] for x in studs))
+        # the same students the head sees in those batches
+        _, allst = call("GET", "/api/admin/users?kind=students", token=self.head)
+        expect = {u["id"] for u in allst if u["batch_id"] in {b["id"] for b in mb}}
+        self.assertEqual({x["id"] for x in studs}, expect)
+        # plain faculty and students have no mentor batches
+        self.assertEqual(call("GET", "/api/my-batches", token=self.faculty)[0], 403)
+        self.assertEqual(call("GET", "/api/my-batches", token=self.student)[0], 403)
+
+    def test_report_scoping_for_faculty_and_mentor(self):
+        _, fac = call("GET", "/api/me", token=self.faculty)
+        _, men = call("GET", "/api/me", token=self.mentor)
+        # faculty: only their own faculty row, and students of their batches
+        s, r = call("GET", "/api/reports/faculty", token=self.faculty)
+        self.assertEqual(s, 200)
+        self.assertEqual([x["id"] for x in r["rows"]], [fac["id"]])
+        for kind in ("mentors", "batches", "departments"):
+            self.assertEqual(call("GET", f"/api/reports/{kind}", token=self.faculty)[0], 403, kind)
+            self.assertEqual(call("GET", f"/api/reports/{kind}.csv", token=self.faculty, raw=True)[0], 403, kind)
+        _, fb = call("GET", "/api/meta", token=self.faculty)
+        taught = {x["batch_id"] for x in fb["faculty_batches"] if x["faculty_id"] == fac["id"]}
+        _, st = call("GET", "/api/reports/students", token=self.faculty)
+        self.assertTrue(st["rows"])
+        self.assertTrue({x["batch_id"] for x in st["rows"]} <= taught)
+        # mentor: own mentor row, own mentored batches, students of mentored + taught batches
+        _, mr = call("GET", "/api/reports/mentors", token=self.mentor)
+        self.assertEqual([x["id"] for x in mr["rows"]], [men["id"]])
+        _, br = call("GET", "/api/reports/batches", token=self.mentor)
+        mentored = {b["id"] for b in mr["rows"][0]["batches"]}
+        self.assertEqual({b["id"] for b in br["rows"]}, mentored)
+        self.assertEqual(call("GET", "/api/reports/departments", token=self.mentor)[0], 403)
+        _, ms = call("GET", "/api/reports/students", token=self.mentor)
+        self.assertTrue({x["batch_id"] for x in ms["rows"]} >= mentored)
+        # academic head still sees every faculty member
+        _, hr = call("GET", "/api/reports/faculty", token=self.head)
+        self.assertGreater(len(hr["rows"]), 1)
+
+    def test_refer_and_earn(self):
+        admin = login("admin@skillage.in", "admin123")
+        s, mine = call("GET", "/api/referrals/mine", token=self.student)
+        self.assertEqual(s, 200)
+        self.assertTrue(mine["code"].startswith("SK"))
+        self.assertEqual(mine["stats"]["referred"], 0)
+        s, r = call("POST", "/api/referrals", {"name": "Kiran Friend", "phone": "+91 98765 43210",
+                                               "course": "Digital Marketing"}, token=self.student)
+        self.assertEqual(s, 200, r)
+        # duplicates, bad numbers and the admin account are refused
+        self.assertEqual(call("POST", "/api/referrals", {"name": "Again", "phone": "9876543210"}, token=self.faculty)[0], 400)
+        self.assertEqual(call("POST", "/api/referrals", {"name": "Short", "phone": "12345"}, token=self.student)[0], 400)
+        self.assertEqual(call("POST", "/api/referrals", {"name": "Already", "phone": "9000000001",
+                                                         "email": "ravi@skillage.in"}, token=self.student)[0], 400)
+        self.assertEqual(call("POST", "/api/referrals", {"name": "X", "phone": "9000000002"}, token=admin)[0], 403)
+        # only admin / academic head manage referrals
+        self.assertEqual(call("GET", "/api/admin/referrals", token=self.faculty)[0], 403)
+        self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"status": "enrolled"}, token=self.student)[0], 403)
+        self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"paid": True}, token=admin)[0], 400)  # not enrolled yet
+        self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"status": "enrolled"}, token=admin)[0], 200)
+        _, mine = call("GET", "/api/referrals/mine", token=self.student)
+        self.assertEqual(mine["stats"]["earned"], mine["reward"])
+        self.assertEqual(mine["stats"]["pending"], mine["reward"])
+        self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"paid": True}, token=admin)[0], 200)
+        _, mine = call("GET", "/api/referrals/mine", token=self.student)
+        self.assertEqual(mine["stats"]["pending"], 0)
+        self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"status": "contacted"}, token=admin)[0], 400)
+        _, allr = call("GET", "/api/admin/referrals", token=admin)
+        self.assertEqual(allr[0]["referrer_name"], "Diya Chopra")
+
+    def test_sales_head_follows_up_leads(self):
+        admin = login("admin@skillage.in", "admin123")
+        s, r = call("POST", "/api/users", {"role": "sales_head", "name": "Sana Sales", "email": "sana.sales@skillage.in",
+                                           "password": "Sales2026go"}, token=admin)
+        self.assertEqual(s, 200, r)
+        sales = login("sana.sales@skillage.in", "Sales2026go")
+        s, lead = call("POST", "/api/referrals", {"name": "Lead Person", "phone": "9123456780"}, token=self.mentor)
+        self.assertEqual(s, 200, lead)
+        s, leads = call("GET", "/api/admin/referrals", token=sales)
+        self.assertEqual(s, 200)
+        self.assertTrue(any(x["id"] == lead["id"] for x in leads))
+        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"status": "contacted"}, token=sales)[0], 200)
+        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"status": "enrolled"}, token=sales)[0], 200)
+        # paying the reward stays with the admin / academic head
+        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"paid": True}, token=sales)[0], 403)
+        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"paid": True}, token=self.head)[0], 200)
+        # leads only: no marks, reports, tasks or people management
+        self.assertEqual(call("GET", "/api/reports/students", token=sales)[0], 403)
+        self.assertEqual(call("POST", "/api/tasks", {"title": "x", "batch_id": 1}, token=sales)[0], 403)
+        self.assertEqual(call("GET", "/api/admin/users?kind=students", token=sales)[0], 403)
+        self.assertEqual(call("GET", "/api/students/1", token=sales)[0], 403)
+        self.assertEqual(call("GET", "/api/meta", token=sales)[1]["batches"], [])
+        # and other staff still can't open the leads list
+        self.assertEqual(call("GET", "/api/admin/referrals", token=self.faculty)[0], 403)
+
+    def test_grievance_redressal(self):
+        admin = login("admin@skillage.in", "admin123")
+        _, me = call("GET", "/api/me", token=self.student)
+        s, g = call("POST", "/api/grievances", {"category": "facilities", "subject": "Lab AC broken",
+                                                "description": "Secret detail: room 4 AC off all week", "anonymous": True},
+                    token=self.student)
+        self.assertEqual(s, 200, g)
+        s, g2 = call("POST", "/api/grievances", {"category": "fees", "subject": "Salary slip", "description": "Missing"},
+                     token=self.faculty)
+        self.assertEqual(s, 200, g2)
+        # bad input and the admin account are refused
+        self.assertEqual(call("POST", "/api/grievances", {"category": "x", "subject": "a", "description": "b"}, token=self.student)[0], 400)
+        self.assertEqual(call("POST", "/api/grievances", {"category": "other", "subject": "", "description": "b"}, token=self.student)[0], 400)
+        self.assertEqual(call("POST", "/api/grievances", {"category": "other", "subject": "a", "description": "b"}, token=admin)[0], 403)
+        # each person sees only their own; heads see all, without the anonymous person's name
+        mine = call("GET", "/api/grievances", token=self.student)[1]
+        self.assertEqual({x["id"] for x in mine}, {g["id"]})
+        self.assertEqual(mine[0]["submitter_name"], me["name"])
+        self.assertEqual(call("GET", f"/api/grievances/{g['id']}", token=self.faculty)[0], 404)
+        self.assertEqual(call("GET", f"/api/grievances/{g['id']}", token=self.mentor)[0], 404)
+        allg = {x["id"]: x for x in call("GET", "/api/grievances", token=self.head)[1]}
+        self.assertEqual(allg[g["id"]]["submitter_name"], "Anonymous")
+        self.assertIsNone(allg[g["id"]]["user_id"])
+        _, fac = call("GET", "/api/me", token=self.faculty)
+        self.assertEqual(allg[g2["id"]]["submitter_name"], fac["name"])
+        # a head replies -> in review; the student sees it
+        self.assertEqual(call("POST", f"/api/grievances/{g['id']}/messages", {"body": "Technician booked"}, token=self.head)[1]["status"], "in_review")
+        d = call("GET", f"/api/grievances/{g['id']}", token=self.student)[1]
+        self.assertEqual(d["messages"][0]["body"], "Technician booked")
+        self.assertFalse(d["can_handle"])
+        # only heads set the status; a reply from the student reopens a resolved grievance
+        self.assertEqual(call("PUT", f"/api/grievances/{g['id']}", {"status": "resolved"}, token=self.student)[0], 403)
+        self.assertEqual(call("PUT", f"/api/grievances/{g['id']}", {"status": "resolved"}, token=admin)[0], 200)
+        self.assertEqual(call("POST", f"/api/grievances/{g['id']}/messages", {"body": "Still broken"}, token=self.student)[1]["status"], "open")
+        d = call("GET", f"/api/grievances/{g['id']}", token=self.head)[1]
+        self.assertEqual(d["messages"][1]["author_name"], "Anonymous")
+        self.assertEqual(call("PUT", f"/api/grievances/{g['id']}", {"status": "closed"}, token=self.head)[0], 200)
+        self.assertEqual(call("POST", f"/api/grievances/{g['id']}/messages", {"body": "x"}, token=self.student)[0], 400)
+        # the confidential text never reaches the audit log
+        log = call("GET", "/api/admin/audit?q=grievance", token=admin)[1]["items"]
+        self.assertTrue(log)  # status changes are logged...
+        self.assertFalse(any("Secret" in (x["detail"] or "") or "Technician" in (x["detail"] or "") for x in log))
+
+    def test_faculty_can_also_mentor_a_batch(self):
+        admin = login("admin@skillage.in", "admin123")
+        _, me = call("GET", "/api/me", token=self.faculty)
+        self.assertEqual(me["role"], "faculty")
+        self.assertNotIn("base_role", me)
+        _, meta = call("GET", "/api/meta", token=admin)
+        b = next(x for x in meta["batches"] if x["mentor_id"])
+        old_mentor = b["mentor_id"]
+        # before: faculty can't do mentor-only things
+        self.assertEqual(call("POST", "/api/timetable/generate", {"batch_id": b["id"], "slots": ["09:30-11:00"],
+                                                                  "requirements": []}, token=self.faculty)[0], 403)
+        self.assertEqual(call("PUT", f"/api/batches/{b['id']}", {"mentor_id": me["id"]}, token=admin)[0], 200)
+        try:
+            _, me2 = call("GET", "/api/me", token=self.faculty)
+            self.assertEqual((me2["role"], me2["base_role"]), ("mentor", "faculty"))
+            s, rep = call("GET", "/api/reports/mentors", token=self.faculty)
+            self.assertEqual(s, 200, rep)
+            self.assertEqual([r["id"] for r in rep["rows"]], [me["id"]])
+            self.assertIn(b["id"], {x["id"] for x in call("GET", "/api/meta", token=self.faculty)[1]["batches"]})
+            # the admin still sees a faculty member (who also mentors)
+            staff = {u["id"]: u for u in call("GET", "/api/admin/users?kind=staff", token=admin)[1]}
+            self.assertEqual(staff[me["id"]]["role"], "faculty")
+            self.assertIn(b["id"], [m["id"] for m in staff[me["id"]]["mentoring"]])
+            # can't be turned into a non-teaching role while mentoring
+            self.assertEqual(call("PUT", f"/api/users/{me['id']}", {"role": "dept_head", "department_id": 1}, token=admin)[0], 400)
+            # students, heads and other non-teaching staff still can't be made mentors
+            _, stu = call("GET", "/api/me", token=self.student)
+            self.assertEqual(call("PUT", f"/api/batches/{b['id']}", {"mentor_id": stu["id"]}, token=admin)[0], 400)
+        finally:
+            self.assertEqual(call("PUT", f"/api/batches/{b['id']}", {"mentor_id": old_mentor}, token=admin)[0], 200)
+        _, me3 = call("GET", "/api/me", token=self.faculty)
+        self.assertEqual(me3["role"], "faculty")
+
+    def test_batch_types_and_timing(self):
+        admin = login("admin@skillage.in", "admin123")
+        _, meta = call("GET", "/api/meta", token=admin)
+        dept = meta["departments"][0]
+        mode = (dept.get("modes") or "online,offline").split(",")[0]
+        base = {"department_id": dept["id"], "mode": mode, "subjects": ["Basics"]}
+        s, r = call("POST", "/api/batches", {**base, "name": "Type Test MW", "class_days": [0, 1, 2], "timing": "full_day"}, token=admin)
+        self.assertEqual(s, 200, r)
+        s, r2 = call("POST", "/api/batches", {**base, "name": "Type Test AM", "class_days": [0, 1, 2, 3, 4], "timing": "morning"}, token=admin)
+        self.assertEqual(s, 200, r2)
+        self.assertEqual(call("POST", "/api/batches", {**base, "name": "Type Test Bad", "class_days": [0], "timing": "night"}, token=admin)[0], 400)
+        s, r3 = call("POST", "/api/batches", {**base, "name": "Type Test Default", "class_days": [3, 4, 5]}, token=admin)
+        self.assertEqual(s, 200, r3)
+        got = {b["id"]: b for b in call("GET", "/api/admin/batches", token=admin)[1]}
+        self.assertEqual((got[r["id"]]["class_days"], got[r["id"]]["timing"]), ([0, 1, 2], "full_day"))
+        self.assertEqual(got[r2["id"]]["timing"], "morning")
+        self.assertEqual(got[r3["id"]]["timing"], "full_day")  # not given: full day
+        # editing other fields keeps the timing; it can be changed on its own
+        self.assertEqual(call("PUT", f"/api/batches/{r2['id']}", {"name": "Type Test AM2"}, token=admin)[0], 200)
+        self.assertEqual({b["id"]: b for b in call("GET", "/api/meta", token=admin)[1]["batches"]}[r2["id"]]["timing"], "morning")
+        self.assertEqual(call("PUT", f"/api/batches/{r2['id']}", {"timing": "afternoon"}, token=admin)[0], 200)
+        self.assertEqual({b["id"]: b for b in call("GET", "/api/meta", token=admin)[1]["batches"]}[r2["id"]]["timing"], "afternoon")
+        for x in (r, r2, r3):  # leave the shared data as it was
+            self.assertEqual(call("DELETE", f"/api/batches/{x['id']}", token=admin)[0], 200)
+
+    def test_activity_criteria_columns(self):
+        _, me = call("GET", "/api/me", token=self.student)
+        crit = [{"name": "Research", "max": 5}, {"name": "Structure", "max": 5}, {"name": "Voice", "max": 10}]
+        s, r = call("POST", "/api/tasks", {"title": "Talk with rubric", "kind": "class_activity", "batch_id": me["batch_id"],
+                                           "max_score": 99, "criteria": crit}, self.faculty)
+        self.assertEqual(s, 200, r)
+        t = call("GET", f"/api/tasks/{r['id']}", token=self.faculty)[1]
+        self.assertEqual(t["max_score"], 20)  # the total of the criteria, not the 99 sent
+        self.assertEqual([c["name"] for c in t["criteria"]], ["Research", "Structure", "Voice"])
+        others = [x["student_id"] for x in t["roster"] if x["student_id"] != me["id"]]
+        url = f"/api/tasks/{r['id']}/evaluate"
+        # partly filled or over a criterion's maximum is refused
+        self.assertEqual(call("POST", url, {"grades": [{"student_id": me["id"], "criteria": [4, "", 7]}]}, self.faculty)[0], 400)
+        self.assertEqual(call("POST", url, {"grades": [{"student_id": me["id"], "criteria": [6, 4, 7]}]}, self.faculty)[0], 400)
+        s, ev = call("POST", url, {"grades": [{"student_id": me["id"], "criteria": [4, 3.5, 9], "feedback": "Good"},
+                                              {"student_id": others[0], "criteria": ["", "", ""]}]}, self.faculty)
+        self.assertEqual(ev["evaluated"], 1)
+        row = next(x for x in call("GET", f"/api/tasks/{r['id']}", token=self.faculty)[1]["roster"] if x["student_id"] == me["id"])
+        self.assertEqual((row["score"], row["criteria_scores"]), (16.5, [4, 3.5, 9]))
+        mine = call("GET", f"/api/tasks/{r['id']}", token=self.student)[1]
+        self.assertEqual(mine["my"]["criteria_scores"], [4, 3.5, 9])
+        # once marks are entered per criterion, the criteria are fixed
+        self.assertEqual(call("PUT", f"/api/tasks/{r['id']}", {"criteria": [{"name": "Other", "max": 20}]}, self.faculty)[0], 400)
+        self.assertEqual(call("PUT", f"/api/tasks/{r['id']}", {"title": "Talk with rubric (renamed)"}, self.faculty)[0], 200)
+        # criteria can be added to an activity that already has plain scores, if they add up to its maximum
+        s, r2 = call("POST", "/api/tasks", {"title": "Plain talk", "kind": "class_activity", "batch_id": me["batch_id"],
+                                            "max_score": 25}, self.faculty)
+        call("POST", f"/api/tasks/{r2['id']}/evaluate", {"grades": [{"student_id": me["id"], "score": 20}]}, self.faculty)
+        five = [{"name": f"C{i}", "max": 5} for i in range(5)]
+        self.assertEqual(call("PUT", f"/api/tasks/{r2['id']}", {"criteria": five[:4]}, self.faculty)[0], 400)  # 20 != 25
+        self.assertEqual(call("PUT", f"/api/tasks/{r2['id']}", {"criteria": five}, self.faculty)[0], 200)
+        self.assertEqual(len(call("GET", f"/api/tasks/{r2['id']}", token=self.faculty)[1]["criteria"]), 5)
+        # other teachers can't change it
+        self.assertEqual(call("PUT", f"/api/tasks/{r2['id']}", {"criteria": []}, self.acc_head)[0], 403)
+        for x in (r, r2):
+            call("DELETE", f"/api/tasks/{x['id']}", token=self.faculty)
+
+    def test_operations_sees_every_department_and_changes_nothing(self):
+        admin = login("admin@skillage.in", "admin123")
+        s, r = call("POST", "/api/users", {"role": "operations", "name": "Olive Operations", "email": "ops@skillage.in",
+                                           "password": "Ops2026view"}, token=admin)
+        self.assertEqual(s, 200, r)
+        ops = login("ops@skillage.in", "Ops2026view")
+        # reads: the same departments, batches, staff, students, tasks and reports as the academic head
+        _, mh = call("GET", "/api/meta", token=self.head)
+        _, mo = call("GET", "/api/meta", token=ops)
+        for k in ("departments", "batches", "staff"):
+            self.assertEqual({x["id"] for x in mo[k]}, {x["id"] for x in mh[k]}, k)
+        for path in ("/api/admin/batches", "/api/admin/users?kind=students", "/api/admin/users?kind=staff", "/api/tasks?limit=300",
+                     "/api/reports/mentors", "/api/reports/faculty", "/api/reports/batches", "/api/reports/departments",
+                     "/api/reports/students"):
+            (sh, dh), (so, do) = call("GET", path, token=self.head), call("GET", path, token=ops)
+            self.assertEqual((sh, so), (200, 200), path)
+            self.assertEqual(len(do["rows"] if isinstance(do, dict) else do), len(dh["rows"] if isinstance(dh, dict) else dh), path)
+        dept = next(d for d in mo["departments"] if any(b["department_id"] == d["id"] and b["students"] for b in mo["batches"]))
+        one = call("GET", f"/api/admin/users?kind=students&department_id={dept['id']}&page=1", token=ops)[1]
+        self.assertEqual({x["department_name"] for x in one["items"]}, {dept["name"]})
+        sid = one["items"][0]["id"]
+        for path in (f"/api/students/{sid}", "/api/dashboard", "/api/leaderboard", "/api/best", "/api/announcements"):
+            self.assertEqual(call("GET", path, token=ops)[0], 200, path)
+        self.assertEqual(call("POST", "/api/assistant/ask", {"question": "pending evaluations"}, token=ops)[0], 200)
+        # department-wide events of every department are visible
+        s, ev = call("POST", "/api/events", {"title": "Dept only", "kind": "event", "start_at": "2099-03-02T10:00",
+                                             "end_at": "2099-03-02T11:00", "department_id": dept["id"]}, token=self.head)
+        self.assertEqual(s, 200, ev)
+        seen = call("GET", "/api/events?from=2099-03-01&to=2099-03-04", token=ops)[1]
+        self.assertIn(ev["id"], {x["id"] for x in seen})
+        # changes nothing, and doesn't reach settings, the audit log, leads or people management
+        t = call("GET", "/api/tasks", token=ops)[1][0]
+        self.assertFalse(call("GET", f"/api/tasks/{t['id']}", token=ops)[1]["can_evaluate"])
+        b = mo["batches"][0]["id"]
+        for method, path, body in (
+                ("POST", "/api/tasks", {"title": "x", "kind": "class_activity", "batch_id": b}),
+                ("PUT", f"/api/tasks/{t['id']}", {"title": "x"}), ("DELETE", f"/api/tasks/{t['id']}", None),
+                ("POST", f"/api/tasks/{t['id']}/evaluate", {"grades": []}),
+                ("POST", "/api/users", {"name": "x"}), ("PUT", f"/api/users/{sid}", {"name": "x"}),
+                ("POST", f"/api/users/{sid}/password", {}), ("POST", "/api/users/import", {"csv": "a,b"}),
+                ("POST", "/api/batches", {"name": "x"}), ("PUT", f"/api/batches/{b}", {"name": "x"}),
+                ("DELETE", f"/api/batches/{b}", None), ("POST", f"/api/batches/{b}/faculty", {}),
+                ("DELETE", f"/api/batches/{b}/faculty?faculty_id=1&subject=x", None),
+                ("POST", "/api/departments", {"name": "x", "code": "x"}), ("PUT", f"/api/departments/{dept['id']}", {"name": "x"}),
+                ("DELETE", f"/api/departments/{dept['id']}", None),
+                ("POST", "/api/events", {"title": "x"}), ("DELETE", f"/api/events/{ev['id']}", None),
+                ("POST", "/api/timetable/generate", {"batch_id": b}), ("POST", "/api/announcements", {"title": "x", "body": "y"}),
+                ("DELETE", "/api/announcements/1", None), ("PUT", "/api/settings", {"institute_name": "x"}),
+                ("GET", "/api/admin/audit", None), ("GET", "/api/admin/overview", None), ("GET", "/api/assistant/log", None),
+                ("GET", "/api/admin/referrals", None), ("PUT", "/api/referrals/1", {"status": "contacted"}),
+                ("PUT", "/api/grievances/1", {"status": "closed"})):
+            self.assertEqual(call(method, path, body, token=ops)[0], 403, (method, path))
+        # grievances stay confidential: only their own
+        s, g = call("POST", "/api/grievances", {"category": "other", "subject": "a", "description": "b"}, token=self.student)
+        self.assertEqual(call("GET", "/api/grievances", token=ops)[1], [])
+        self.assertEqual(call("GET", f"/api/grievances/{g['id']}", token=ops)[0], 404)
+        call("DELETE", f"/api/events/{ev['id']}", token=self.head)
+
+    def test_operations_suggestions_reach_the_mentor_and_head(self):
+        admin = login("admin@skillage.in", "admin123")
+        s, r = call("POST", "/api/users", {"role": "operations", "name": "Omar Ops", "email": "omar.ops@skillage.in",
+                                           "password": "Ops2026send"}, token=admin)
+        self.assertEqual(s, 200, r)
+        ops = login("omar.ops@skillage.in", "Ops2026send")
+        _, tg = call("GET", "/api/suggestions/targets", token=ops)
+        _, ment = call("GET", "/api/me", token=self.mentor)
+        _, dh = call("GET", "/api/me", token=self.acc_head)
+        mine = next(b for b in call("GET", "/api/my-batches", token=self.mentor)[1])
+        other = next(b for b in call("GET", "/api/admin/batches", token=admin)[1] if b["mentor_id"] and b["mentor_id"] != ment["id"])
+        self.assertEqual(next(b for b in tg["batches"] if b["id"] == mine["id"])["recipient"], ment["name"])
+        self.assertEqual(next(d for d in tg["departments"] if d["id"] == dh["department_id"])["recipient"], dh["name"])
+        url = "/api/suggestions"
+        before = call("GET", url + "/new-count", token=self.mentor)[1]["new"]
+        # one request per target, and bad input is refused
+        for bad in ({"title": "", "body": "x", "batch_ids": [mine["id"]]}, {"title": "x", "body": "", "batch_ids": [mine["id"]]},
+                    {"title": "x", "body": "x"}, {"title": "x", "body": "x", "batch_ids": [999999]},
+                    {"title": "x", "body": "x", "department_ids": "all"}):
+            self.assertEqual(call("POST", url, bad, token=ops)[0], 400, bad)
+        s, r = call("POST", url, {"title": "Start on time", "body": "Begin at 9:30", "batch_ids": [mine["id"], other["id"], mine["id"]],
+                                  "department_ids": [dh["department_id"]]}, token=ops)
+        self.assertEqual((s, r["created"]), (200, 3))
+        b_mine, b_other, d_acc = r["ids"]
+        ids = lambda tok: {x["id"] for x in call("GET", url, token=tok)[1]}
+        # each goes to its own mentor / head; operations, admin and academic head see all three
+        self.assertEqual(ids(self.mentor) & set(r["ids"]), {b_mine})
+        self.assertEqual(ids(self.acc_head) & set(r["ids"]), {d_acc})
+        for tok in (ops, admin, self.head):
+            self.assertTrue(set(r["ids"]) <= ids(tok))
+        self.assertEqual(ids(self.faculty), set())
+        self.assertEqual(ids(self.student), set())
+        for tok in (self.faculty, self.student):
+            self.assertEqual(call("GET", f"{url}/{b_mine}", token=tok)[0], 404)
+            self.assertEqual(call("POST", f"{url}/{b_mine}/messages", {"body": "x"}, token=tok)[0], 404)
+        self.assertEqual(call("GET", f"{url}/{b_other}", token=self.mentor)[0], 404)
+        self.assertEqual(call("PUT", f"{url}/{d_acc}", {"status": "done"}, token=self.mentor)[0], 404)
+        self.assertEqual(call("GET", url + "/new-count", token=self.mentor)[1]["new"], before + 1)
+        self.assertEqual(call("GET", url + "/new-count", token=ops)[1]["new"], 0)
+        # only operations sends them
+        for tok in (admin, self.head, self.mentor, self.acc_head, self.faculty, self.student):
+            self.assertEqual(call("POST", url, {"title": "x", "body": "x", "batch_ids": [mine["id"]]}, token=tok)[0], 403)
+            self.assertEqual(call("GET", url + "/targets", token=tok)[0], 403)
+        # the mentor replies (in progress), operations answers, the mentor marks it done; operations can't set the status
+        self.assertEqual(call("POST", f"{url}/{b_mine}/messages", {"body": "From Monday"}, token=self.mentor)[1]["status"], "in_progress")
+        self.assertEqual(call("GET", url + "/new-count", token=self.mentor)[1]["new"], before)
+        self.assertEqual(call("POST", f"{url}/{b_mine}/messages", {"body": "Thanks"}, token=ops)[1]["status"], "in_progress")
+        self.assertEqual(call("PUT", f"{url}/{b_mine}", {"status": "done"}, token=ops)[0], 403)
+        self.assertEqual(call("PUT", f"{url}/{b_mine}", {"status": "later"}, token=self.mentor)[0], 400)
+        self.assertEqual(call("PUT", f"{url}/{b_mine}", {"status": "done"}, token=self.mentor)[0], 200)
+        d = call("GET", f"{url}/{b_mine}", token=ops)[1]
+        self.assertEqual((d["status"], [m["body"] for m in d["messages"]], d["handler_name"]), ("done", ["From Monday", "Thanks"], ment["name"]))
+        self.assertEqual({x["id"]: x["status"] for x in call("GET", url, token=ops)[1]}[b_other], "new")  # answered separately
+        # it follows the batch: a new mentor (here a faculty member) gets it, the old one no longer does
+        _, fac = call("GET", "/api/me", token=self.faculty)
+        self.assertEqual(call("PUT", f"/api/batches/{mine['id']}", {"mentor_id": fac["id"]}, token=admin)[0], 200)
+        try:
+            self.assertIn(b_mine, ids(self.faculty))
+            self.assertNotIn(b_mine, ids(self.mentor))
+            # no mentor: the admin and academic head are the ones it waits for
+            call("PUT", f"/api/batches/{mine['id']}", {"mentor_id": None}, token=admin)
+            call("PUT", f"{url}/{b_mine}", {"status": "new"}, token=admin)
+            g = call("GET", f"{url}/{b_mine}", token=self.head)[1]
+            self.assertEqual((g["recipients"], g["for_me"]), ([], True))
+            self.assertGreaterEqual(call("GET", url + "/new-count", token=self.head)[1]["new"], 1)
+        finally:
+            self.assertEqual(call("PUT", f"/api/batches/{mine['id']}", {"mentor_id": ment["id"]}, token=admin)[0], 200)
+        # deleting an (empty) batch or department that has suggestions still works
+        _, nd = call("POST", "/api/departments", {"name": "Sugg Dept", "code": "SGD"}, token=admin)
+        _, nb = call("POST", "/api/batches", {"name": "Sugg Batch", "department_id": nd["id"], "mode": "offline", "class_days": [0],
+                                              "subjects": ["X"]}, token=admin)
+        s, x = call("POST", url, {"title": "t", "body": "b", "batch_ids": [nb["id"]], "department_ids": [nd["id"]]}, token=ops)
+        call("POST", f"{url}/{x['ids'][0]}/messages", {"body": "hi"}, token=admin)
+        self.assertEqual(call("DELETE", f"/api/batches/{nb['id']}", token=admin)[0], 200)
+        self.assertEqual(call("DELETE", f"/api/departments/{nd['id']}", token=admin)[0], 200)
+        self.assertFalse(set(x["ids"]) & ids(ops))
+
+    def test_department_head_and_subjects(self):
+        admin = login("admin@skillage.in", "admin123")
+        mk = lambda role, n: call("POST", "/api/users", {"role": role, "name": f"Dept {n}", "email": f"dept.{n}@skillage.in",
+                                                          "password": "Dept2026x"}, token=admin)[1]["id"]
+        f1, f2 = mk("faculty", "one"), mk("faculty", "two")
+        s, d = call("POST", "/api/departments", {"name": "Robotics", "code": "RB", "subjects": ["Arduino", "arduino", " Sensors "],
+                                                 "head_ids": [f1]}, token=admin)
+        self.assertEqual(s, 200, d)
+        dep = lambda: next(x for x in call("GET", "/api/meta", token=admin)[1]["departments"] if x["id"] == d["id"])
+        self.assertEqual(dep()["subjects"], ["Arduino", "Sensors"])
+        staff = lambda: {u["id"]: u for u in call("GET", "/api/admin/users?kind=staff", token=admin)[1]}
+        self.assertEqual((staff()[f1]["role"], staff()[f1]["department_id"]), ("dept_head", d["id"]))  # faculty became head
+        # the new head sees only this department
+        h1 = login("dept.one@skillage.in", "Dept2026x")
+        self.assertEqual({x["id"] for x in call("GET", "/api/meta", token=h1)[1]["departments"]}, {d["id"]})
+        # replace the head: the old one goes back to faculty in the same department
+        s, _ = call("PUT", f"/api/departments/{d['id']}", {"name": "Robotics", "code": "RB", "head_ids": [f2]}, token=admin)
+        self.assertEqual(s, 200)
+        st = staff()
+        self.assertEqual((st[f2]["role"], st[f1]["role"], st[f1]["department_id"]), ("dept_head", "faculty", d["id"]))
+        self.assertEqual(dep()["subjects"], ["Arduino", "Sensors"])  # not sent: unchanged
+        # subjects can be changed or cleared; editing without head_ids leaves the heads alone
+        call("PUT", f"/api/departments/{d['id']}", {"name": "Robotics", "code": "RB", "subjects": ["ROS"]}, token=admin)
+        self.assertEqual((dep()["subjects"], staff()[f2]["role"]), (["ROS"], "dept_head"))
+        call("PUT", f"/api/departments/{d['id']}", {"name": "Robotics", "code": "RB", "subjects": []}, token=admin)
+        self.assertEqual(dep()["subjects"], [])
+        # who can't be made head
+        _, ment = call("GET", "/api/me", token=self.mentor)  # mentors a batch
+        _, stu = call("GET", "/api/me", token=self.student)
+        for bad in ([ment["id"]], [stu["id"]], [999999], "x"):
+            self.assertEqual(call("PUT", f"/api/departments/{d['id']}", {"name": "Robotics", "code": "RB", "head_ids": bad},
+                                  token=admin)[0], 400, bad)
+        self.assertEqual(staff()[f2]["role"], "dept_head")  # a refused change leaves everything as it was
+        self.assertEqual(call("PUT", "/api/departments/999999", {"name": "X", "code": "XX"}, token=admin)[0], 404)
+        self.assertEqual(call("PUT", f"/api/departments/{d['id']}", {"name": "Robotics", "code": "RB", "head_ids": []},
+                              token=self.head)[0], 200)  # the academic head manages departments too
+        self.assertEqual(staff()[f2]["role"], "faculty")
+        self.assertEqual(call("PUT", f"/api/departments/{d['id']}", {"name": "R", "code": "R", "head_ids": [f2]}, token=h1)[0], 403)
+        for u in (f1, f2):
+            call("PUT", f"/api/users/{u}", {"active": False}, token=admin)
+
+    def test_department_modules_and_their_faculty(self):
+        admin = login("admin@skillage.in", "admin123")
+        mk = lambda role, n, extra=None: call("POST", "/api/users", {"role": role, "name": f"Mod {n}", "email": f"mod.{n}@skillage.in",
+                                                                     "password": "Mod2026xx", **(extra or {})}, token=admin)[1]["id"]
+        s, d = call("POST", "/api/departments", {"name": "Business Admin Test", "code": "BAT",
+                                                 "subjects": ["Personal Grooming & Soft Skills", "Digital Competency"]}, token=admin)
+        self.assertEqual(s, 200, d)
+        did = d["id"]
+        head_id = mk("dept_head", "head", {"department_id": did})
+        fac1, fac2 = mk("faculty", "fac1"), mk("faculty", "fac2")
+        head, f1 = login("mod.head@skillage.in", "Mod2026xx"), login("mod.fac1@skillage.in", "Mod2026xx")
+        url = f"/api/departments/{did}/modules"
+        names = lambda tok=head: [m["name"] for m in call("GET", url, token=tok)[1]["modules"]]
+        self.assertEqual(names(), ["Personal Grooming & Soft Skills", "Digital Competency"])  # typed when adding the department
+        # the department head adds, renames, reorders and assigns faculty
+        s, m3 = call("POST", url, {"name": "  AI for   Business ", "faculty_ids": [fac1]}, token=head)
+        self.assertEqual(s, 200, m3)
+        self.assertEqual(call("POST", url, {"name": "ai for business"}, token=head)[0], 400)  # no duplicates
+        self.assertEqual(call("POST", url, {"name": " "}, token=head)[0], 400)
+        mods = call("GET", url, token=head)[1]
+        self.assertTrue(mods["can_manage"])
+        m1, m2 = mods["modules"][0]["id"], mods["modules"][1]["id"]
+        self.assertEqual(names()[2], "AI for Business")
+        self.assertEqual(call("PUT", f"/api/modules/{m1}", {"faculty_ids": [fac1, fac2, fac1]}, token=head)[0], 200)
+        self.assertEqual(call("PUT", f"/api/modules/{m2}", {"name": "Digital Competency & Tools"}, token=head)[0], 200)
+        self.assertEqual(call("PUT", f"{url}/order", {"ids": [m3["id"], m1, m2]}, token=head)[0], 200)
+        self.assertEqual(names(), ["AI for Business", "Personal Grooming & Soft Skills", "Digital Competency & Tools"])
+        self.assertEqual(call("PUT", f"{url}/order", {"ids": [m1, m2]}, token=head)[0], 400)  # must list every module
+        # the faculty member's profile: the modules they manage, numbered, with who shares them
+        mine = call("GET", "/api/me/modules", token=f1)[1]
+        self.assertEqual([(m["number"], m["name"]) for m in mine], [(1, "AI for Business"), (2, "Personal Grooming & Soft Skills")])
+        self.assertEqual({f["name"] for f in mine[1]["faculty"]}, {"Mod fac1", "Mod fac2"})
+        staff = {u["id"]: u for u in call("GET", "/api/admin/users?kind=staff", token=admin)[1]}
+        self.assertEqual({m["name"] for m in staff[fac2]["modules"]}, {"Personal Grooming & Soft Skills"})
+        # new batches start with the modules (meta "subjects" follow them)
+        dep = next(x for x in call("GET", "/api/meta", token=admin)[1]["departments"] if x["id"] == did)
+        self.assertEqual(dep["subjects"], names())
+        # only the department's head (or the admin / academic head) changes them; faculty and other heads read or nothing
+        self.assertTrue(call("GET", url, token=self.head)[1]["can_manage"])  # academic head
+        s, fm = call("GET", url, token=f1)  # module faculty can open their department's syllabus, read only
+        self.assertEqual((s, fm["can_manage"]), (200, False))
+        self.assertEqual(call("GET", url, token=self.faculty)[0], 404)  # unrelated faculty can't
+        self.assertEqual(call("POST", url, {"name": "By admin"}, token=admin)[0], 200)
+        for tok in (f1, self.acc_head, self.faculty, self.mentor):
+            self.assertIn(call("POST", url, {"name": "Nope"}, token=tok)[0], (403, 404))
+            self.assertIn(call("PUT", f"/api/modules/{m1}", {"name": "Nope"}, token=tok)[0], (403, 404))
+            self.assertIn(call("DELETE", f"/api/modules/{m1}", token=tok)[0], (403, 404))
+        self.assertEqual(call("GET", url, token=self.student)[0], 404)
+        self.assertEqual(call("PUT", f"/api/modules/{m1}", {"faculty_ids": [999999]}, token=head)[0], 400)
+        _, stu = call("GET", "/api/me", token=self.student)
+        self.assertEqual(call("PUT", f"/api/modules/{m1}", {"faculty_ids": [stu["id"]]}, token=head)[0], 400)
+        # the department form still edits them by name: kept modules keep their faculty
+        call("PUT", f"/api/departments/{did}", {"name": "Business Admin Test", "code": "BAT",
+                                                "subjects": ["Personal Grooming & Soft Skills", "Sales"]}, token=admin)
+        self.assertEqual(names(), ["Personal Grooming & Soft Skills", "Sales"])
+        self.assertEqual([m["name"] for m in call("GET", "/api/me/modules", token=f1)[1]], ["Personal Grooming & Soft Skills"])
+        # removing a module removes its assignments
+        keep = call("GET", url, token=head)[1]["modules"][0]["id"]
+        self.assertEqual(call("DELETE", f"/api/modules/{keep}", token=head)[0], 200)
+        self.assertEqual(call("GET", "/api/me/modules", token=f1)[1], [])
+        for u in (head_id, fac1, fac2):
+            call("PUT", f"/api/users/{u}", {"active": False}, token=admin)
+
+    def test_department_and_batch_overview(self):
+        admin = login("admin@skillage.in", "admin123")
+        dm_head = login("dm.head@skillage.in", "staff123")
+        _, me = call("GET", "/api/me", token=dm_head)
+        did = me["department_id"]
+        s, d = call("GET", f"/api/departments/{did}/overview", token=dm_head)
+        self.assertEqual(s, 200, d)
+        _, allb = call("GET", "/api/admin/batches", token=admin)
+        mine = {b["id"] for b in allb if b["department_id"] == did}
+        self.assertEqual({b["id"] for b in d["batches"]}, mine)
+        self.assertEqual([h["name"] for h in d["heads"]], [me["name"]])
+        # every mentor of the department's batches is listed as a mentor, with the batches they mentor
+        mentors = {m["id"]: m for m in d["mentors"]}
+        for b in allb:
+            if b["department_id"] == did and b["mentor_id"]:
+                self.assertIn(b["id"], [x["id"] for x in mentors[b["mentor_id"]]["mentoring"]])
+        self.assertTrue(d["faculty"])
+        self.assertFalse({f["id"] for f in d["faculty"]} & set(mentors))
+        teach = {(t["faculty_id"], t["batch_id"]) for f in d["faculty"] + d["mentors"] for t in f["teaches"]}
+        self.assertTrue(all(b in mine for _, b in teach))
+        # other departments' heads, faculty and students can't open it; heads and operations can
+        self.assertEqual(call("GET", f"/api/departments/{did}/overview", token=self.acc_head)[0], 403)
+        self.assertEqual(call("GET", f"/api/departments/{did}/overview", token=self.faculty)[0], 403)
+        self.assertEqual(call("GET", f"/api/departments/{did}/overview", token=self.student)[0], 403)
+        self.assertEqual(call("GET", f"/api/departments/{did}/overview", token=self.head)[0], 200)
+        self.assertEqual(call("GET", "/api/departments/999999/overview", token=admin)[0], 404)
+        # a batch's overview report
+        bid = d["batches"][0]["id"]
+        s, o = call("GET", f"/api/batches/{bid}/overview", token=dm_head)
+        self.assertEqual(s, 200, o)
+        self.assertEqual(o["batch"]["students"], len(o["students"]))
+        self.assertEqual(sum(o["bands"].values()), len(o["students"]))
+        self.assertTrue(o["can_see_department"])
+        rep = next(r for r in call("GET", "/api/reports/batches", token=dm_head)[1]["rows"] if r["id"] == bid)
+        self.assertEqual((o["batch"]["avg_score"], o["batch"]["at_risk"]), (rep["avg_score"], rep["at_risk"]))
+        self.assertTrue(all(t["evaluated"] <= o["batch"]["students"] for t in o["tasks"]))
+        # the batch's mentor can open it; teachers and students of other batches can't
+        mentor_tok = login(next(u["email"] for u in call("GET", "/api/admin/users?kind=staff", token=admin)[1]
+                                if u["id"] == d["batches"][0]["mentor_id"]), "staff123")
+        s, om = call("GET", f"/api/batches/{bid}/overview", token=mentor_tok)
+        self.assertEqual((s, om["can_see_department"]), (200, False))
+        other = next(b["id"] for b in allb if b["department_id"] != did)
+        self.assertEqual(call("GET", f"/api/batches/{other}/overview", token=dm_head)[0], 404)
+        self.assertEqual(call("GET", f"/api/batches/{bid}/overview", token=self.student)[0], 403)
+        self.assertEqual(call("GET", f"/api/batches/{bid}/overview", token=self.acc_head)[0], 404)
+
+    def test_module_as_a_teachers_subject(self):
+        admin = login("admin@skillage.in", "admin123")
+        s, d = call("POST", "/api/departments", {"name": "Hospital Mgmt Test", "code": "HMT", "modes": "offline",
+                                                 "subjects": ["Front Office", "Medical Records"]}, token=admin)
+        self.assertEqual(s, 200, d)
+        s, b = call("POST", "/api/batches", {"name": "HMT Batch", "department_id": d["id"], "mode": "offline", "class_days": [0],
+                                             "subjects": ["Front Office"]}, token=admin)
+        self.assertEqual(s, 200, b)
+        # adding a faculty member with a module that isn't yet a subject of the batch
+        s, u = call("POST", "/api/users", {"role": "faculty", "name": "Mod Teacher", "email": "mod.teacher@skillage.in",
+                                           "password": "Teach2026x", "batch_id": b["id"], "subject": "medical records"}, token=admin)
+        self.assertEqual(s, 200, u)
+        bat = next(x for x in call("GET", "/api/admin/batches", token=admin)[1] if x["id"] == b["id"])
+        self.assertEqual(sorted(x["subject"] for x in bat["subjects"]), ["Front Office", "Medical Records"])  # module's own spelling
+        self.assertEqual([t["faculty_id"] for t in bat["teachers"] if t["subject"] == "Medical Records"], [u["id"]])
+        tok = login("mod.teacher@skillage.in", "Teach2026x")
+        self.assertEqual([m["name"] for m in call("GET", "/api/me/modules", token=tok)[1]], ["Medical Records"])
+        # assigning a teacher to a batch subject that is also a module links them to that module too
+        _, ravi = call("GET", "/api/me", token=self.faculty)
+        self.assertEqual(call("POST", f"/api/batches/{b['id']}/faculty", {"faculty_id": ravi["id"], "subject": "Front Office"},
+                              token=admin)[0], 200)
+        self.assertIn("Front Office", [m["name"] for m in call("GET", "/api/me/modules", token=self.faculty)[1]])
+        # anything else is still refused, and refused requests change nothing
+        self.assertEqual(call("POST", f"/api/batches/{b['id']}/faculty", {"faculty_id": ravi["id"], "subject": "Astronomy"},
+                              token=admin)[0], 400)
+        s, _ = call("POST", "/api/users", {"role": "faculty", "name": "No Mod", "email": "no.mod@skillage.in", "password": "Teach2026x",
+                                           "batch_id": b["id"], "subject": "Astronomy"}, token=admin)
+        self.assertEqual(s, 400)
+        self.assertFalse(any(x["email"] == "no.mod@skillage.in" for x in call("GET", "/api/admin/users?kind=staff", token=admin)[1]))
+        # tidy up: Ravi's assignment would otherwise show up in other tests
+        call("DELETE", f"/api/batches/{b['id']}/faculty?faculty_id={ravi['id']}&subject=Front%20Office", token=admin)
+        mods = call("GET", f"/api/departments/{d['id']}/modules", token=admin)[1]["modules"]
+        fo = next(m for m in mods if m["name"] == "Front Office")
+        call("PUT", f"/api/modules/{fo['id']}", {"faculty_ids": []}, token=admin)
+        call("PUT", f"/api/users/{u['id']}", {"active": False}, token=admin)
+
+    def test_faculty_in_many_departments_batches_and_modules(self):
+        admin = login("admin@skillage.in", "admin123")
+        _, meta = call("GET", "/api/meta", token=admin)
+        with_batches = [d for d in meta["departments"] if any(b["department_id"] == d["id"] for b in meta["batches"])]
+        d1, d2 = with_batches[0], with_batches[1]
+        b1 = next(b for b in meta["batches"] if b["department_id"] == d1["id"])
+        b2 = next(b for b in meta["batches"] if b["department_id"] == d2["id"])
+        s1 = next(x["subject"] for x in meta["batch_subjects"] if x["batch_id"] == b1["id"])
+        s2 = next(x["subject"] for x in meta["batch_subjects"] if x["batch_id"] == b2["id"])
+        _, m1 = call("POST", f"/api/departments/{d1['id']}/modules", {"name": "Multi Mod A"}, token=admin)
+        _, m2 = call("POST", f"/api/departments/{d2['id']}/modules", {"name": "Multi Mod B"}, token=admin)
+        _, m3 = call("POST", f"/api/departments/{d2['id']}/modules", {"name": "Multi Mod C"}, token=admin)
+        s, u = call("POST", "/api/users", {"role": "faculty", "name": "Many Hats", "email": "many.hats@skillage.in", "password": "Hats2026xx",
+                                           "department_ids": [d1["id"], d2["id"]],
+                                           "assignments": [{"batch_id": b1["id"], "subject": s1}, {"batch_id": b2["id"], "subject": s2},
+                                                           {"batch_id": b2["id"], "subject": "Multi Mod C"}],
+                                           "module_ids": [m1["id"], m2["id"]]}, token=admin)
+        self.assertEqual(s, 200, u)
+        staff = lambda: next(x for x in call("GET", "/api/admin/users?kind=staff", token=admin)[1] if x["id"] == u["id"])
+        st = staff()
+        self.assertEqual((st["department_id"], st["department_ids"]), (d1["id"], [d1["id"], d2["id"]]))
+        self.assertEqual({(t["batch_id"], t["subject"]) for t in st["teaches"]}, {(b1["id"], s1), (b2["id"], s2), (b2["id"], "Multi Mod C")})
+        self.assertEqual({m["id"] for m in st["modules"]}, {m1["id"], m2["id"], m3["id"]})  # C came with its batch subject
+        # each department's head sees them (in their staff list and department page)
+        tok = login("many.hats@skillage.in", "Hats2026xx")
+        self.assertEqual({d["id"] for d in call("GET", "/api/meta", token=tok)[1]["departments"]}, {d1["id"], d2["id"]})
+        _, mods = call("GET", "/api/modules", token=admin)
+        self.assertTrue({m1["id"], m2["id"], m3["id"]} <= {m["id"] for m in mods})
+        self.assertEqual(call("GET", "/api/modules", token=self.faculty)[0], 403)
+        for d in (d1, d2):
+            o = call("GET", f"/api/departments/{d['id']}/overview", token=admin)[1]
+            self.assertIn(u["id"], {x["id"] for x in o["faculty"] + o["mentors"]})
+        # editing replaces each list that is sent; what isn't sent stays
+        s, _ = call("PUT", f"/api/users/{u['id']}", {"department_ids": [d2["id"]], "assignments": [{"batch_id": b2["id"], "subject": s2}],
+                                                    "module_ids": [m2["id"]]}, token=admin)
+        self.assertEqual(s, 200)
+        st = staff()
+        self.assertEqual((st["department_id"], st["department_ids"]), (d2["id"], [d2["id"]]))
+        self.assertEqual([(t["batch_id"], t["subject"]) for t in st["teaches"]], [(b2["id"], s2)])
+        self.assertEqual({m["id"] for m in st["modules"]}, {m2["id"]})
+        self.assertEqual(call("PUT", f"/api/users/{u['id']}", {"name": "Many Hats"}, token=admin)[0], 200)
+        self.assertEqual({m["id"] for m in staff()["modules"]}, {m2["id"]})
+        # bad input is refused and changes nothing
+        for bad in ({"department_ids": [999999]}, {"module_ids": [999999]}, {"assignments": [{"batch_id": b1["id"], "subject": "Astronomy"}]},
+                    {"assignments": [{"batch_id": b1["id"]}]}, {"assignments": "x"}):
+            self.assertEqual(call("PUT", f"/api/users/{u['id']}", bad, token=admin)[0], 400, bad)
+        self.assertEqual({m["id"] for m in staff()["modules"]}, {m2["id"]})
+        _, ops = call("GET", "/api/me", token=self.head)
+        self.assertEqual(call("PUT", f"/api/users/{ops['id']}", {"module_ids": []}, token=admin)[0], 400)  # not for heads
+        call("PUT", f"/api/users/{u['id']}", {"active": False, "assignments": [], "module_ids": []}, token=admin)
+        for m in (m1, m2, m3):
+            call("DELETE", f"/api/modules/{m['id']}", token=admin)
+
+    def test_faculty_with_several_modules_in_one_batch(self):
+        admin = login("admin@skillage.in", "admin123")
+        s, d = call("POST", "/api/departments", {"name": "One Batch Dept", "code": "OBD", "modes": "offline",
+                                                 "subjects": ["Mod One", "Mod Two", "Mod Three"]}, token=admin)
+        _, b = call("POST", "/api/batches", {"name": "OBD Batch", "department_id": d["id"], "mode": "offline", "class_days": [0],
+                                             "subjects": ["Mod One"]}, token=admin)
+        s, u = call("POST", "/api/users", {"role": "faculty", "name": "Three Mods", "email": "three.mods@skillage.in", "password": "Mods2026xx",
+                                           "department_ids": [d["id"]],
+                                           "assignments": [{"batch_id": b["id"], "subject": x} for x in ("Mod One", "Mod Two", "Mod Three")]},
+                    token=admin)
+        self.assertEqual(s, 200, u)
+        st = next(x for x in call("GET", "/api/admin/users?kind=staff", token=admin)[1] if x["id"] == u["id"])
+        self.assertEqual(sorted(t["subject"] for t in st["teaches"] if t["batch_id"] == b["id"]), ["Mod One", "Mod Three", "Mod Two"])
+        self.assertEqual(sorted(m["name"] for m in st["modules"]), ["Mod One", "Mod Three", "Mod Two"])
+        bat = next(x for x in call("GET", "/api/admin/batches", token=admin)[1] if x["id"] == b["id"])
+        self.assertEqual(sorted(x["subject"] for x in bat["subjects"]), ["Mod One", "Mod Three", "Mod Two"])
+        tok = login("three.mods@skillage.in", "Mods2026xx")
+        self.assertEqual(len(call("GET", "/api/me/modules", token=tok)[1]), 3)
+        o = call("GET", f"/api/batches/{b['id']}/overview", token=admin)[1]
+        self.assertEqual(sorted(t["subject"] for t in o["teachers"] if t["id"] == u["id"]), ["Mod One", "Mod Three", "Mod Two"])
+        # dropping one module from that batch keeps the other two
+        call("PUT", f"/api/users/{u['id']}", {"assignments": [{"batch_id": b["id"], "subject": x} for x in ("Mod One", "Mod Three")]}, token=admin)
+        st = next(x for x in call("GET", "/api/admin/users?kind=staff", token=admin)[1] if x["id"] == u["id"])
+        self.assertEqual(sorted(t["subject"] for t in st["teaches"]), ["Mod One", "Mod Three"])
+        call("PUT", f"/api/users/{u['id']}", {"active": False, "assignments": [], "module_ids": []}, token=admin)
+
+    def test_batch_groups_and_group_wise_grading(self):
+        admin = login("admin@skillage.in", "admin123")
+        bid = call("GET", "/api/my-batches", token=self.mentor)[1][0]["id"]
+        s, r = call("GET", f"/api/batches/{bid}/groups", token=self.mentor)
+        self.assertEqual(s, 200, r)
+        self.assertTrue(r["can_manage"])
+        for g in r["groups"]:  # start clean
+            call("DELETE", f"/api/groups/{g['id']}", token=self.mentor)
+        studs = [x["id"] for x in call("GET", f"/api/batches/{bid}/groups", token=self.mentor)[1]["ungrouped"]]
+        self.assertGreaterEqual(len(studs), 4)
+        # group-wise activities need groups first
+        s, e = call("POST", "/api/tasks", {"title": "Group pitch", "kind": "class_activity", "batch_id": bid, "max_score": 10,
+                                          "group_wise": True}, token=self.mentor)
+        self.assertEqual(s, 400, e)
+        # the mentor creates a named group with a leader (the leader joins even if not listed)
+        s, g = call("POST", f"/api/batches/{bid}/groups", {"name": "Falcons", "leader_id": studs[0], "member_ids": [studs[1]]},
+                    token=self.mentor)
+        self.assertEqual(s, 200, g)
+        self.assertEqual(call("POST", f"/api/batches/{bid}/groups", {"name": "falcons"}, token=self.mentor)[0], 400)
+        # faculty and students can't change groups
+        self.assertIn(call("POST", f"/api/batches/{bid}/groups", {"name": "X"}, token=self.faculty)[0], (403, 404))
+        self.assertIn(call("PUT", f"/api/groups/{g['id']}", {"name": "X"}, token=self.student)[0], (403, 404))
+        # the rest are split at random into groups; nobody is left out
+        s, a = call("POST", f"/api/batches/{bid}/groups/auto", {"count": 3}, token=self.mentor)
+        self.assertEqual(s, 200, a)
+        r = call("GET", f"/api/batches/{bid}/groups", token=self.mentor)[1]
+        self.assertEqual(len(r["groups"]), 4)
+        self.assertEqual(r["ungrouped"], [])
+        self.assertTrue(all(x["leader_id"] for x in r["groups"]))
+        falcons = next(x for x in r["groups"] if x["id"] == g["id"])
+        self.assertEqual(falcons["leader_id"], studs[0])
+        self.assertEqual(sorted(m["id"] for m in falcons["members"]), sorted(studs[:2]))
+        # moving a student into Falcons takes them out of their old group
+        other = next(x for x in r["groups"] if x["id"] != g["id"])
+        moved = other["members"][0]["id"]
+        self.assertEqual(call("PUT", f"/api/groups/{g['id']}", {"member_ids": studs[:2] + [moved]}, token=self.mentor)[0], 200)
+        r = call("GET", f"/api/batches/{bid}/groups", token=self.mentor)[1]
+        self.assertEqual(sum(1 for x in r["groups"] for m in x["members"] if m["id"] == moved), 1)
+        falcons = next(x for x in r["groups"] if x["id"] == g["id"])
+        # a group-wise activity: one mark for Falcons reaches every member
+        s, t = call("POST", "/api/tasks", {"title": "Group pitch", "kind": "class_activity", "batch_id": bid, "max_score": 10,
+                                          "group_wise": True}, token=self.mentor)
+        self.assertEqual(s, 200, t)
+        # switchable while nobody is graded; listed under the "group" filter
+        self.assertEqual(call("PUT", f"/api/tasks/{t['id']}", {"group_wise": False}, token=self.mentor)[0], 200)
+        self.assertNotIn(t["id"], [x["id"] for x in call("GET", "/api/tasks?kind=group", token=self.mentor)[1]])
+        self.assertEqual(call("PUT", f"/api/tasks/{t['id']}", {"group_wise": True}, token=self.mentor)[0], 200)
+        self.assertIn(t["id"], [x["id"] for x in call("GET", "/api/tasks?kind=group", token=self.mentor)[1]])
+        s, ev = call("POST", f"/api/tasks/{t['id']}/evaluate", {"grades": [{"group_id": g["id"], "score": 8, "feedback": "Strong"}]},
+                     token=self.mentor)
+        self.assertEqual(s, 200, ev)
+        self.assertEqual(call("PUT", f"/api/tasks/{t['id']}", {"group_wise": False}, token=self.mentor)[0], 400)  # graded: locked
+        self.assertEqual(ev["evaluated"], len(falcons["members"]))
+        task = call("GET", f"/api/tasks/{t['id']}", token=self.mentor)[1]
+        self.assertTrue(task["group_wise"])
+        self.assertEqual(len(task["groups"]), 4)
+        fm = {m["id"] for m in falcons["members"]}
+        for row_ in task["roster"]:
+            if row_["student_id"] in fm:
+                self.assertEqual((row_["score"], row_["group_id"]), (8, g["id"]))
+            else:
+                self.assertIsNone(row_["score"])
+        # renaming and changing the leader
+        self.assertEqual(call("PUT", f"/api/groups/{g['id']}", {"name": "Eagles", "leader_id": moved}, token=self.mentor)[0], 200)
+        r = call("GET", f"/api/batches/{bid}/groups", token=self.mentor)[1]
+        eg = next(x for x in r["groups"] if x["id"] == g["id"])
+        self.assertEqual((eg["name"], eg["leader_id"]), ("Eagles", moved))
+        call("DELETE", f"/api/tasks/{t['id']}", token=self.mentor)
+        for x in r["groups"]:
+            self.assertEqual(call("DELETE", f"/api/groups/{x['id']}", token=self.mentor)[0], 200)
+        # a student sees their own group
+        me = call("GET", "/api/me", token=self.student)[1]
+        call("POST", f"/api/batches/{me['batch_id']}/groups/auto", {"count": 4}, token=admin)
+        mine = call("GET", "/api/me/groups", token=self.student)[1]
+        self.assertEqual(len(mine), 1)
+        self.assertIn(me["id"], [m["id"] for m in mine[0]["members"]])
+        sr = call("GET", f"/api/batches/{me['batch_id']}/groups", token=self.student)[1]
+        self.assertFalse(sr["can_manage"])
+        self.assertEqual(sr["my_group_id"], mine[0]["id"])
+        self.assertNotIn("ungrouped", sr)
+        for x in sr["groups"]:
+            call("DELETE", f"/api/groups/{x['id']}", token=admin)
+
+    def test_leave_requests_go_to_the_mentor(self):
+        from datetime import date, timedelta
+        bid = call("GET", "/api/my-batches", token=self.mentor)[1][0]["id"]
+        sheet = call("GET", f"/api/batches/{bid}/attendance", token=self.mentor)[1]
+        who = sheet["students"][-1]
+        stu = login(who["name"].lower().replace(" ", ".") + "@student.skillage.in", "student123")
+        today = date.fromisoformat(sheet["today"])
+        mon = today - timedelta(days=21 + today.weekday())  # a Monday three weeks back: Mon, Tue, Wed are class days
+        d1, d2, d3 = [(mon + timedelta(days=n)).isoformat() for n in (0, 1, 2)]
+        # bad requests
+        self.assertEqual(call("POST", "/api/leaves", {"from_day": d1, "to_day": d3}, token=stu)[0], 400)  # no reason
+        self.assertEqual(call("POST", "/api/leaves", {"from_day": d3, "to_day": d1, "reason": "x"}, token=stu)[0], 400)
+        self.assertEqual(call("POST", "/api/leaves", {"from_day": d1, "to_day": (today + timedelta(days=20)).isoformat(),
+                                                      "reason": "x"}, token=stu)[0], 400)  # over 30 days
+        self.assertEqual(call("POST", "/api/leaves", {"from_day": d1, "reason": "x"}, token=self.mentor)[0], 403)
+        # already marked: absent on d1 (becomes leave), present on d2 (kept)
+        call("POST", f"/api/batches/{bid}/attendance", {"day": d1, "records": [{"student_id": who["id"], "status": "absent"}]}, token=self.mentor)
+        call("POST", f"/api/batches/{bid}/attendance", {"day": d2, "records": [{"student_id": who["id"], "status": "present"}]}, token=self.mentor)
+        import base64
+        pdf = b"%PDF-1.4 medical certificate %%EOF"
+        doc = {"name": "certificate.pdf", "data": base64.b64encode(pdf).decode()}
+        bad = {"name": "note.html", "data": base64.b64encode(b"<script>alert(1)</script>").decode()}
+        self.assertEqual(call("POST", "/api/leaves", {"from_day": d1, "to_day": d3, "reason": "Fever", "document": bad}, token=stu)[0], 400)
+        s, lv = call("POST", "/api/leaves", {"from_day": d1, "to_day": d3, "reason": "Fever", "document": doc}, token=stu)
+        self.assertEqual((s, lv["status"], lv["batch_id"], lv["doc_name"], lv["doc_size"]), (200, "pending", bid, "certificate.pdf", len(pdf)), lv)
+        self.assertNotIn("data", lv)
+        # the mentor (and the student) can open the document; another student can't
+        s, body = call("GET", f"/api/leaves/{lv['id']}/document", token=self.mentor, raw=True)
+        self.assertEqual((s, body.encode()), (200, pdf))
+        self.assertEqual(call("GET", f"/api/leaves/{lv['id']}/document", token=stu, raw=True)[0], 200)
+        self.assertEqual(call("GET", f"/api/leaves/{lv['id']}/document", token=self.student)[0], 404)
+        unread = call("GET", "/api/notifications/unread-count", token=stu)[1]["unread"]
+        self.assertEqual(call("POST", "/api/leaves", {"from_day": d3, "reason": "again"}, token=stu)[0], 400)  # overlaps
+        # it reaches the mentor (with a count for the menu); others can't decide
+        self.assertGreaterEqual(call("GET", "/api/leaves/pending-count", token=self.mentor)[1]["pending"], 1)
+        mine = next(x for x in call("GET", "/api/leaves", token=self.mentor)[1] if x["id"] == lv["id"])
+        self.assertTrue(mine["can_decide"] and mine["for_me"])
+        self.assertEqual(mine["days"], 3)
+        self.assertNotIn(lv["id"], [x["id"] for x in call("GET", "/api/leaves", token=self.student)[1]])
+        self.assertEqual(call("PUT", f"/api/leaves/{lv['id']}", {"status": "approved"}, token=self.faculty)[0], 403)
+        self.assertEqual(call("PUT", f"/api/leaves/{lv['id']}", {"status": "maybe"}, token=self.mentor)[0], 400)
+        s, r = call("PUT", f"/api/leaves/{lv['id']}", {"status": "approved", "reply": "Get well soon"}, token=self.mentor)
+        self.assertEqual((s, r["status"], r["marked"], r["reply"]), (200, "approved", 2, "Get well soon"), r)
+        for day, want in ((d1, "leave"), (d2, "present"), (d3, "leave")):
+            st = call("GET", f"/api/batches/{bid}/attendance?day={day}", token=self.mentor)[1]
+            self.assertEqual(next(x for x in st["students"] if x["id"] == who["id"])["status"], want, day)
+        # the student is notified
+        n = call("GET", "/api/notifications", token=stu)[1]
+        self.assertEqual(n["unread"], unread + 1)
+        self.assertEqual((n["items"][0]["kind"], n["items"][0]["link"]), ("leave_approved", "/attendance"))
+        self.assertIn("approved", n["items"][0]["title"])
+        self.assertIn("Get well soon", n["items"][0]["body"])
+        self.assertEqual(call("POST", "/api/notifications/read", {"ids": [n["items"][0]["id"]]}, token=self.mentor)[1]["unread"],
+                         call("GET", "/api/notifications/unread-count", token=self.mentor)[1]["unread"])  # not theirs: no change
+        self.assertEqual(call("POST", "/api/notifications/read", {}, token=stu)[1]["unread"], 0)
+        self.assertEqual(call("PUT", f"/api/leaves/{lv['id']}", {"status": "rejected"}, token=self.mentor)[0], 400)
+        self.assertEqual(call("POST", f"/api/leaves/{lv['id']}/cancel", token=stu)[0], 400)
+        mine = call("GET", "/api/leaves", token=stu)[1]
+        self.assertEqual((mine[0]["status"], mine[0]["decided_by_name"] is not None), ("approved", True))
+        # a later one: cancelled by the student; another rejected by a head
+        later = (today + timedelta(days=5)).isoformat()
+        l2 = call("POST", "/api/leaves", {"from_day": later, "reason": "Family function"}, token=stu)[1]
+        self.assertEqual(call("POST", f"/api/leaves/{l2['id']}/cancel", token=self.mentor)[0], 403)
+        self.assertEqual(call("POST", f"/api/leaves/{l2['id']}/cancel", token=stu)[0], 200)
+        l3 = call("POST", "/api/leaves", {"from_day": later, "reason": "Family function"}, token=stu)[1]
+        s, r = call("PUT", f"/api/leaves/{l3['id']}", {"status": "rejected", "reply": "Exam that day"}, token=self.head)
+        self.assertEqual((s, r["status"], r["marked"]), (200, "rejected", 0))
+        # the admin doesn't see or handle leave requests
+        admin = login("admin@skillage.in", "admin123")
+        self.assertEqual(call("GET", "/api/leaves", token=admin)[1], [])
+        self.assertEqual(call("GET", "/api/leaves/pending-count", token=admin)[1]["pending"], 0)
+        self.assertEqual(call("GET", f"/api/leaves/{lv['id']}/document", token=admin)[0], 404)
+        self.assertEqual(call("PUT", f"/api/leaves/{l3['id']}", {"status": "approved"}, token=admin)[0], 403)
+        n = call("GET", "/api/notifications", token=stu)[1]
+        self.assertEqual((n["unread"], n["items"][0]["kind"]), (1, "leave_rejected"))
+        self.assertEqual(call("GET", f"/api/leaves/{l3['id']}/document", token=stu)[0], 404)  # none attached
+
+    def test_attendance_with_times(self):
+        from datetime import date, timedelta
+        bid = call("GET", "/api/my-batches", token=self.mentor)[1][0]["id"]
+        s, sheet = call("GET", f"/api/batches/{bid}/attendance", token=self.mentor)
+        self.assertEqual(s, 200, sheet)
+        self.assertTrue(sheet["can_mark"])
+        day = (date.fromisoformat(sheet["today"]) - timedelta(days=1)).isoformat()
+        ids = [x["id"] for x in sheet["students"]]
+        self.assertGreaterEqual(len(ids), 4)
+        recs = [{"student_id": ids[0], "status": "present", "check_in": "09:02", "check_out": "16:30"},
+                {"student_id": ids[1], "status": "late", "check_in": "09:41", "note": "bus"},
+                {"student_id": ids[2], "status": "absent", "check_in": "09:00"},  # times dropped for absent
+                {"student_id": ids[3], "status": "leave"}]
+        s, r = call("POST", f"/api/batches/{bid}/attendance", {"day": day, "records": recs}, token=self.mentor)
+        self.assertEqual((s, r.get("saved")), (200, 4), r)
+        sheet = call("GET", f"/api/batches/{bid}/attendance?day={day}", token=self.mentor)[1]
+        by = {x["id"]: x for x in sheet["students"]}
+        self.assertEqual((by[ids[0]]["status"], by[ids[0]]["check_in"], by[ids[0]]["check_out"]), ("present", "09:02", "16:30"))
+        self.assertEqual((by[ids[1]]["status"], by[ids[1]]["note"]), ("late", "bus"))
+        self.assertIsNone(by[ids[2]]["check_in"])
+        self.assertTrue(by[ids[0]]["marked_at"] and by[ids[0]]["marked_by_name"])
+        self.assertEqual(sheet["summary"]["pct"], round(100 * 2 / 3, 1))  # leave doesn't count against
+        # bad input
+        self.assertEqual(call("POST", f"/api/batches/{bid}/attendance", {"day": day, "records": [
+            {"student_id": ids[0], "status": "present", "check_in": "9am"}]}, token=self.mentor)[0], 400)
+        self.assertEqual(call("POST", f"/api/batches/{bid}/attendance", {"day": day, "records": [
+            {"student_id": ids[0], "status": "present", "check_in": "10:00", "check_out": "09:00"}]}, token=self.mentor)[0], 400)
+        future = (date.fromisoformat(sheet["today"]) + timedelta(days=2)).isoformat()
+        self.assertEqual(call("POST", f"/api/batches/{bid}/attendance", {"day": future, "records": recs}, token=self.mentor)[0], 400)
+        # clearing a mark
+        r = call("POST", f"/api/batches/{bid}/attendance", {"day": day, "records": [{"student_id": ids[3], "status": ""}]},
+                 token=self.mentor)[1]
+        self.assertEqual(r["cleared"], 1)
+        # report
+        rep = call("GET", f"/api/batches/{bid}/attendance/report?from={day}&to={day}", token=self.mentor)[1]
+        st = {x["id"]: x for x in rep["students"]}
+        self.assertEqual((st[ids[0]]["present"], st[ids[0]]["pct"], st[ids[0]]["first_in"]), (1, 100.0, "09:02"))
+        self.assertEqual(st[ids[2]]["pct"], 0.0)
+        self.assertEqual(rep["days"][0]["day"], day)
+        # students and outsiders can't read or mark the batch sheet
+        self.assertEqual(call("GET", f"/api/batches/{bid}/attendance", token=self.student)[0], 404)
+        me = call("GET", "/api/me", token=self.student)[1]
+        mine = call("GET", "/api/me/attendance", token=self.student)[1]
+        self.assertIn("summary", mine)
+        # a mentor's own batches come first; any faculty member can take attendance in any batch
+        mb = call("GET", "/api/attendance/batches", token=self.mentor)[1]
+        mentored = {x["id"] for x in call("GET", "/api/my-batches", token=self.mentor)[1]}
+        self.assertEqual({x["id"] for x in mb if x["mine"]}, mentored)
+        self.assertGreater(len(mb), len(mentored))
+        other = next(x["id"] for x in mb if not x["mine"])
+        self.assertTrue(call("GET", f"/api/batches/{other}/attendance", token=self.mentor)[1]["can_mark"])
+        fb = call("GET", "/api/attendance/batches", token=self.faculty)[1]
+        visible = {x["id"] for x in call("GET", "/api/meta", token=self.faculty)[1]["batches"]}
+        self.assertEqual({x["id"] for x in fb if x["mine"]}, visible)
+        s, r = call("POST", f"/api/batches/{bid}/attendance", {"day": day, "records": recs[:1]}, token=self.faculty)
+        self.assertEqual(s, 200, r)
+        self.assertEqual(call("GET", "/api/attendance/batches", token=self.student)[0], 403)
+        # a student sees their own marks
+        admin = login("admin@skillage.in", "admin123")
+        call("POST", f"/api/batches/{me['batch_id']}/attendance", {"day": day, "records": [
+            {"student_id": me["id"], "status": "late", "check_in": "10:05"}]}, token=admin)
+        mine = call("GET", "/api/me/attendance", token=self.student)[1]
+        self.assertEqual((mine["records"][0]["day"], mine["records"][0]["status"], mine["records"][0]["check_in"]), (day, "late", "10:05"))
+        self.assertFalse(mine["info"]["late_warning"])  # one late day: no warning yet
+        # late two days in a row: a warning on their profile (and in the batch sheet / report)
+        before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+        call("POST", f"/api/batches/{me['batch_id']}/attendance", {"day": before, "records": [
+            {"student_id": me["id"], "status": "late", "check_in": "10:20"}]}, token=admin)
+        mine = call("GET", "/api/me/attendance", token=self.student)[1]
+        self.assertEqual((mine["info"]["late_warning"], mine["info"]["late_streak"], mine["info"]["late_days"]), (True, 2, [day, before]))
+        prof = call("GET", f"/api/students/{me['id']}", token=admin)[1]
+        self.assertTrue(prof["attendance"]["late_warning"])
+        self.assertEqual(prof["attendance"]["min_pct"], 90)
+        sheet = call("GET", f"/api/batches/{me['batch_id']}/attendance?day={day}", token=admin)[1]
+        self.assertEqual(next(x for x in sheet["students"] if x["id"] == me["id"])["late_streak"], 2)
+        rep = call("GET", f"/api/batches/{me['batch_id']}/attendance/report?from={before}&to={day}", token=admin)[1]
+        self.assertEqual(next(x for x in rep["students"] if x["id"] == me["id"])["late_streak"], 2)
+        # coming on time ends the streak
+        call("POST", f"/api/batches/{me['batch_id']}/attendance", {"day": sheet["today"], "records": [
+            {"student_id": me["id"], "status": "present", "check_in": "09:00"}]}, token=admin)
+        self.assertFalse(call("GET", "/api/me/attendance", token=self.student)[1]["info"]["late_warning"])
+
+    def _raw(self, method, path, body=None, headers=None):
+        """Request with full control over headers; returns (status, json, response headers)."""
+        req = urllib.request.Request(BASE + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read() or b"{}"), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}"), e.headers
+
+    def test_cookie_session_and_csrf(self):
+        s, r, h = self._raw("POST", "/api/login", {"email": "ravi@skillage.in", "password": "staff123"})
+        self.assertEqual(s, 200)
+        self.assertNotIn("token", r)  # the browser never sees the session token
+        cookies = h.get_all("Set-Cookie")
+        sess = next(c for c in cookies if c.startswith("sk_session="))
+        csrf = next(c for c in cookies if c.startswith("sk_csrf="))
+        self.assertIn("HttpOnly", sess)
+        self.assertIn("SameSite=Lax", sess)
+        self.assertNotIn("HttpOnly", csrf)
+        jar = "; ".join(c.split(";")[0] for c in (sess, csrf))
+        csrf_val = csrf.split(";")[0].split("=", 1)[1]
+        # reading works with the cookie alone
+        self.assertEqual(self._raw("GET", "/api/me", headers={"Cookie": jar})[0], 200)
+        # a change without the CSRF header is refused; with it, allowed
+        body = {"title": "CSRF probe", "body": "x", "scope": "batch", "scope_value": 1}
+        _, meta = call("GET", "/api/meta", token=self.faculty)
+        body["scope_value"] = meta["batches"][0]["id"]
+        self.assertEqual(self._raw("POST", "/api/announcements", body, {"Cookie": jar})[0], 403)
+        self.assertEqual(self._raw("POST", "/api/announcements", body, {"Cookie": jar, "X-CSRF-Token": "wrong"})[0], 403)
+        self.assertEqual(self._raw("POST", "/api/announcements", body, {"Cookie": jar, "X-CSRF-Token": csrf_val})[0], 200)
+        # the old ?token= query login is gone
+        tok = login("ravi@skillage.in", "staff123")
+        self.assertEqual(call("GET", f"/api/me?token={tok}")[0], 401)
+        # logout clears the cookies and ends the session
+        s, _, h = self._raw("POST", "/api/logout", {}, {"Cookie": jar, "X-CSRF-Token": csrf_val})
+        self.assertTrue(any(c.startswith("sk_session=;") for c in h.get_all("Set-Cookie")))
+        self.assertEqual(self._raw("GET", "/api/me", headers={"Cookie": jar})[0], 401)
+
+    def test_security_headers(self):
+        s, _, h = self._raw("GET", "/api/config")
+        self.assertIn("default-src 'self'", h["Content-Security-Policy"])
+        self.assertEqual(h["X-Frame-Options"], "DENY")
+        self.assertEqual(h["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(h["Cache-Control"], "no-store")
+
+    def test_login_rate_limit(self):
+        email = "mohan@skillage.in"
+        for _ in range(5):
+            self.assertEqual(call("POST", "/api/login", {"email": email, "password": "nope"})[0], 401)
+        s, r = call("POST", "/api/login", {"email": email, "password": "staff123"})
+        self.assertEqual(s, 429, r)  # even the right password waits once the account is locked
+        self.assertIn("wait", r["error"])
+        # other accounts from the same address are unaffected
+        self.assertEqual(call("POST", "/api/login", {"email": "lavanya@skillage.in", "password": "staff123"})[0], 200)
+
+    def test_password_change_and_first_login(self):
+        admin = login("admin@skillage.in", "admin123")
+        _, staff = call("GET", "/api/admin/users?kind=staff", token=admin)
+        megha = next(u for u in staff if u["email"] == "megha@skillage.in")
+        s, pw = call("POST", f"/api/users/{megha['id']}/password", {}, token=admin)
+        self.assertEqual(s, 200)
+        tok = login("megha@skillage.in", pw["password"])
+        _, me = call("GET", "/api/me", token=tok)
+        self.assertTrue(me["must_change_password"])
+        # rules: too short, letters+numbers, wrong current password
+        self.assertEqual(call("POST", "/api/me/password", {"current": pw["password"], "new": "short1"}, tok)[0], 400)
+        self.assertEqual(call("POST", "/api/me/password", {"current": pw["password"], "new": "onlyletters"}, tok)[0], 400)
+        self.assertEqual(call("POST", "/api/me/password", {"current": "wrong", "new": "GoodPass2026"}, tok)[0], 400)
+        self.assertEqual(call("POST", "/api/me/password", {"current": pw["password"], "new": "GoodPass2026"}, tok)[0], 200)
+        _, me = call("GET", "/api/me", token=tok)
+        self.assertFalse(me["must_change_password"])
+        login("megha@skillage.in", "GoodPass2026")
+        # forgot-password says it isn't set up when no email service is configured
+        s, r = call("POST", "/api/password/forgot", {"email": "megha@skillage.in"})
+        self.assertEqual(s, 400)
+        self.assertFalse(call("GET", "/api/config")[1]["password_reset"])
+        self.assertEqual(call("POST", "/api/password/reset", {"token": "made-up", "password": "Another2026"})[0], 400)
+
+    def test_reset_token_flow(self):
+        from server import db, security
+        c = db.connect()
+        try:
+            uid = c.execute("SELECT id FROM users WHERE email = ?", ("anita@skillage.in",)).fetchone()[0]
+            token = security.create_reset(c, uid)
+            c.commit()
+        finally:
+            c.close()
+        self.assertEqual(call("POST", "/api/password/reset", {"token": token, "password": "weak"})[0], 400)
+        # a rejected attempt doesn't burn the link
+        self.assertEqual(call("POST", "/api/password/reset", {"token": token, "password": "Fresh2026pass"})[0], 200)
+        self.assertEqual(call("POST", "/api/password/reset", {"token": token, "password": "Again2026pass"})[0], 400)
+        login("anita@skillage.in", "Fresh2026pass")
+
+    def test_audit_log_and_import_chunks(self):
+        admin = login("admin@skillage.in", "admin123")
+        _, meta = call("GET", "/api/meta", token=admin)
+        b = meta["batches"][0]
+        rows = "\n".join(f"Chunk Person {i},chunk{i}@student.skillage.in" for i in range(60))
+        s, r = call("POST", "/api/users/import", {"csv": rows, "batch_id": b["id"]}, token=admin)
+        self.assertEqual(s, 400)  # more than one chunk in a single request
+        s, r = call("POST", "/api/users/import", {"csv": "Late Joiner,late@student.skillage.in", "batch_id": b["id"],
+                                                  "line_offset": 50}, token=admin)
+        self.assertEqual(s, 200, r)
+        self.assertEqual(r["created"][0]["line"], 51)
+        _, log = call("GET", "/api/admin/audit", token=admin)
+        top = log["items"][0]
+        self.assertEqual(top["action"], "import_students")
+        self.assertEqual(top["user_name"], "System Admin")
+        self.assertNotIn("password", top["detail"] or "")
+        self.assertEqual(call("GET", "/api/admin/audit", token=self.faculty)[0], 403)
+
+    def test_assistant_daily_limit_and_cron(self):
+        admin = login("admin@skillage.in", "admin123")
+        self.assertEqual(call("PUT", "/api/settings", {"ai_daily_limit": "2"}, admin)[0], 200)
+        try:
+            tok = login("vikram.mentor@skillage.in", "staff123")
+            for _ in range(2):
+                self.assertEqual(call("POST", "/api/assistant/ask", {"question": "pending evaluations"}, tok)[0], 200)
+            s, r = call("POST", "/api/assistant/ask", {"question": "pending evaluations"}, tok)
+            self.assertEqual(s, 429)
+        finally:
+            call("PUT", "/api/settings", {"ai_daily_limit": "100"}, admin)
+        s, r = call("GET", "/api/cron/cleanup")
+        self.assertEqual(s, 200)
+        self.assertIn("sessions", r["removed"])
+
+    def test_zz_admin_builds_structure_and_it_flows_everywhere(self):
+        admin = login("admin@skillage.in", "admin123")
+        # non-managers are refused
+        self.assertEqual(call("POST", "/api/batches", {"name": "X"}, token=self.faculty)[0], 403)
+        self.assertEqual(call("GET", "/api/admin/overview", token=self.mentor)[0], 403)
+        s, d = call("POST", "/api/departments", {"name": "Cloud Computing", "code": "cc"}, token=admin)
+        self.assertEqual(s, 200, d)
+        dept = d["id"]
+        self.assertEqual(call("POST", "/api/departments", {"name": "Cloud 2", "code": "CC"}, token=admin)[0], 400)
+        s, m = call("POST", "/api/users", {"role": "mentor", "name": "Meera Nair", "email": "meera.mentor@skillage.in"}, token=admin)
+        self.assertEqual(s, 200, m)
+        self.assertTrue(m["generated"] and m["password"])
+        base = {"name": "CC Online 1", "department_id": dept, "mode": "online", "mentor_id": m["id"]}
+        # class days and at least one subject are required; a student count is never taken from the form
+        self.assertEqual(call("POST", "/api/batches", {**base, "subjects": ["AWS"]}, token=admin)[0], 400)
+        self.assertEqual(call("POST", "/api/batches", {**base, "class_days": [0, 2]}, token=admin)[0], 400)
+        self.assertEqual(call("POST", "/api/batches", {**base, "class_days": [9], "subjects": ["AWS"]}, token=admin)[0], 400)
+        s, b = call("POST", "/api/batches", {**base, "class_days": [0, 2, 4], "subjects": ["AWS", "Azure", "aws"],
+                                             "students": 40}, token=admin)
+        self.assertEqual(s, 200, b)
+        bid = b["id"]
+        _, ab = call("GET", "/api/admin/batches", token=admin)
+        nb = next(x for x in ab if x["id"] == bid)
+        self.assertEqual(nb["class_days"], [0, 2, 4])
+        self.assertEqual([x["subject"] for x in nb["subjects"]], ["AWS", "Azure"])
+        self.assertEqual(nb["students"], 0)
+        _, ov = call("GET", "/api/admin/overview", token=admin)
+        self.assertIn("CC Online 1: AWS has no teacher", [x["text"] for x in ov["issues"]])
+        # only mentors and faculty can be a batch's mentor (not heads or students)
+        _, head = call("GET", "/api/me", token=self.head)
+        self.assertEqual(call("PUT", f"/api/batches/{bid}", {"mentor_id": head["id"]}, token=admin)[0], 400)
+        s, f = call("POST", "/api/users", {"role": "faculty", "name": "Kiran Rao", "email": "kiran.rao.new@skillage.in",
+                                           "password": "kiran123", "batch_id": bid, "subject": "AWS"}, token=admin)
+        self.assertEqual(s, 200, f)
+        self.assertEqual(call("POST", f"/api/batches/{bid}/faculty", {"faculty_id": f["id"], "subject": "AWS"}, token=admin)[0], 400)
+        # teachers can only be given one of the batch's own subjects
+        self.assertEqual(call("POST", f"/api/batches/{bid}/faculty", {"faculty_id": f["id"], "subject": "GCP"}, token=admin)[0], 400)
+        self.assertEqual(call("POST", f"/api/batches/{bid}/faculty", {"faculty_id": f["id"], "subject": "Azure"}, token=admin)[0], 200)
+        # a subject with a teacher can't be dropped; adding one works
+        self.assertEqual(call("PUT", f"/api/batches/{bid}", {"subjects": ["AWS"]}, token=admin)[0], 400)
+        self.assertEqual(call("PUT", f"/api/batches/{bid}", {"subjects": ["AWS", "Azure", "GCP"], "class_days": "0,1"}, token=admin)[0], 200)
+        _, km = call("GET", "/api/meta", token=admin)
+        self.assertIn("GCP", [x["subject"] for x in km["batch_subjects"] if x["batch_id"] == bid])
+        s, st = call("POST", "/api/users", {"role": "student", "name": "Arjun Das", "email": "arjun@student.skillage.in",
+                                            "batch_id": bid, "password": "arjun123"}, token=admin)
+        self.assertEqual(s, 200, st)
+        self.assertTrue(st["roll_no"].startswith("CC"))
+        self.assertEqual(call("POST", "/api/users", {"role": "student", "name": "Dup", "email": "ARJUN@student.skillage.in",
+                                                     "batch_id": bid}, token=admin)[0], 400)
+        s, imp = call("POST", "/api/users/import", {"csv": "name,email,batch\nZara Ali,zara@student.skillage.in,CC Online 1\n"
+                                                           "Bad Row,not-an-email,CC Online 1\nNo Batch,nb@x.in,Nowhere"},
+                      token=admin)
+        self.assertEqual(s, 200)
+        self.assertEqual(len(imp["created"]), 1)
+        self.assertEqual(len(imp["errors"]), 2)
+        # new people can log in and see the new structure
+        kiran = login("kiran.rao.new@skillage.in", "kiran123")
+        _, meta = call("GET", "/api/meta", token=kiran)
+        self.assertEqual([x["name"] for x in meta["batches"]], ["CC Online 1"])
+        _, d = call("GET", "/api/dashboard", token=kiran)
+        self.assertEqual(d["stats"]["students"], 2)
+        meera = login("meera.mentor@skillage.in", m["password"])
+        _, br = call("GET", "/api/reports/batches", token=meera)
+        self.assertEqual([x["name"] for x in br["rows"]], ["CC Online 1"])
+        arjun = login("arjun@student.skillage.in", "arjun123")
+        self.assertEqual(call("GET", "/api/me", token=arjun)[1]["batch_name"], "CC Online 1")
+        _, hb = call("GET", "/api/reports/batches", token=self.head)
+        self.assertIn("CC Online 1", [x["name"] for x in hb["rows"]])
+        # deactivate: login refused, student drops out of counts
+        self.assertEqual(call("PUT", f"/api/users/{st['id']}", {"active": False}, token=admin)[0], 200)
+        self.assertEqual(call("POST", "/api/login", {"email": "arjun@student.skillage.in", "password": "arjun123"})[0], 401)
+        self.assertEqual(call("GET", "/api/dashboard", token=kiran)[1]["stats"]["students"], 1)
+        # password reset works, admin cannot deactivate themself, academic head cannot touch admin
+        _, pw = call("POST", f"/api/users/{f['id']}/password", {}, token=admin)
+        login("kiran.rao.new@skillage.in", pw["password"])
+        _, me = call("GET", "/api/me", token=admin)
+        self.assertEqual(call("PUT", f"/api/users/{me['id']}", {"active": False}, token=admin)[0], 400)
+        self.assertEqual(call("POST", f"/api/users/{me['id']}/password", {}, token=self.head)[0], 403)
+        # non-empty batches and departments are protected
+        self.assertEqual(call("DELETE", f"/api/batches/{bid}", token=admin)[0], 400)
+        self.assertEqual(call("DELETE", f"/api/departments/{dept}", token=admin)[0], 400)
+        _, ov = call("GET", "/api/admin/overview", token=admin)
+        self.assertIn("CC Online 1", [x["name"] for x in ov["batches"]])
+
+    def test_all_five_reports(self):
+        for kind in ("mentors", "faculty", "students", "batches", "departments"):
+            s, r = call("GET", f"/api/reports/{kind}", token=self.head)
+            self.assertEqual(s, 200, kind)
+            self.assertTrue(r["rows"], kind)
+            s, csv = call("GET", f"/api/reports/{kind}.csv", token=self.head, raw=True)
+            self.assertEqual(s, 200)
+            self.assertGreater(len(csv.splitlines()), 1)
+        s, r = call("GET", "/api/reports/mentors", token=self.head)
+        self.assertTrue(all(m["activities_total"] > 0 for m in r["rows"]))
+
+    def test_department_head_scope(self):
+        h = self.acc_head
+        _, me = call("GET", "/api/me", token=h)
+        _, meta = call("GET", "/api/meta", token=h)
+        acc = meta["departments"]
+        self.assertEqual([d["name"] for d in acc], ["Accounting"])
+        acc_batches = {b["id"] for b in meta["batches"]}
+        self.assertTrue(acc_batches)
+        self.assertTrue(all(b["department_name"] == "Accounting" for b in meta["batches"]))
+        # staff list (used for hosts etc.) only has Accounting staff
+        _, hm = call("GET", "/api/meta", token=self.head)
+        acc_staff = {fb["faculty_id"] for fb in hm["faculty_batches"] if fb["batch_id"] in acc_batches} | \
+                    {b["mentor_id"] for b in hm["batches"] if b["id"] in acc_batches}
+        self.assertTrue({s["id"] for s in meta["staff"]} <= acc_staff | {s["id"] for s in hm["staff"] if s["department_id"] == me["department_id"]})
+        self.assertLess(len(meta["staff"]), len(hm["staff"]))
+        # every report: batches, students, faculty, mentors, departments stay inside Accounting
+        _, r = call("GET", "/api/reports/batches", token=h)
+        self.assertTrue(r["rows"]) and self.assertTrue(all(b["department_name"] == "Accounting" for b in r["rows"]))
+        _, r = call("GET", "/api/reports/students", token=h)
+        self.assertTrue(r["rows"])
+        self.assertTrue(all(x["batch_id"] in acc_batches for x in r["rows"]))
+        _, r = call("GET", "/api/reports/faculty", token=h)
+        self.assertEqual({x["department_name"] for x in r["rows"]}, {"Accounting"})
+        _, r = call("GET", "/api/reports/departments", token=h)
+        self.assertEqual([x["name"] for x in r["rows"]], ["Accounting"])
+        _, r = call("GET", "/api/reports/mentors", token=h)
+        self.assertTrue(all(all(b["id"] in acc_batches for b in m["batches"]) for m in r["rows"]))
+        # tasks and timetable: only Accounting batches (plus institute-wide / Accounting events)
+        _, t = call("GET", "/api/tasks", token=h)
+        self.assertTrue(t) and self.assertTrue(all(x["batch_id"] in acc_batches for x in t))
+        _, ev = call("GET", "/api/events?from=2000-01-01&to=2100-01-01", token=h)
+        self.assertTrue(ev)
+        for e in ev:
+            self.assertTrue(e["batch_id"] in acc_batches or (e["batch_id"] is None and e["department_id"] in (None, me["department_id"])), e)
+        # a student from another department is off limits
+        _, all_students = call("GET", "/api/reports/students", token=self.head)
+        other = next(x for x in all_students["rows"] if x["batch_id"] not in acc_batches)
+        self.assertEqual(call("GET", f"/api/students/{other['id']}", token=h)[0], 403)
+        # announcements: general + Accounting only (no batch, role or other-department ones)
+        _, ann = call("GET", "/api/announcements", token=h)
+        self.assertTrue(ann)
+        for a in ann:
+            self.assertTrue(a["scope"] == "all" or (a["scope"] == "department" and a["scope_value"] == str(me["department_id"])), a)
+        self.assertIn("GST filing workshop", [a["title"] for a in ann])
+        self.assertNotIn("Campaign showcase registrations open", [a["title"] for a in ann])
+
+    def test_accounting_is_offline_only(self):
+        admin = login("admin@skillage.in", "admin123")
+        _, meta = call("GET", "/api/meta", token=admin)
+        acc = next(d for d in meta["departments"] if d["name"] == "Accounting")
+        self.assertEqual(acc["modes"], "offline")
+        base = {"department_id": acc["id"], "class_days": [0, 1, 2], "subjects": ["Tally Prime"]}
+        s, r = call("POST", "/api/batches", {**base, "name": "ACC Online X", "mode": "online"}, token=admin)
+        self.assertEqual(s, 400, r)
+        self.assertIn("offline", r["error"])
+        acc_b = next(b for b in meta["batches"] if b["department_id"] == acc["id"])
+        self.assertEqual(call("PUT", f"/api/batches/{acc_b['id']}", {"mode": "online"}, token=admin)[0], 400)
+        # Digital Marketing runs both; it can't drop "online" while it has an online batch
+        dm = next(d for d in meta["departments"] if d["name"] == "Digital Marketing")
+        self.assertEqual(dm["modes"], "online,offline")
+        self.assertEqual(call("PUT", f"/api/departments/{dm['id']}", {"name": dm["name"], "code": dm["code"], "modes": ["offline"]}, token=admin)[0], 400)
+
+    def test_best_students_everywhere(self):
+        s, b = call("GET", "/api/best", token=self.head)
+        self.assertIsNotNone(b["skillage"])
+        self.assertIsNotNone(b["online"])
+        self.assertIsNotNone(b["offline"])
+        self.assertEqual(len(b["departments"]), 3)
+        self.assertEqual(len(b["batches"]), 6)
+        s, lb = call("GET", "/api/leaderboard?scope=skillage&mode=offline", token=self.head)
+        self.assertTrue(all(x["mode"] == "offline" for x in lb))
+        self.assertEqual([x["position"] for x in lb], list(range(1, len(lb) + 1)))
+
+    def test_event_conflict_detection(self):
+        s, meta = call("GET", "/api/meta", token=self.head)
+        b = meta["batches"][0]
+        ev = {"title": "Extra class", "kind": "class", "batch_id": b["id"],
+              "start_at": "2099-03-02T10:00", "end_at": "2099-03-02T11:00"}
+        s, r = call("POST", "/api/events", ev, self.head)
+        self.assertTrue(r["created"])
+        s, r = call("POST", "/api/events", dict(ev, start_at="2099-03-02T10:30", end_at="2099-03-02T11:30"), self.head)
+        self.assertFalse(r["created"])
+        self.assertTrue(r["conflicts"])
+        s, r = call("POST", "/api/events", dict(ev, start_at="2099-03-02T10:30", end_at="2099-03-02T11:30", force=True), self.head)
+        self.assertTrue(r["created"])
+
+    def test_timetable_generator_no_double_booking(self):
+        s, meta = call("GET", "/api/meta", token=self.head)
+        fb = [x for x in meta["faculty_batches"]]
+        batch = [b for b in meta["batches"] if b["name"] == "DM Offline 1"][0]
+        reqs = [{"subject": x["subject"], "faculty_id": x["faculty_id"], "sessions": 2}
+                for x in fb if x["batch_id"] == batch["id"]]
+        s, r = call("POST", "/api/timetable/generate", {"batch_id": batch["id"], "week_start": "2099-06-01",
+                                                        "days": [0, 1, 2, 3, 4, 5],
+                                                        "slots": ["09:30-11:00", "11:15-12:45", "14:00-15:30"],
+                                                        "requirements": reqs, "commit": True}, self.head)
+        self.assertEqual(s, 200, r)
+        self.assertEqual(len(r["plan"]) + len(r["unplaced"]), sum(x["sessions"] for x in reqs))
+        seen = set()
+        for p in r["plan"]:
+            self.assertNotIn((p["faculty_id"], p["start_at"]), seen)
+            seen.add((p["faculty_id"], p["start_at"]))
+        # Second batch sharing the same faculty must avoid those slots.
+        other = [b for b in meta["batches"] if b["department_id"] == batch["department_id"] and b["id"] != batch["id"]][0]
+        reqs2 = [{"subject": x["subject"], "faculty_id": x["faculty_id"], "sessions": 2}
+                 for x in fb if x["batch_id"] == other["id"]]
+        s, r2 = call("POST", "/api/timetable/generate", {"batch_id": other["id"], "week_start": "2099-06-01",
+                                                         "days": [0, 1, 2, 3, 4, 5],
+                                                         "slots": ["09:30-11:00", "11:15-12:45", "14:00-15:30"],
+                                                         "requirements": reqs2}, self.head)
+        for p in r2["plan"]:
+            self.assertNotIn((p["faculty_id"], p["start_at"]), seen)
+
+    def test_announcement_scoping(self):
+        admin = login("admin@skillage.in", "admin123")
+        s, meta = call("GET", "/api/meta", token=self.head)
+        dm = [b for b in meta["batches"] if b["name"].startswith("ACC")][0]
+        s, r = call("POST", "/api/announcements", {"title": "ACC only", "body": "x", "scope": "batch",
+                                                   "scope_value": dm["id"]}, admin)
+        self.assertEqual(s, 200)
+        s, lst = call("GET", "/api/announcements", token=self.student)  # student is in Digital Marketing, not Accounting
+        self.assertFalse(any(a["title"] == "ACC only" for a in lst))
+        # only the admin announces to the whole of Skillage
+        s, r = call("POST", "/api/announcements", {"title": "Holiday", "body": "Closed Friday", "scope": "all"}, admin)
+        self.assertEqual(s, 200)
+        for tok in (self.faculty, self.mentor, self.head, self.acc_head):
+            self.assertEqual(call("POST", "/api/announcements", {"title": "x", "body": "y", "scope": "all"}, tok)[0], 403)
+        # academic and department heads, and students, cannot post at all
+        for tok in (self.head, self.acc_head, self.student):
+            self.assertEqual(call("POST", "/api/announcements", {"title": "x", "body": "y", "scope": "batch",
+                                                                 "scope_value": dm["id"]}, tok)[0], 403)
+        # faculty announce to a batch they teach, not to other batches
+        _, fm = call("GET", "/api/meta", token=self.faculty)
+        own = fm["batches"][0]["id"]
+        s, mine = call("POST", "/api/announcements", {"title": "Bring laptops", "body": "Tomorrow", "scope": "batch",
+                                                      "scope_value": own}, self.faculty)
+        self.assertEqual(s, 200)
+        self.assertEqual(call("POST", "/api/announcements", {"title": "x", "body": "y", "scope": "batch",
+                                                             "scope_value": dm["id"]}, self.faculty)[0], 403)
+        self.assertEqual(call("POST", "/api/announcements", {"title": "x", "body": "y", "scope": "role",
+                                                             "scope_value": "student"}, self.faculty)[0], 403)
+        # mentor announces to a batch they mentor
+        _, mm = call("GET", "/api/meta", token=self.mentor)
+        self.assertEqual(call("POST", "/api/announcements", {"title": "Mentor hour", "body": "4pm", "scope": "batch",
+                                                             "scope_value": mm["batches"][0]["id"]}, self.mentor)[0], 200)
+        # only the poster or the admin can delete
+        self.assertEqual(call("DELETE", f"/api/announcements/{mine['id']}", token=self.head)[0], 403)
+        self.assertEqual(call("DELETE", f"/api/announcements/{mine['id']}", token=admin)[0], 200)
+
+    def test_voice_assistant_rules(self):
+        s, r = call("POST", "/api/assistant/ask", {"question": "tell me about diya chopra"}, self.head)
+        self.assertIn("Diya Chopra", r["answer"])
+        self.assertEqual(r["cards"][0]["type"], "student")
+        s, r = call("POST", "/api/assistant/ask", {"question": "who is the best offline student"}, self.head)
+        self.assertIn("best student", r["answer"])
+        # mentor of a DM batch cannot pull an Accounting student's details
+        s, meta = call("GET", "/api/meta", token=self.head)
+        s, rep = call("GET", "/api/reports/students", token=self.head)
+        acct = [x for x in rep["rows"] if x["department_name"].startswith("Accounting")][0]
+        s, r = call("POST", "/api/assistant/ask", {"question": f"tell me about {acct['name']}"}, self.mentor)
+        self.assertNotIn(str(acct["roll_no"]), r["answer"])
+
+
+if __name__ == "__main__":
+    unittest.main()

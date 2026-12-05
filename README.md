@@ -4,6 +4,8 @@ A web app where faculty give tasks, students submit them, faculty evaluate, and 
 
 - finds the best student in each batch, each department and across Skillage (with separate online and offline champions)
 - schedules the timetable, meetings and announcements
+- takes daily attendance with check-in and check-out times, and handles students' leave requests
+- sends in-app notifications (for example when a leave request is decided)
 - lets an academic head ask about any student by voice
 - keeps 5 reports live at all times, with nothing to generate
 
@@ -110,6 +112,9 @@ There are two kinds of task:
 
 Each task has a max score, a weight and a subject/category. The category drives the student's strengths and weaknesses.
 
+- **Groups.** The mentor of a batch (or a department head / the academic head) divides the batch into named groups, each with a leader, on the batch's **Groups** page, by hand or with an automatic split. Students see their group on the dashboard.
+- **Individual or group evaluation.** A task or class activity is graded per student or per group. In a group task, one mark is entered per group and every member receives it; a group assignment submitted by one member counts for the whole group. "Evaluate by group" can be switched on until grading starts.
+
 ---
 
 ## 4. How the "best student" is decided
@@ -182,7 +187,16 @@ Reports read straight from SQL views and a scoring cache that refreshes on every
 
 ---
 
-## 7. Voice assistant
+## 7. Attendance, leave and notifications
+
+- **Taking attendance.** Faculty, mentors and department heads (and the academic head) open **Attendance**, pick a batch and a day, and mark each student **Present**, **Late**, **Absent** or **Leave**, with check-in and check-out times and a note. Their own batches are listed first; **All batches** shows the rest. Future days can't be marked. Every record keeps who marked it and when (India time). The Department of Operations can read every batch; the admin sees attendance in each student's report.
+- **Reports and warnings.** The batch report covers any date range, with a percentage per student. Leave days don't count against a student. Attendance below **90%** is shown in red, and **two late days in a row** put a warning on the student's profile.
+- **Leave requests.** Students apply from **My attendance**: the dates, a reason and, if they have one, a supporting document (a PDF or a photo up to 3 MB, e.g. a medical certificate). The request goes to the batch mentor, who sees it under **Leave requests** (with a count in the menu) and on the dashboard, and approves or rejects it with an optional reply. A department head or the academic head can decide too, for example when a batch has no mentor. Approving marks the batch's class days in that range as Leave (days already marked present or late are kept). A student can cancel a request while it's pending.
+- **Notifications.** **Notifications** in the menu lists updates for the signed-in person, with an unread count; students also see new ones on their dashboard. A student is notified when their leave is approved or rejected. Notifications are in-app only (no email or SMS).
+
+---
+
+## 8. Voice assistant
 
 Open **Ask (Voice)** and tap the mic (Chrome/Edge, Indian-English recognition). The answer is shown with a card and read aloud. Example questions:
 
@@ -199,7 +213,7 @@ Voice input only works on `http://localhost` or `https://`. To use it from other
 
 ---
 
-## 8. Project structure
+## 9. Project structure
 
 ```
 run.py              entry point (python run.py [--seed] [--port 8000])
@@ -214,8 +228,9 @@ server/
   app.py            FastAPI app: routers, error format, security headers/CSP, static files
   deps.py           per-request DB thread, auth/CSRF/role dependencies, audit-log hook
   schemas.py        Pydantic request bodies
-  routes/           one router per area: account, insights (dashboard/reports), tasks,
-                    schedule (events/announcements), referrals, admin
+  routes/           one router per area: account, insights (dashboard/reports), tasks, groups,
+                    attendance, leaves, notifications, schedule (events/announcements), referrals,
+                    grievances, suggestions, modules, overview (department/batch reports), admin
   seed.py           demo data
   security.py       password rules, login limits, reset links + email, audit log
   pgcopy.py         copy SQLite data into Postgres (deploys)
@@ -232,7 +247,8 @@ web/                frontend source: React + TypeScript, built with Vite
 public/             BUILD OUTPUT of `npm run build` (index.html, assets/, sw.js, manifest, icons);
                     served by run.py locally and straight from the CDN on Vercel. Don't edit by hand.
 package.json        npm scripts: dev, build, typecheck
-tests/test_api.py   24 end-to-end tests: python -m unittest discover tests -v
+tests/              end-to-end API tests: python -m unittest discover tests -v
+CHANGELOG.md        every release, with dates
 ```
 
 ### Frontend (React + TypeScript)
@@ -267,7 +283,7 @@ Admin: `GET /api/admin/overview` Â· `GET /api/admin/users?kind=students|staff` Â
 
 ---
 
-## 9. Running at scale (about 1,000 users)
+## 10. Running at scale (about 1,000 users)
 
 Already built in:
 
@@ -303,4 +319,4 @@ Still to decide or do:
 2. **Error tracking** (e.g. Sentry) and uptime alerts.
 3. **File uploads** for submissions (e.g. Vercel Blob). Today work is submitted as text or a link.
 4. **Tests for the frontend** (e.g. Vitest + Testing Library, Playwright for the main flows). The frontend is React + TypeScript and the backend FastAPI.
-5. **Attendance** as a score component, and WhatsApp or email notifications.
+5. **Attendance** as a score component, and WhatsApp or email copies of the in-app notifications.

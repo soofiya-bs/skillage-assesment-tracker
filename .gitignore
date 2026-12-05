@@ -1,0 +1,15 @@
+# local data: databases, backups, login lists (never committed)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# secrets and deployment link
+.env*
+.vercel/
+
+# dependencies, caches and local tooling
+node_modules/
+__pycache__/
+*.pyc
+.claude/

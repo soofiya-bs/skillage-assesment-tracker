@@ -1,0 +1,161 @@
+# Changelog
+
+Every release of the Skillage AI Assessment Tracker, newest first. Times are when the release went live
+(India Standard Time). Each release keeps the database compatible with the one before it, so any release
+can be rolled back without losing data.
+
+## 2026-12-05
+
+### 23:07 · Attendance page hidden from the admin
+- The admin no longer has **Attendance** in the menu. They still see each student's attendance in the student report.
+
+### 23:00 · Leave requests are handled by mentors and heads, not the admin
+- The admin no longer sees or decides leave requests. Mentors (their batches), department heads (their
+  department) and the academic head (everything) decide; the Department of Operations can read them all.
+
+### 22:22 · Notifications and supporting documents for leave
+- **Notifications:** a new **Notifications** page with an unread count in the menu, and a "New for you" card on
+  the student dashboard. Students are notified when their leave is approved or rejected, with the mentor's reply.
+- **Supporting document:** a leave request can carry one document (PDF, JPG, PNG or WEBP, up to 3 MB), e.g. a
+  medical certificate. Large photos are scaled down in the browser before upload. The file type is checked from
+  its contents. Only the student, the people who can decide on the request and Operations can open it.
+- New tables: `notifications`, `leave_documents`.
+
+### 21:57 · Leave requests
+- Students apply for leave (dates and a reason) from **My attendance** and can cancel while it is pending.
+- The request goes to the batch mentor: a **Leave requests** page with a pending count in the menu, and a card on
+  the mentor's dashboard. Approve or reject with an optional reply.
+- Approving marks the batch's class days in that range as **Leave** in attendance (a day already marked present
+  or late is kept). Leave days don't count against attendance.
+- New table: `leave_requests`.
+
+## 2026-12-01
+
+### 10:19 · Attendance warnings
+- Attendance below 90% is shown in red (profile, day sheet, report, My attendance).
+- Two or more late days in a row show a warning on the student's profile.
+
+### 10:11 · Attendance for any batch
+- Any faculty member, mentor or department head can take attendance for any batch; each person's own batches
+  are shown by default, with an **All batches** switch.
+
+### 09:51 · Attendance
+- Daily attendance per batch: present, late, absent or leave, with check-in and check-out times and a note.
+  Each record keeps who marked it and when (India time).
+- A report per batch for any date range, and **My attendance** for students.
+- New table: `attendance`.
+
+## 2026-11-30
+
+### 14:53 · Group evaluation as a choice
+- A new task or class activity is either **Individual** or **Group**; "Evaluate by group" can be switched on
+  before grading. Tasks can be filtered by kind.
+
+## 2026-11-27
+
+### 11:45 · Class groups
+- Mentors split a batch into named groups, each with a leader (by hand or automatically).
+- Group work is graded once per group and the mark goes to every member. Students see a **My group** card.
+- New tables: `batch_groups`, `group_members`; new column `tasks.group_wise`.
+
+## 2026-11-26
+
+### 13:33 · Modules in the side menu
+- **Modules** and **My modules** moved into the sidebar.
+
+### 12:38 · One row per batch in the faculty form
+- Each row in the faculty form is one batch with any number of subjects or modules.
+
+### 12:23 · Faculty across departments
+- Faculty and mentors can belong to several departments, teach in many batches and manage modules in one form.
+- New table: `user_departments`.
+
+### 12:10 · Modules in the subject list
+- Adding a faculty member or assigning a teacher offers the department's modules as subjects.
+
+### 11:49 · My department and batch reports
+- Department heads get **My department**: mentors, faculty and a card per batch.
+- Each batch has a report: students, scores, at-risk students, submission rate, teachers, recent activities,
+  the coming week's timetable and a CSV of students.
+
+### 11:03 · Department modules
+- Each department has a numbered syllabus of modules, each with the faculty who manage it.
+- New tables: `department_modules`, `module_faculty`.
+
+### 10:30 · Department heads and subjects
+- The department form sets the department head(s) and the subject list; new batches start with those subjects.
+
+### 09:40 · Easier grading of large batches
+- The grading table keeps its headings and the student names in view while scrolling.
+
+## 2026-11-25
+
+### 11:24 · Suggestions from Operations
+- The Department of Operations sends suggestions to batches and departments; mentors and department heads reply
+  and set a status. The menu shows how many are new.
+- New tables: `suggestions`, `suggestion_messages`.
+
+### 10:34 · Department of Operations role
+- A view-only role that sees every department, all activities, scores, reports and the timetable.
+
+## 2026-11-21
+
+### 14:28 · Evaluation criteria (rubrics)
+- A task can have its own criteria, each with a maximum mark (with a 5 × 5 preset). The grading table has one
+  column per criterion and a live total; students see their marks per criterion.
+
+### 14:00 · Shared visibility of tasks; My batches
+- Faculty see every task in the batches they teach (grading and deleting only their own).
+- Mentors get **My batches**: each batch they mentor with its students.
+
+### 12:21 · Batch types and timing
+- Batch presets (Mon–Fri morning or afternoon, Mon–Wed or Thu–Sat full day, custom), a timing, and teachers per
+  subject in the batch form. The timetable's default slots follow the timing.
+
+### 12:07 · Reliable start-up after a release
+- Database set-up now takes a lock, so two servers starting at once can't clash.
+
+### 12:01 · Faculty can mentor a batch
+- A faculty member can also be the mentor of a batch.
+
+## 2026-11-20
+
+### 16:05 · Grievances
+- Students and staff raise grievances (optionally without their name). The admin and academic head reply in a
+  thread and set the status.
+- New tables: `grievances`, `grievance_messages`.
+
+## 2026-11-14
+
+### 10:36 · Sales head and leads
+- New **Sales head** role with a **Leads** dashboard for following up referrals.
+
+## 2026-11-11
+
+### 13:56 · New frontend, institute settings, empty start
+- The screens were rewritten in React + TypeScript (built with Vite), looking and working as before.
+- The institute name, timetable slots and referral message are set in **Settings**.
+- A new install starts empty with one admin account, who sets up departments, batches and people.
+- Clash warnings in the timetable now say what they clash with.
+
+### 13:41 · Backend moved to FastAPI
+- The Python backend now runs on FastAPI with the same API, error messages and security checks.
+
+### 11:05 · Account security and faster pages
+- Password rules, sign-in rate limits, password-reset links by email (through Resend, when configured) and an
+  audit log of staff changes.
+- Scores are cached per batch and recalculated only when something in that batch changes.
+- The pages are served as static files from `public/`, installable as an app (manifest, icons, service worker).
+
+## 2026-11-10
+
+### 20:05 – 20:20 · Hosting fixes
+- Page addresses are passed correctly to the Python function on Vercel, and the app runs in the Singapore region.
+
+### 20:03 · First release
+- Tasks and class activities, submissions and evaluation, continuous evaluation.
+- Best students per batch, department and institute (online and offline), with live rankings.
+- Five live reports, timetable with clash detection and an automatic timetable generator, announcements.
+- Voice assistant for the academic head.
+- Refer & Earn.
+- Runs on Vercel with a Postgres database.
