@@ -28,10 +28,13 @@ import { ModulesIndex, ModulesPage, MyModulesPage } from "./pages/Modules";
 import { BatchOverviewPage, DepartmentOverviewPage } from "./pages/Overview";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
+import { LeavesPage } from "./pages/Leaves";
 
 // Department of Operations sends suggestions; mentors, department heads, the admin and academic head receive them
 // who opens the Modules page from the menu: the admin / academic head, department heads and operations
 const seesModules = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps || (a.user.role === "dept_head" && !!a.user.department_id);
+// leave requests go to the batch mentor; department heads and heads can decide too, operations can read them
+const seesLeaves = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps || a.user.role === "mentor" || a.user.role === "dept_head";
 const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.isHead || a.user.role === "mentor" || a.user.role === "dept_head";
 
 type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>, extra: { myModules: number }) => boolean];
@@ -42,6 +45,7 @@ const NAV: NavItem[] = [
   ["my-batches", "My batches", "layers", (a) => a.user.role === "mentor"],
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
   ["attendance", "Attendance", "check", (a) => a.isStaff || a.isOps || a.user.role === "student"],
+  ["leaves", "Leave requests", "calendar", seesLeaves],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
@@ -70,7 +74,13 @@ function Shell() {
     enabled: hasSuggestions(s) && !s.isOps,
     refetchInterval: 60000,
   });
-  const badge: Record<string, number | undefined> = { suggestions: waiting.data?.new };
+  const leaves = useQuery({
+    queryKey: ["leaves-pending"],
+    queryFn: () => api<{ pending: number }>("/api/leaves/pending-count"),
+    enabled: seesLeaves(s) && !s.isOps,
+    refetchInterval: 60000,
+  });
+  const badge: Record<string, number | undefined> = { suggestions: waiting.data?.new, leaves: leaves.data?.pending };
   // faculty / mentors (and anyone else) who manage modules get "My modules" in the menu
   const myMods = useQuery({ queryKey: ["my-modules"], queryFn: () => api<any[]>("/api/me/modules"), enabled: !s.isSales && u.role !== "student" });
   const extra = { myModules: myMods.data?.length || 0 };
@@ -147,6 +157,7 @@ function Shell() {
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/batch/:id/groups" element={<GroupsPage />} />
           <Route path="/attendance" element={<AttendancePage />} />
+          <Route path="/leaves" element={seesLeaves(s) ? <LeavesPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions/:id" element={hasSuggestions(s) ? <SuggestionPage /> : <Navigate to={home} replace />} />
           <Route path="/grievances" element={<GrievancesPage />} />

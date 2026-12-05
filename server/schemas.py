@@ -192,6 +192,17 @@ class AttendanceIn(Body):
     records: List[AttendanceRecord] = []
 
 
+class LeaveIn(Body):
+    from_day: Text = None  # "YYYY-MM-DD"
+    to_day: Text = None  # defaults to from_day (one day)
+    reason: Text = None
+
+
+class LeaveDecisionIn(Body):
+    status: Text = None  # approved | rejected
+    reply: Text = None
+
+
 class GroupIn(Body):
     name: Text = None
     leader_id: Id = None

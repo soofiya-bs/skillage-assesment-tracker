@@ -8,6 +8,7 @@ import { BusyButton, EmptyState, Kpi, Loaded, StudentLink, useBusy } from "../co
 import { api, post } from "../lib/api";
 import { cls, fmtDate, fmtDT, pct } from "../lib/format";
 import { LateWarning } from "../components/widgets";
+import { MyLeaves } from "./Leaves";
 
 const MIN_PCT = 90; // below this, attendance is shown in red (server: reports.ATTENDANCE_MIN_PCT)
 
@@ -426,7 +427,7 @@ function MyAttendance() {
       <div className="head">
         <div>
           <h1>My attendance</h1>
-          <div className="muted">Your attendance and the times you checked in and out. Leave days don't count against you.</div>
+          <div className="muted">Your attendance and the times you checked in and out. Apply for leave here; approved leave days don't count against you.</div>
         </div>
       </div>
       <Loaded q={q}>
@@ -445,6 +446,7 @@ function MyAttendance() {
               <Kpi ic="alert" l="Absent" v={r.summary.absent} />
               <Kpi ic="inbox" l="Leave" v={r.summary.leave} />
             </div>
+            <MyLeaves />
             <div className="card">
               {r.records.length ? (
                 <div className="tablewrap">

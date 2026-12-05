@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -349,6 +349,15 @@ CREATE TABLE IF NOT EXISTS attendance (
     UNIQUE (batch_id, student_id, day));
 CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(batch_id, day);
 CREATE INDEX IF NOT EXISTS ix_attendance_student ON attendance(student_id, day);
+
+-- leave_requests: a student asks for leave; the batch mentor (or a head) approves or rejects it
+CREATE TABLE IF NOT EXISTS leave_requests (
+    id BIGSERIAL PRIMARY KEY, student_id BIGINT NOT NULL REFERENCES users(id), batch_id BIGINT REFERENCES batches(id) ON DELETE SET NULL,
+    from_day TEXT NOT NULL, to_day TEXT NOT NULL, reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')),
+    reply TEXT, decided_by BIGINT REFERENCES users(id), decided_at TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE INDEX IF NOT EXISTS ix_leaves_batch ON leave_requests(batch_id, status);
+CREATE INDEX IF NOT EXISTS ix_leaves_student ON leave_requests(student_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -665,6 +674,15 @@ CREATE TABLE IF NOT EXISTS attendance (
     UNIQUE (batch_id, student_id, day));
 CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(batch_id, day);
 CREATE INDEX IF NOT EXISTS ix_attendance_student ON attendance(student_id, day);
+
+-- leave_requests: a student asks for leave; the batch mentor (or a head) approves or rejects it
+CREATE TABLE IF NOT EXISTS leave_requests (
+    id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id), batch_id INTEGER REFERENCES batches(id) ON DELETE SET NULL,
+    from_day TEXT NOT NULL, to_day TEXT NOT NULL, reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')),
+    reply TEXT, decided_by INTEGER REFERENCES users(id), decided_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_leaves_batch ON leave_requests(batch_id, status);
+CREATE INDEX IF NOT EXISTS ix_leaves_student ON leave_requests(student_id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);

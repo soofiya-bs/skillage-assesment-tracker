@@ -573,3 +573,9 @@ a.card.batch-tile .small { margin-top: 2px; }
 .att-warn { display: flex; gap: 8px; align-items: flex-start; }
 .att-warn svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }
 .att-flag { margin-left: 6px; font-size: 11px; }
+
+/* leave requests */
+.leave-reason { max-width: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.leave-reply { font-style: italic; color: var(--ink, inherit); margin-top: 2px; white-space: pre-wrap; }
+.leave-quote { background: var(--bg-soft, #f6f7f9); border-left: 3px solid var(--teal); padding: 8px 12px; border-radius: 6px; white-space: pre-wrap; }
+.leave-card { border-left: 3px solid var(--warn); }
