@@ -4,23 +4,60 @@ The batch mentor approves or rejects it, with an optional reply. If the batch ha
 department, the admin or the academic head can decide instead (they can always step in). Approving marks the
 batch's class days in that range as "Leave" in attendance; a day already marked present or late is kept.
 A student can cancel a request while it is still pending. The Department of Operations can read them all.
+A request can carry one supporting document (a PDF or a photo, e.g. a medical certificate); the student gets a
+notification when it is approved or rejected.
 """
+import base64
+import binascii
+import re
 from datetime import date, timedelta
 
 from .. import auth
 from ..db import row, rows
 from ..schemas import LeaveDecisionIn, LeaveIn
 from .attendance import now_ist
-from .common import ApiError, Ctx, DbRouter, Depends, require, signed_in
+from .common import ApiError, Ctx, DbRouter, Depends, RawResponse, require, signed_in
+from .notifications import notify
 
 router = DbRouter(tags=["leaves"])
 
 MAX_DAYS = 30
 STATUSES = ("pending", "approved", "rejected", "cancelled")
+DOC_MAX = 3 * 1024 * 1024  # the request (base64) must stay under the 4.5 MB Vercel / 5 MB app body limit
+DOC_TYPES = {  # what a supporting document may be, recognised by its first bytes (the browser's type isn't trusted)
+    "application/pdf": (lambda b: b[:5] == b"%PDF-", ".pdf"),
+    "image/jpeg": (lambda b: b[:3] == b"\xff\xd8\xff", ".jpg"),
+    "image/png": (lambda b: b[:8] == b"\x89PNG\r\n\x1a\n", ".png"),
+    "image/webp": (lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP", ".webp"),
+}
+
+
+def _document(v):
+    """Check an uploaded document ({name, data: base64}); returns (filename, mime, size, base64) or None."""
+    if not v:
+        return None
+    if not isinstance(v, dict) or not v.get("data"):
+        raise ApiError(400, "The document didn't upload properly. Please choose it again.")
+    data = str(v["data"])
+    data = data.split(",", 1)[1] if data.startswith("data:") else data
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise ApiError(400, "The document didn't upload properly. Please choose it again.")
+    if len(raw) > DOC_MAX:
+        raise ApiError(400, "The document is too large: keep it under 3 MB.")
+    mime = next((m for m, (ok, _) in DOC_TYPES.items() if ok(raw)), None)
+    if not mime:
+        raise ApiError(400, "The document must be a PDF or a photo (JPG, PNG or WEBP).")
+    ext = DOC_TYPES[mime][1]
+    stem = re.sub(r"[^A-Za-z0-9 ._-]+", "", str(v.get("name") or "document")).strip(" .")[:80] or "document"
+    name = stem if stem.lower().endswith(ext) or (ext == ".jpg" and stem.lower().endswith(".jpeg")) else stem.rsplit(".", 1)[0] + ext
+    return name, mime, len(raw), base64.b64encode(raw).decode("ascii")
 
 _SELECT = """SELECT l.*, u.name student_name, b.name batch_name, b.mentor_id, b.department_id, b.class_days,
-                    m.name mentor_name, dby.name decided_by_name, e.roll_no
+                    m.name mentor_name, dby.name decided_by_name, e.roll_no, d.filename doc_name, d.size doc_size
              FROM leave_requests l JOIN users u ON u.id = l.student_id
+             LEFT JOIN leave_documents d ON d.leave_id = l.id
              LEFT JOIN batches b ON b.id = l.batch_id LEFT JOIN users m ON m.id = b.mentor_id
              LEFT JOIN users dby ON dby.id = l.decided_by
              LEFT JOIN enrollments e ON e.student_id = l.student_id AND e.batch_id = l.batch_id"""
@@ -108,6 +145,7 @@ def apply_leave(b: LeaveIn, ctx: Ctx = Depends(signed_in)):
     reason = (b.reason or "").strip()
     if not reason:
         raise ApiError(400, "Please give a reason.")
+    doc = _document(b.document)
     clash = row(c, """SELECT from_day, to_day FROM leave_requests WHERE student_id = ? AND status IN ('pending','approved')
                       AND from_day <= ? AND to_day >= ?""", (u["id"], to.isoformat(), frm.isoformat()))
     if clash:
@@ -116,6 +154,8 @@ def apply_leave(b: LeaveIn, ctx: Ctx = Depends(signed_in)):
                        VALUES (?,?,?,?,?,?)""",
                     (u["id"], e["batch_id"], frm.isoformat(), to.isoformat(), reason[:1000],
                      now_ist().strftime("%Y-%m-%d %H:%M:%S"))).lastrowid
+    if doc:
+        c.execute("INSERT INTO leave_documents(leave_id, filename, mime, size, data) VALUES (?,?,?,?,?)", (lid, *doc))
     c.commit()
     return row(c, f"{_SELECT} WHERE l.id = ?", (lid,))
 
@@ -158,6 +198,10 @@ def decide_leave(lid: int, b: LeaveDecisionIn, ctx: Ctx = Depends(signed_in)):
                 c.execute("""INSERT INTO attendance(batch_id, student_id, day, status, note, marked_by, marked_at)
                              VALUES (?,?,?,'leave',?,?,?)""", (*key, note, u["id"], stamp))
             marked += 1
+    nice = lambda d: f"{date.fromisoformat(d).day} {date.fromisoformat(d):%b}"  # "14 Dec"
+    span = nice(lv["from_day"]) if lv["from_day"] == lv["to_day"] else f"{nice(lv['from_day'])} to {nice(lv['to_day'])}"
+    notify(c, lv["student_id"], f"leave_{status}", f"Your leave for {span} was {status}",
+           f"{u['name']}: {reply}" if reply else f"By {u['name']}.", "/attendance")
     c.commit()
     return dict(_get(c, lid), marked=marked)
 
@@ -172,3 +216,18 @@ def cancel_leave(lid: int, ctx: Ctx = Depends(signed_in)):
     c.execute("UPDATE leave_requests SET status = 'cancelled' WHERE id = ?", (lid,))
     c.commit()
     return {"ok": True}
+
+
+@router.get("/api/leaves/{lid:int}/document")
+def leave_document(lid: int, ctx: Ctx = Depends(signed_in)):
+    """The supporting document: for the student, whoever can decide on the request, and operations."""
+    c, u = ctx.conn, ctx.user
+    lv = _get(c, lid)
+    if not (lv["student_id"] == u["id"] or can_decide(u, lv) or u["role"] in auth.VIEW_ALL_ROLES):
+        raise ApiError(404, "Leave request not found.")
+    d = row(c, "SELECT filename, mime, data FROM leave_documents WHERE leave_id = ?", (lid,))
+    if not d:
+        raise ApiError(404, "This request has no document.")
+    how = "attachment" if ctx.q("download") else "inline"
+    return RawResponse(base64.b64decode(d["data"]), d["mime"],
+                       {"Content-Disposition": f'{how}; filename="{d["filename"]}"', "Cache-Control": "private, no-store"})

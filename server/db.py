@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -358,6 +358,17 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     reply TEXT, decided_by BIGINT REFERENCES users(id), decided_at TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
 CREATE INDEX IF NOT EXISTS ix_leaves_batch ON leave_requests(batch_id, status);
 CREATE INDEX IF NOT EXISTS ix_leaves_student ON leave_requests(student_id);
+-- leave_documents: an optional supporting document for a leave request (PDF or image, base64; Vercel has no disk)
+CREATE TABLE IF NOT EXISTS leave_documents (
+    leave_id BIGINT PRIMARY KEY REFERENCES leave_requests(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL, mime TEXT NOT NULL, size BIGINT NOT NULL, data TEXT NOT NULL);
+
+-- notifications: in-app messages for one person (e.g. "your leave was approved"); read_at is set once seen
+CREATE TABLE IF NOT EXISTS notifications (
+    id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT, link TEXT, read_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (__NOW__));
+CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -683,6 +694,17 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     reply TEXT, decided_by INTEGER REFERENCES users(id), decided_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
 CREATE INDEX IF NOT EXISTS ix_leaves_batch ON leave_requests(batch_id, status);
 CREATE INDEX IF NOT EXISTS ix_leaves_student ON leave_requests(student_id);
+-- leave_documents: an optional supporting document for a leave request (PDF or image, base64; Vercel has no disk)
+CREATE TABLE IF NOT EXISTS leave_documents (
+    leave_id INTEGER PRIMARY KEY REFERENCES leave_requests(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, data TEXT NOT NULL);
+
+-- notifications: in-app messages for one person (e.g. "your leave was approved"); read_at is set once seen
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT, link TEXT, read_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);

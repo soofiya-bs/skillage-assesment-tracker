@@ -23,6 +23,8 @@ type Leave = {
   to_day: string;
   days: number;
   reason: string;
+  doc_name: string | null;
+  doc_size: number | null;
   status: "pending" | "approved" | "rejected" | "cancelled";
   reply: string | null;
   decided_by_name: string | null;
@@ -43,6 +45,44 @@ const Status = ({ s }: { s: string }) => <span className={"badge " + (STATUS[s]?
 
 const dates = (l: Leave) => (l.from_day === l.to_day ? fmtDate(l.from_day) : `${fmtDate(l.from_day)} – ${fmtDate(l.to_day)}`);
 const dayCount = (l: Leave) => `${l.days} class day${l.days === 1 ? "" : "s"}`;
+
+const DOC_MAX = 3 * 1024 * 1024; // server: leaves.DOC_MAX
+const DOC_ACCEPT = "application/pdf,image/jpeg,image/png,image/webp";
+const kb = (n: number) => (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+
+const toDataUrl = (f: Blob) =>
+  new Promise<string>((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result));
+    r.onerror = () => fail(new Error("Couldn't read that file."));
+    r.readAsDataURL(f);
+  });
+
+/** Big phone photos are scaled down (longest side 2000px, JPEG) so they upload quickly and fit the limit. */
+async function shrinkImage(f: File): Promise<Blob> {
+  if (!f.type.startsWith("image/") || f.size <= 1.5 * 1024 * 1024) return f;
+  const img = await createImageBitmap(f).catch(() => null);
+  if (!img) return f;
+  const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+  const cv = document.createElement("canvas");
+  cv.width = Math.round(img.width * k);
+  cv.height = Math.round(img.height * k);
+  cv.getContext("2d")!.drawImage(img, 0, 0, cv.width, cv.height);
+  const out = await new Promise<Blob | null>((ok) => cv.toBlob(ok, "image/jpeg", 0.85));
+  return out && out.size < f.size ? out : f;
+}
+
+/** A link that opens the request's supporting document in a new tab. */
+export function DocLink({ l }: { l: Leave }) {
+  if (!l.doc_name) return null;
+  return (
+    <a className="leave-doc" href={`/api/leaves/${l.id}/document`} target="_blank" rel="noopener" title={`Open ${l.doc_name}`}>
+      <Icon n="download" />
+      {l.doc_name}
+      {l.doc_size ? <span className="muted"> · {kb(l.doc_size)}</span> : null}
+    </a>
+  );
+}
 
 const useLeaves = (enabled = true) => useQuery({ queryKey: ["leaves"], queryFn: () => api<Leave[]>("/api/leaves"), enabled });
 
@@ -65,6 +105,7 @@ function ApplyModal({ close }: { close: () => void }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [reason, setReason] = useState("");
+  const [file, setFile] = useState<File | null>(null);
   return (
     <>
       <h2>Apply for leave</h2>
@@ -74,7 +115,13 @@ function ApplyModal({ close }: { close: () => void }) {
           e.preventDefault();
           run(async () => {
             try {
-              await post("/api/leaves", { from_day: from, to_day: to || from, reason });
+              let document = null;
+              if (file) {
+                const blob = await shrinkImage(file);
+                if (blob.size > DOC_MAX) throw new Error("The document is too large: keep it under 3 MB.");
+                document = { name: file.name, data: await toDataUrl(blob) };
+              }
+              await post("/api/leaves", { from_day: from, to_day: to || from, reason, document });
               close();
               toast("Leave request sent to your mentor");
               await changed();
@@ -106,6 +153,24 @@ function ApplyModal({ close }: { close: () => void }) {
         <div className="field">
           <label htmlFor="lv-reason">Reason</label>
           <textarea id="lv-reason" required maxLength={1000} rows={4} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why you need leave" />
+        </div>
+        <div className="field">
+          <label htmlFor="lv-doc">Supporting document (optional)</label>
+          <input
+            id="lv-doc"
+            type="file"
+            accept={DOC_ACCEPT}
+            onChange={(e) => {
+              const f = e.target.files?.[0] || null;
+              if (f && !f.type.startsWith("image/") && f.size > DOC_MAX) {
+                toast("That file is too large: keep it under 3 MB.", "error");
+                e.target.value = "";
+                return setFile(null);
+              }
+              setFile(f);
+            }}
+          />
+          <div className="small muted">A medical certificate or letter showing the reason, if you have one. PDF or a photo (JPG, PNG), up to 3 MB.</div>
         </div>
         <div className="modal-actions">
           <button type="button" onClick={close}>
@@ -160,7 +225,10 @@ export function MyLeaves() {
                         {dates(l)}
                         <div className="small muted">{dayCount(l)}</div>
                       </td>
-                      <td className="leave-reason">{l.reason}</td>
+                      <td className="leave-reason">
+                        {l.reason}
+                        <DocLink l={l} />
+                      </td>
                       <td>
                         <Status s={l.status} />
                         {l.status === "pending" && <div className="small muted">With {l.mentor_name || "your mentor"}</div>}
@@ -212,7 +280,10 @@ function DecideModal({ l, approve, close }: { l: Leave; approve: boolean; close:
         <br />
         {dates(l)} <span className="muted">({dayCount(l)})</span>
       </p>
-      <div className="leave-quote mb">{l.reason}</div>
+      <div className="leave-quote mb">
+        {l.reason}
+        <DocLink l={l} />
+      </div>
       {approve && <p className="small muted">Those class days will be marked as Leave in attendance (a day already marked present or late is kept).</p>}
       <form
         onSubmit={(e) => {
@@ -340,7 +411,10 @@ export function LeavesPage() {
                               {dates(l)}
                               <div className="small muted">{dayCount(l)}</div>
                             </td>
-                            <td className="leave-reason">{l.reason}</td>
+                            <td className="leave-reason">
+                  {l.reason}
+                  <DocLink l={l} />
+                </td>
                             <td className="small" style={{ whiteSpace: "nowrap" }}>
                               {fmtDT(l.created_at)}
                             </td>
@@ -394,7 +468,10 @@ export function PendingLeavesCard() {
                   {dates(l)}
                   <div className="small muted">{dayCount(l)}</div>
                 </td>
-                <td className="leave-reason">{l.reason}</td>
+                <td className="leave-reason">
+                  {l.reason}
+                  <DocLink l={l} />
+                </td>
                 <td style={{ textAlign: "right" }}>
                   <DecideButtons l={l} />
                 </td>

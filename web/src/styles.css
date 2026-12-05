@@ -579,3 +579,20 @@ a.card.batch-tile .small { margin-top: 2px; }
 .leave-reply { font-style: italic; color: var(--ink, inherit); margin-top: 2px; white-space: pre-wrap; }
 .leave-quote { background: var(--bg-soft, #f6f7f9); border-left: 3px solid var(--teal); padding: 8px 12px; border-radius: 6px; white-space: pre-wrap; }
 .leave-card { border-left: 3px solid var(--warn); }
+.leave-doc { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.leave-doc svg { width: 14px; height: 14px; flex: none; }
+
+/* notifications */
+.notes { padding: 6px; }
+.notes .card-h { padding: 8px 10px 4px; }
+.note { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border-radius: 10px; color: inherit; text-decoration: none; }
+.note + .note { border-top: 1px solid var(--line, #eceef2); }
+a.note:hover { background: var(--bg-soft, #f6f7f9); }
+.note.fresh { background: var(--teal-soft); }
+.note-ic { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--blue-soft); color: var(--blue); }
+.note-ic.ok { background: var(--ok-soft); color: var(--ok); }
+.note-ic.bad { background: var(--danger-soft); color: var(--danger); }
+.note-ic svg { width: 16px; height: 16px; }
+.note-text { flex: 1; min-width: 0; }
+.note-text b { display: block; }
+.note-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--teal); margin-top: 6px; }

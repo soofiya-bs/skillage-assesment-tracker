@@ -29,6 +29,7 @@ import { BatchOverviewPage, DepartmentOverviewPage } from "./pages/Overview";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 import { LeavesPage } from "./pages/Leaves";
+import { NotificationsPage, useUnreadNotifications } from "./pages/Notifications";
 
 // Department of Operations sends suggestions; mentors, department heads, the admin and academic head receive them
 // who opens the Modules page from the menu: the admin / academic head, department heads and operations
@@ -49,6 +50,7 @@ const NAV: NavItem[] = [
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
+  ["notifications", "Notifications", "bell", (a) => !a.isSales],
   ["refer", "Refer & Earn", "gift", (a) => a.isSales],
   ["my-department", "My department", "dashboard", (a) => a.user.role === "dept_head" && !!a.user.department_id],
   ["modules", "Modules", "layers", seesModules],
@@ -80,7 +82,8 @@ function Shell() {
     enabled: seesLeaves(s) && !s.isOps,
     refetchInterval: 60000,
   });
-  const badge: Record<string, number | undefined> = { suggestions: waiting.data?.new, leaves: leaves.data?.pending };
+  const notes = useUnreadNotifications(!s.isSales);
+  const badge: Record<string, number | undefined> = { suggestions: waiting.data?.new, leaves: leaves.data?.pending, notifications: notes.data?.unread };
   // faculty / mentors (and anyone else) who manage modules get "My modules" in the menu
   const myMods = useQuery({ queryKey: ["my-modules"], queryFn: () => api<any[]>("/api/me/modules"), enabled: !s.isSales && u.role !== "student" });
   const extra = { myModules: myMods.data?.length || 0 };
@@ -157,6 +160,7 @@ function Shell() {
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/batch/:id/groups" element={<GroupsPage />} />
           <Route path="/attendance" element={<AttendancePage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/leaves" element={seesLeaves(s) ? <LeavesPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions/:id" element={hasSuggestions(s) ? <SuggestionPage /> : <Navigate to={home} replace />} />

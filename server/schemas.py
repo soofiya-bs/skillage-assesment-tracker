@@ -196,6 +196,11 @@ class LeaveIn(Body):
     from_day: Text = None  # "YYYY-MM-DD"
     to_day: Text = None  # defaults to from_day (one day)
     reason: Text = None
+    document: Any = None  # optional {name, type, data (base64)}: a PDF or image showing the reason
+
+
+class NotificationsReadIn(Body):
+    ids: Any = None  # the notifications to mark as read; leave out for all
 
 
 class LeaveDecisionIn(Body):
