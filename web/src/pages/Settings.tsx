@@ -7,6 +7,8 @@ import { BusyButton, EmptyState, Pager, RoleBadge, useBusy } from "../components
 import { api, formData, put } from "../lib/api";
 import { debounce, fmtDT, label } from "../lib/format";
 import { Meta } from "../lib/types";
+import { SlotEditor } from "../components/TimeInput";
+import { parseSlots } from "../lib/time";
 
 export function SettingsPage() {
   const { meta } = useSession();
@@ -122,15 +124,15 @@ export function SettingsPage() {
             <div className="form-grid">
               <div className="field">
                 <label>Offline class slots</label>
-                <input name="slots_offline" defaultValue={s.slots_offline ?? ""} placeholder="09:30-11:00, 11:15-12:45" />
+                <SlotsField name="slots_offline" initial={s.slots_offline} />
               </div>
               <div className="field">
                 <label>Online class slots</label>
-                <input name="slots_online" defaultValue={s.slots_online ?? ""} placeholder="18:00-19:30, 19:45-21:00" />
+                <SlotsField name="slots_online" initial={s.slots_online} />
               </div>
               <div className="field" style={{ gridColumn: "1/-1" }}>
                 <div className="small muted" style={{ marginTop: -6 }}>
-                  Suggested by "Auto-generate timetable". Comma separated, 24-hour HH:MM-HH:MM.
+                  Suggested when scheduling a class and by "Auto-generate timetable". Type times like 9:30 or 2 pm.
                 </div>
               </div>
               <div className="field" style={{ gridColumn: "1/-1" }}>
@@ -252,4 +254,10 @@ export function SettingsPage() {
       </div>
     </>
   );
+}
+
+/** A slot list that submits with the settings form (as "09:30-11:00, 11:15-12:45"). */
+function SlotsField({ name, initial }: { name: string; initial: unknown }) {
+  const [slots, setSlots] = useState(() => parseSlots(initial));
+  return <SlotEditor name={name} slots={slots} onChange={setSlots} />;
 }

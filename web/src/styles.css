@@ -596,3 +596,26 @@ a.note:hover { background: var(--bg-soft, #f6f7f9); }
 .note-text { flex: 1; min-width: 0; }
 .note-text b { display: block; }
 .note-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--teal); margin-top: 6px; }
+
+/* typed times, slot lists and the scheduling form */
+.time-in { position: relative; }
+.time-in input { width: 100%; }
+input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+.time-hint { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--teal-2); background: var(--teal-soft); padding: 2px 8px; border-radius: 99px; pointer-events: none; }
+.time-hint.bad { color: var(--danger); background: var(--danger-soft); }
+.slots { display: grid; gap: 8px; }
+.slot-row { display: grid; grid-template-columns: minmax(110px, 150px) auto minmax(110px, 150px) auto auto; gap: 8px; align-items: center; justify-content: start; }
+.when { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 0 14px; align-items: start; }
+@media (max-width: 560px) { .when { grid-template-columns: 1fr 1fr; } .when > .field:first-child { grid-column: 1 / -1; } }
+.chips.quick { gap: 6px; align-items: center; margin-top: 8px; }
+.chips.quick .chip { padding: 5px 11px; }
+.chip.on { background: var(--teal); color: #fff; border-color: var(--teal); }
+.chip:disabled { opacity: .5; cursor: default; }
+.when-sum { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 10px; background: var(--teal-soft); margin-bottom: 14px; }
+.when-sum svg { width: 18px; height: 18px; flex: none; color: var(--teal-2); }
+.when-sum.bad { background: var(--danger-soft); color: var(--danger); }
+.when-sum.bad svg { color: var(--danger); }
+.day h4 { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.day-add { padding: 2px; border-radius: 6px; border: 0; background: transparent; box-shadow: none; opacity: .45; }
+.day-add:hover, .day-add:focus-visible { opacity: 1; background: var(--teal-soft); color: var(--teal-2); }
+.day-add svg { width: 14px; height: 14px; }

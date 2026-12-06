@@ -5,9 +5,11 @@ import { useChanged, useSession } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
 import { BusyButton, Loaded, useBusy } from "../components/ui";
-import { formData, api, del, post } from "../lib/api";
+import { api, del, post } from "../lib/api";
 import { cls, fmtDate, time, ymd } from "../lib/format";
 import { BatchOptions } from "./manageModals";
+import { SlotEditor, TimeInput } from "../components/TimeInput";
+import { addMinutes, fmt12, fmtDuration, fromMinutes, parseSlots, Slot, slotsText, toMinutes } from "../lib/time";
 
 // suggested slots come from Settings (one list for online batches, one for offline), narrowed to the
 // batch's timing: morning batches get slots starting before 1 pm, afternoon batches the ones from noon
@@ -71,7 +73,7 @@ export function Schedule() {
                   </button>
                 )}
                 {isStaff && (
-                  <button className="primary" onClick={() => open((close) => <EventModal close={close} />)}>
+                  <button className="primary" onClick={() => open((close) => <EventModal close={close} batchId={bid} />)}>
                     <Icon n="plus" />
                     Schedule class / meeting
                   </button>
@@ -109,7 +111,14 @@ export function Schedule() {
                   items = evs.filter((e) => e.start_at.slice(0, 10) === key);
                 return (
                   <div key={key} className={cls("day", key === today && "today")}>
-                    <h4>{d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</h4>
+                    <h4>
+                      {d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}
+                      {isStaff && key >= today && (
+                        <button className="day-add" title="Schedule on this day" aria-label={`Schedule on ${key}`} onClick={() => open((close) => <EventModal close={close} day={key} batchId={bid} />)}>
+                          <Icon n="plus" />
+                        </button>
+                      )}
+                    </h4>
                     {items.length ? (
                       items.map((e) => (
                         <div key={e.id} className={"ev " + e.kind}>
@@ -151,36 +160,67 @@ export function Schedule() {
   );
 }
 
-function EventModal({ close }: { close: () => void }) {
+const KINDS: [string, string][] = [
+  ["class", "Class"],
+  ["meeting", "Meeting"],
+  ["exam", "Exam"],
+  ["event", "Event"],
+];
+const DURATIONS = [30, 45, 60, 90, 120];
+
+/** The next quarter hour from now, e.g. 10:07 → 10:15 (between 8 am and 7 pm, otherwise 9:30 am). */
+function nextQuarter() {
+  const n = new Date();
+  const m = Math.ceil((n.getHours() * 60 + n.getMinutes()) / 15) * 15;
+  return m >= 8 * 60 && m <= 19 * 60 ? fromMinutes(m) : "09:30";
+}
+
+function EventModal({ close, day, batchId }: { close: () => void; day?: string; batchId?: string }) {
   const { user, meta } = useSession();
   const toast = useToast();
   const changed = useChanged();
   const [busy, run] = useBusy();
   const [conflicts, setConflicts] = useState<any[] | null>(null);
+  const [f, setF] = useState(() => {
+    const start = nextQuarter();
+    return { title: "", kind: "class", batch_id: batchId || "", host_id: String(user.id), department_id: "", date: day || ymd(new Date()), start, end: addMinutes(start, 60), location: "" };
+  });
+  const set = (x: Partial<typeof f>) => {
+    setF((o) => ({ ...o, ...x }));
+    setConflicts(null); // anything changed: check for clashes again before booking
+  };
+  const len = f.start && f.end ? toMinutes(f.end) - toMinutes(f.start) : 0;
+  const batch = meta.batches.find((b) => String(b.id) === f.batch_id);
+  const slots = parseSlots(slotsFor(batch, meta.settings));
+  const dayLabel = f.date ? new Date(f.date + "T00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" }) : "";
+  const tomorrow = (() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return ymd(d);
+  })();
   return (
     <>
       <h2>Schedule a class, meeting or event</h2>
-      <div>
-        {conflicts && (
-          <div className="warnbox">
-            <b>Clash detected</b>
-            {conflicts.map((c, i) => (
-              <div key={i}>
-                {c.reason}: {c.title} {time(c.start_at)}–{time(c.end_at)}
-              </div>
-            ))}
-            <div className="small">Change the time, or press "Book anyway".</div>
-          </div>
-        )}
-      </div>
+      {conflicts && (
+        <div className="warnbox">
+          <b>Clash detected</b>
+          {conflicts.map((c, i) => (
+            <div key={i}>
+              {c.reason}: {c.title} {time(c.start_at)}–{time(c.end_at)}
+            </div>
+          ))}
+          <div className="small">Change the time, or press "Book anyway".</div>
+        </div>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          const v = formData(e.currentTarget);
+          if (!f.start || !f.end) return toast("Type the start and end time, e.g. 9:30 or 2 pm.", "error");
+          if (len <= 0) return toast("End time must be after the start time.", "error");
           run(async () => {
-            if (v.end_at <= v.start_at) return toast("End time must be after the start time.", "error");
             try {
-              const r = await post("/api/events", { ...v, force: !!conflicts });
+              const { date, start, end, ...rest } = f;
+              const r = await post("/api/events", { ...rest, start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
               if (!r.created) return setConflicts(r.conflicts);
               close();
               toast("Scheduled");
@@ -191,61 +231,115 @@ function EventModal({ close }: { close: () => void }) {
           });
         }}
       >
+        <div className="field">
+          <label htmlFor="ev-title">Title</label>
+          <input id="ev-title" required value={f.title} onChange={(e) => set({ title: e.target.value })} placeholder="e.g. SEO basics, Parents' meeting" />
+        </div>
+        <div className="field">
+          <label>Type</label>
+          <div className="seg">
+            {KINDS.map(([k, l]) => (
+              <button type="button" key={k} className={cls(f.kind === k && "on")} onClick={() => set({ kind: k })}>
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="form-grid">
-          <div className="field" style={{ gridColumn: "1/-1" }}>
-            <label>Title</label>
-            <input name="title" required />
-          </div>
           <div className="field">
-            <label>Type</label>
-            <select name="kind">
-              <option value="class">Class</option>
-              <option value="meeting">Meeting</option>
-              <option value="exam">Exam</option>
-              <option value="event">Event</option>
-            </select>
-          </div>
-          <div className="field">
-            <label>Batch (optional)</label>
-            <select name="batch_id">
-              <option value="">— none / staff —</option>
+            <label htmlFor="ev-batch">Batch</label>
+            <select id="ev-batch" value={f.batch_id} onChange={(e) => set({ batch_id: e.target.value })}>
+              <option value="">None (staff / whole department)</option>
               <BatchOptions meta={meta} />
             </select>
           </div>
           <div className="field">
-            <label>Host / faculty</label>
-            <select name="host_id">
+            <label htmlFor="ev-host">Host / faculty</label>
+            <select id="ev-host" value={f.host_id} onChange={(e) => set({ host_id: e.target.value })}>
               <option value={user.id}>Me</option>
-              {meta.staff.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.role})
-                </option>
-              ))}
+              {meta.staff
+                .filter((x) => x.id !== user.id)
+                .map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name} ({x.role})
+                  </option>
+                ))}
             </select>
           </div>
+          {!f.batch_id && (
+            <div className="field">
+              <label htmlFor="ev-dept">Department (optional)</label>
+              <select id="ev-dept" value={f.department_id} onChange={(e) => set({ department_id: e.target.value })}>
+                <option value="">All</option>
+                {meta.departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+        <div className="when">
           <div className="field">
-            <label>Department (for dept-wide)</label>
-            <select name="department_id">
-              <option value="">—</option>
-              {meta.departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
+            <label htmlFor="ev-date">Date</label>
+            <input id="ev-date" type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
+            <div className="chips quick">
+              <button type="button" className={cls("chip", f.date === ymd(new Date()) && "on")} onClick={() => set({ date: ymd(new Date()) })}>
+                Today
+              </button>
+              <button type="button" className={cls("chip", f.date === tomorrow && "on")} onClick={() => set({ date: tomorrow })}>
+                Tomorrow
+              </button>
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="ev-start">Starts</label>
+            <TimeInput
+              id="ev-start"
+              required
+              value={f.start}
+              onChange={(v) => set(v && f.start && len > 0 ? { start: v, end: addMinutes(v, len) } : { start: v })} // keep the length
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="ev-end">Ends</label>
+            <TimeInput id="ev-end" required value={f.end} onChange={(v) => set({ end: v })} invalid={!!f.start && !!f.end && len <= 0} />
+          </div>
+        </div>
+        <div className="field">
+          <div className="chips quick">
+            <span className="small muted">Length</span>
+            {DURATIONS.map((d) => (
+              <button type="button" key={d} className={cls("chip", len === d && "on")} disabled={!f.start} onClick={() => set({ end: addMinutes(f.start, d) })}>
+                {fmtDuration(d)}
+              </button>
+            ))}
+          </div>
+          {slots.length > 0 && (
+            <div className="chips quick">
+              <span className="small muted">{batch ? `${batch.name} slots` : "Usual slots"}</span>
+              {slots.map((x) => (
+                <button type="button" key={x.start} className={cls("chip", f.start === x.start && f.end === x.end && "on")} onClick={() => set({ start: x.start, end: x.end })}>
+                  {fmt12(x.start)} – {fmt12(x.end)}
+                </button>
               ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>Start</label>
-            <input name="start_at" type="datetime-local" required />
-          </div>
-          <div className="field">
-            <label>End</label>
-            <input name="end_at" type="datetime-local" required />
-          </div>
-          <div className="field" style={{ gridColumn: "1/-1" }}>
-            <label>Location / meeting link</label>
-            <input name="location" placeholder="Room 3 or https://meet…" />
-          </div>
+            </div>
+          )}
+        </div>
+        <div className={cls("when-sum", len <= 0 && "bad")}>
+          <Icon n="calendar" />
+          {f.start && f.end && len > 0 ? (
+            <span>
+              <b>{dayLabel}</b> · {fmt12(f.start)} – {fmt12(f.end)} <span className="muted">({fmtDuration(len)})</span>
+            </span>
+          ) : (
+            <span>{f.start && f.end ? "The end time is before the start time." : "Type a start and end time, e.g. 9:30 or 2 pm."}</span>
+          )}
+        </div>
+        <div className="field">
+          <label htmlFor="ev-loc">Location / meeting link</label>
+          <input id="ev-loc" value={f.location} onChange={(e) => set({ location: e.target.value })} placeholder="Room 3 or https://meet…" />
         </div>
         <div className="modal-actions">
           <button type="button" onClick={close}>
@@ -275,7 +369,7 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
     const fb = meta.faculty_batches.filter((x) => String(x.batch_id) === batchId);
     return {
       // suggested slots come from Settings (one list for online batches, one for offline)
-      slots: slotsFor(b, meta.settings),
+      slots: parseSlots(slotsFor(b, meta.settings)) as Slot[],
       days: d,
       fb,
       sessions: fb.map(() => 2),
@@ -295,7 +389,7 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
     week_start: weekStart,
     commit,
     days: [0, 1, 2, 3, 4, 5, 6].filter((i) => st.days.includes(i)),
-    slots: st.slots.split(",").map((s) => s.trim()).filter(Boolean),
+    slots: slotsText(st.slots.filter((s) => s.start && s.end && s.end > s.start)).split(", ").filter(Boolean),
     requirements: st.fb.map((x, i) => ({ subject: x.subject, faculty_id: x.faculty_id, sessions: st.sessions[i] })).filter((r) => r.sessions > 0),
   });
   return (
@@ -336,8 +430,10 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
           </div>
         </div>
         <div className="field">
-          <label>Time slots (comma separated)</label>
-          <input value={st.slots} onChange={(e) => setSt({ ...st, slots: e.target.value })} />
+          <label>
+            Time slots <span className="muted">(type times like 9:30 or 2 pm)</span>
+          </label>
+          <SlotEditor slots={st.slots} onChange={(slots) => setSt({ ...st, slots })} />
         </div>
         <div className="field">
           <label>Subjects &amp; sessions per week</label>

@@ -6,6 +6,16 @@ can be rolled back without losing data.
 
 ## 2026-12-06
 
+### 20:15 · Easier scheduling: type the time
+- Start and end times are typed: "9", "930", "9:30", "2pm" or "14:00" all work, with the time read back as you
+  type (↑ / ↓ move it by 15 minutes). Without am/pm, 1–7 o'clock means afternoon or evening.
+- The booking form has a separate date (with Today / Tomorrow), one-click lengths (30 min to 2 h), the batch's
+  usual slots, and a summary of the day and time. Changing the start keeps the length.
+- A clash warning clears as soon as anything changes, so the new time is checked again before booking.
+- Each day in the week view has a + to schedule on that day; the batch filter carries into the form.
+- Time slots for the timetable generator and in Settings are edited one row per slot, with typed times,
+  durations and an overlap warning.
+
 ### 19:51 · Suggestions visible only to the people they concern
 - Only the admin and the Department of Operations see every suggestion. Mentors and department heads see only
   the ones sent to them; the academic head no longer sees them. Suggestions with no mentor or head go to the admin.

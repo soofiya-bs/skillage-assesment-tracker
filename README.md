@@ -168,6 +168,7 @@ Reports read straight from SQL views and a scoring cache that refreshes on every
 
 ## 6. Timetable, meetings and announcements
 
+- **Booking.** **Schedule class / meeting** (or the **+** on a day) opens a form with a date, and start and end times you simply type: "9:30", "930", "2pm" or "14:00" (without am/pm, 1–7 o'clock is taken as afternoon or evening). One click sets a length or picks one of the batch's usual slots, and a summary shows the day, time and length before saving.
 - **Clash detection.** When you book a class or meeting, the app warns if the same faculty or the same batch is already booked at an overlapping time. You can still override.
 - **Auto-generate timetable.** Pick a batch, the days, the time slots and the sessions per subject. The generator then:
   - respects every faculty member's bookings in **all** batches, so a faculty member who teaches both an online and an offline batch is never double-booked
