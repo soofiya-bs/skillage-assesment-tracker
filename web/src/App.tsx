@@ -38,7 +38,8 @@ const seesModules = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps ||
 const seesLeaves = (a: ReturnType<typeof useSession>) => a.user.role === "academic_head" || a.isOps || a.user.role === "mentor" || a.user.role === "dept_head";
 // the admin doesn't take attendance: they see each student's attendance in the student report
 const seesAttendance = (a: ReturnType<typeof useSession>) => (a.isStaff && a.user.role !== "admin") || a.isOps || a.user.role === "student";
-const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.isHead || a.user.role === "mentor" || a.user.role === "dept_head";
+// all suggestions: the admin and operations; mentors and department heads: the ones sent to them
+const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.user.role === "admin" || a.user.role === "mentor" || a.user.role === "dept_head";
 
 type NavItem = [key: string, title: string, icon: string, show: (a: ReturnType<typeof useSession>, extra: { myModules: number }) => boolean];
 const NAV: NavItem[] = [

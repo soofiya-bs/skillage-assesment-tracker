@@ -9,7 +9,7 @@ import { api, post, put } from "../lib/api";
 import { cls, fmtDate, fmtDT, ROLE_LABEL } from "../lib/format";
 
 // Suggestions from the Department of Operations. One for a batch goes to its mentor, one for a
-// department to its head; the admin and academic head see them all.
+// department to its head; only the admin and operations see them all.
 const STATUS: Record<string, [string, string]> = {
   new: ["New", "b-pending"],
   in_progress: ["In progress", "b-good"],
@@ -17,7 +17,7 @@ const STATUS: Record<string, [string, string]> = {
   declined: ["Not taken up", ""],
 };
 const Pill = ({ s }: { s: string }) => <span className={`badge ${STATUS[s]?.[1] ?? ""}`}>{STATUS[s]?.[0] ?? s}</span>;
-const goesTo = (s: any): string => (s.recipients.length ? s.recipients.join(", ") : "Admin & academic head");
+const goesTo = (s: any): string => (s.recipients.length ? s.recipients.join(", ") : "Admin");
 
 type Target = { id: number; name: string; recipient: string | null };
 
@@ -39,7 +39,7 @@ function TargetList({ title, who, list, picked, set }: { title: string; who: str
             <input type="checkbox" checked={picked.includes(x.id)} onChange={(e) => set(e.target.checked ? [...picked, x.id] : picked.filter((y) => y !== x.id))} />
             <span>
               {x.name}
-              <span className="small muted"> · {x.recipient ? `${who}: ${x.recipient}` : `no ${who} yet, goes to the admin & academic head`}</span>
+              <span className="small muted"> · {x.recipient ? `${who}: ${x.recipient}` : `no ${who} yet, goes to the admin`}</span>
             </span>
           </label>
         ))}
@@ -110,7 +110,7 @@ function NewSuggestion({ close }: { close: () => void }) {
 }
 
 export function SuggestionsPage() {
-  const { isOps, isHead } = useSession();
+  const { isOps, user } = useSession();
   const { open } = useModal();
   const [st, setSt] = useState("");
   const [text, setText] = useState("");
@@ -123,7 +123,7 @@ export function SuggestionsPage() {
           <div className="muted">
             {isOps
               ? "Suggestions you send to batches (their mentor) and departments (their head), with their replies."
-              : isHead
+              : user.role === "admin"
                 ? "Every suggestion from the Department of Operations, and who it went to."
                 : "Suggestions from the Department of Operations for your batches or department. Reply and set the status."}
           </div>

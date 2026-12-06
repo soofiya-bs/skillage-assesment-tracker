@@ -2,9 +2,9 @@
 
 A suggestion for a batch goes to that batch's mentor; one for a department goes to its department
 head(s). Recipients are worked out when the list is read, so a suggestion follows a change of mentor
-or head. The admin and academic head see them all, and receive the ones with nobody to go to.
+or head, and each mentor or head sees only the ones sent to them. The admin and Operations see them all;
+the admin also receives the ones with nobody to go to.
 """
-from .. import auth
 from ..db import row, rows
 from ..schemas import SuggestionIn, SuggestionReplyIn, SuggestionStatusIn
 from .common import ApiError, Ctx, DbRouter, Depends, _int, _now, require, require_roles, signed_in
@@ -39,8 +39,8 @@ def _decorate(s, u, heads):
     else:
         people = heads.get(s["department_id"], [])
     s["recipients"] = [p["name"] for p in people]
-    s["for_me"] = any(p["id"] == u["id"] for p in people) or (not people and u["role"] in auth.HEAD_ROLES)
-    s["can_handle"] = s["for_me"] or u["role"] in auth.HEAD_ROLES
+    s["for_me"] = any(p["id"] == u["id"] for p in people) or (not people and u["role"] == "admin")
+    s["can_handle"] = s["for_me"] or u["role"] == "admin"
     s["visible"] = s["can_handle"] or u["role"] == "operations"
     return s
 
@@ -61,7 +61,7 @@ def _load(ctx, sid):
 
 @router.get("/api/suggestions")
 def list_suggestions(ctx: Ctx = Depends(signed_in)):
-    """Operations: all of them. Mentors / department heads: the ones that go to them. Admin / academic head: all."""
+    """The admin and operations: all of them. Mentors / department heads: only the ones sent to them."""
     return _list(ctx)
 
 
@@ -155,7 +155,7 @@ def reply_suggestion(sid: int, b: SuggestionReplyIn, ctx: Ctx = Depends(signed_i
 @router.put("/api/suggestions/{sid:int}")
 def update_suggestion(sid: int, b: SuggestionStatusIn, ctx: Ctx = Depends(signed_in)):
     s = _load(ctx, sid)
-    require(s["can_handle"], "Only the mentor or head it was sent to (or the admin / academic head) can change the status.")
+    require(s["can_handle"], "Only the mentor or head it was sent to (or the admin) can change the status.")
     if b.status not in STATUSES:
         raise ApiError(400, "Unknown status.")
     ctx.conn.execute("UPDATE suggestions SET status = ?, handled_by = ?, updated_at = ? WHERE id = ?",

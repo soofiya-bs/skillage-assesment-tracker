@@ -465,11 +465,13 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((s, r["created"]), (200, 3))
         b_mine, b_other, d_acc = r["ids"]
         ids = lambda tok: {x["id"] for x in call("GET", url, token=tok)[1]}
-        # each goes to its own mentor / head; operations, admin and academic head see all three
+        # each goes to its own mentor / head, who sees only theirs; only operations and the admin see all three
         self.assertEqual(ids(self.mentor) & set(r["ids"]), {b_mine})
         self.assertEqual(ids(self.acc_head) & set(r["ids"]), {d_acc})
-        for tok in (ops, admin, self.head):
+        for tok in (ops, admin):
             self.assertTrue(set(r["ids"]) <= ids(tok))
+        self.assertEqual(ids(self.head) & set(r["ids"]), set())  # the academic head doesn't
+        self.assertEqual(call("GET", f"{url}/{b_mine}", token=self.head)[0], 404)
         self.assertEqual(ids(self.faculty), set())
         self.assertEqual(ids(self.student), set())
         for tok in (self.faculty, self.student):
@@ -499,12 +501,13 @@ class ApiTest(unittest.TestCase):
         try:
             self.assertIn(b_mine, ids(self.faculty))
             self.assertNotIn(b_mine, ids(self.mentor))
-            # no mentor: the admin and academic head are the ones it waits for
+            # no mentor: the admin is the one it waits for
             call("PUT", f"/api/batches/{mine['id']}", {"mentor_id": None}, token=admin)
             call("PUT", f"{url}/{b_mine}", {"status": "new"}, token=admin)
-            g = call("GET", f"{url}/{b_mine}", token=self.head)[1]
+            g = call("GET", f"{url}/{b_mine}", token=admin)[1]
             self.assertEqual((g["recipients"], g["for_me"]), ([], True))
-            self.assertGreaterEqual(call("GET", url + "/new-count", token=self.head)[1]["new"], 1)
+            self.assertGreaterEqual(call("GET", url + "/new-count", token=admin)[1]["new"], 1)
+            self.assertEqual(call("GET", f"{url}/{b_mine}", token=self.head)[0], 404)
         finally:
             self.assertEqual(call("PUT", f"/api/batches/{mine['id']}", {"mentor_id": ment["id"]}, token=admin)[0], 200)
         # deleting an (empty) batch or department that has suggestions still works

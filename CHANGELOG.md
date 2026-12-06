@@ -4,6 +4,12 @@ Every release of the Skillage AI Assessment Tracker, newest first. Times are whe
 (India Standard Time). Each release keeps the database compatible with the one before it, so any release
 can be rolled back without losing data.
 
+## 2026-12-06
+
+### 19:51 · Suggestions visible only to the people they concern
+- Only the admin and the Department of Operations see every suggestion. Mentors and department heads see only
+  the ones sent to them; the academic head no longer sees them. Suggestions with no mentor or head go to the admin.
+
 ## 2026-12-05
 
 ### 23:07 · Attendance page hidden from the admin
