@@ -6,6 +6,21 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 16:26 · Overall performance: Modules, Activity hour and Attendance
+- **Attendance is now a score category.** Every score and rank blends **Modules**, **Activity hour** and
+  **Attendance** (days present or late out of the days marked; leave doesn't count against the student), equally
+  by default; the weights are in Settings. Profiles, the batch page, reports and Best students show all three.
+- **Each batch has its own module order.** The batch's mentor (or the department head / academic head) sets the
+  batch's modules and their order with **Module order** in **Tasks & Evaluation → Modules**: move modules up and
+  down, add from the department's syllabus or type a new one. The numbering in the module list follows it.
+- **Modules covered in past months are ticked by the mentor.** In **All modules & faculty**, each module has a
+  **Covered** tick for the selected month; ticking it opens the module's evaluation for its faculty. Classes on
+  the timetable count on their own, from today onwards. A module already evaluated stays covered. This replaces
+  the **Record classes** button (classes recorded with it stay on the timetable and still count).
+- **Faculty see only their own modules' evaluations**: in the module list, the evaluations list, the evaluation
+  sheet, the batch page and on a student's profile. The batch's mentor, the department head and the academic
+  head / admin still see every module.
+
 ### 16:03 · Record classes held for a module
 - **Tasks & Evaluation → Modules → All modules & faculty** has a **Record classes** button on each module, for
   classes that were held but never put on the timetable. Pick the month, the days (one click selects all of the

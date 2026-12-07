@@ -95,8 +95,9 @@ def batch_overview(bid: int, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES)
                                      (now + timedelta(days=7)).strftime("%Y-%m-%d 23:59:59"), {bid})
     subjects = [r["subject"] for r in rows(c, "SELECT subject FROM batch_subjects WHERE batch_id = ? ORDER BY subject", (bid,))]
     roster = [{"id": s["id"]} for s in students]
+    mb = row(c, "SELECT id, mentor_id, department_id FROM batches WHERE id = ?", (bid,))
     covered = [{"month": m, "modules": mods} for m in module_ratings._prev_months(3)
-               if (mods := module_ratings.month_summary(c, bid, m, None, roster))]
+               if (mods := module_ratings.visible_modules(c, u, mb, module_ratings.month_summary(c, bid, m, None, roster)))]
     return {"modules_covered": covered, "batch": b, "mentor": mentor, "subjects": subjects, "teachers": teachers, "bands": bands,
             "students": students, "tasks": tasks, "upcoming": upcoming[:30],
             "can_see_department": u["role"] in auth.VIEW_ALL_ROLES or (u["role"] == "dept_head" and u["department_id"] == b["department_id"])}

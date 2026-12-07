@@ -123,6 +123,7 @@ export function LbTable({ list, showDept = true, collapse = 0 }: { list: any[]; 
               <th className="num">Score</th>
               <th className="num" title="Assignments, class activities and timeliness">Activity hour</th>
               <th className="num" title="Monthly module evaluations">Modules</th>
+              <th className="num" title="Days present or late out of the days marked">Attendance</th>
               <th className="num">Trend</th>
             </tr>
           </thead>
@@ -145,6 +146,7 @@ export function LbTable({ list, showDept = true, collapse = 0 }: { list: any[]; 
                 </td>
                 <td className="num">{pct(s.activity_hour_pct)}</td>
                 <td className="num">{pct(s.module_pct)}</td>
+                <td className="num">{pct(s.attendance_pct)}</td>
                 <td className="num">
                   <Trend t={s.trend} />
                 </td>
@@ -297,8 +299,15 @@ export function ProfileCard({ m }: { m: any }) {
             <Bar v={m.module_pct} c="green" />
             <b>{pct(m.module_pct)}</b>
           </div>
+          <div className="barrow">
+            <span>
+              <b>Attendance</b>
+            </span>
+            <Bar v={m.attendance_pct} />
+            <b>{pct(m.attendance_pct)}</b>
+          </div>
           <div className="small muted mb">
-            The overall score blends both; modules evaluated: {m.module_evals ?? 0}.
+            The overall score blends all three; modules evaluated: {m.module_evals ?? 0}, attendance days marked: {m.attendance_days ?? 0}.
           </div>
           <h3>Activity hour</h3>
           <div className="barrow">

@@ -32,7 +32,7 @@ export function Leaderboard() {
           <div className="head">
             <div>
               <h1>Best students</h1>
-              <div className="muted">Ranks combine two categories: <b>Activity hour</b> (assignments, class activities, timeliness) and <b>Modules</b> (monthly module evaluations). Department and {institute} rankings also blend in each student's rank inside their own batch, for fairness.</div>
+              <div className="muted">Ranks combine three categories: <b>Modules</b> (monthly module evaluations), <b>Activity hour</b> (assignments, class activities, timeliness) and <b>Attendance</b>. Department and {institute} rankings also blend in each student's rank inside their own batch, for fairness.</div>
             </div>
           </div>
           <div className="grid g3 mb">

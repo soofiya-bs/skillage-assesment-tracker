@@ -223,7 +223,7 @@ export function BatchOverviewPage() {
                   </div>
                 ))}
                 <div className="small muted" style={{ marginTop: 6 }}>
-                  Activity hour avg {pct(b.avg_activity_hour)} · modules avg {pct(b.avg_modules)}
+                  Modules avg {pct(b.avg_modules)} · activity hour avg {pct(b.avg_activity_hour)} · attendance avg {pct(b.avg_attendance)}
                   <br />
                   Assignments avg {pct(b.avg_assignment)} · class activities avg {pct(b.avg_class_activity)}
                 </div>
@@ -397,6 +397,7 @@ export function BatchOverviewPage() {
                       <th>Band</th>
                       <th className="num" title="Assignments, class activities and timeliness">Activity hour</th>
                       <th className="num" title="Average of the student's module evaluations">Modules</th>
+                      <th className="num" title="Days present or late out of the days marked">Attendance</th>
                       <th className="num">Assignments</th>
                       <th className="num">Class activities</th>
                       <th className="num">Completion</th>
@@ -423,6 +424,7 @@ export function BatchOverviewPage() {
                           <td className={"num " + pctCls(s.module_pct)} title={s.module_evals ? `${s.module_evals} module evaluation(s)` : undefined}>
                             {pct(s.module_pct)}
                           </td>
+                          <td className={"num " + (s.attendance_pct != null && s.attendance_pct < 90 ? "att-low" : "")}>{pct(s.attendance_pct)}</td>
                           <td className="num">{pct(s.assignment_pct)}</td>
                           <td className="num">{pct(s.class_activity_pct)}</td>
                           <td className="num">{pct(s.completion_pct)}</td>

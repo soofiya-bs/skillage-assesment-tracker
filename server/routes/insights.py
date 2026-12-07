@@ -189,7 +189,30 @@ def get_student(sid: int, ctx: Ctx = Depends(signed_in)):
     d = reports.student_detail(ctx.conn, sid)
     if not d:
         raise ApiError(404, "Student not found.")
+    if ctx.user["id"] != sid and ctx.user["role"] in auth.STAFF_ROLES:
+        _own_module_evaluations(ctx.conn, ctx.user, d)
     return d
+
+
+def _own_module_evaluations(c, u, d):
+    """Faculty see only the evaluations of their own modules on a student's profile."""
+    from .module_ratings import module_teachers, sees_all_modules
+    mr = d.get("module_ratings") or {}
+    b = row(c, "SELECT id, mentor_id, department_id FROM batches WHERE id = ?", (d.get("batch_id"),))
+    if not mr.get("items") or not b or sees_all_modules(c, u, b):
+        return
+    hosts = {(r["batch_id"], r["s"]) for r in rows(c, """SELECT DISTINCT batch_id, LOWER(subject) s FROM events
+                                                       WHERE host_id = ? AND kind = 'class' AND subject IS NOT NULL""", (u["id"],))}
+    batches = {}
+
+    def mine(x):
+        if (x["batch_id"], x["subject"].lower()) in hosts:
+            return True
+        bb = batches.setdefault(x["batch_id"], row(c, "SELECT id, department_id FROM batches WHERE id = ?", (x["batch_id"],)))
+        return bool(bb) and any(t["id"] == u["id"] for t in module_teachers(c, bb, x["subject"]))
+    items = [x for x in mr["items"] if mine(x)]
+    pcts = [x["pct"] for x in items]
+    d["module_ratings"] = {"items": items, "avg_pct": round(sum(pcts) / len(pcts)) if pcts else None, "own_modules_only": True}
 
 
 # ================================================================ assistant

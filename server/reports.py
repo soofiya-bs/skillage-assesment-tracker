@@ -174,7 +174,7 @@ def faculty_report(conn, allowed, dept_ids=()):
 
 # ---------------------------------------------------------------- 3. student
 STUDENT_COLS = ("id", "name", "roll_no", "batch_name", "mode", "department_name", "composite",
-                "normalized", "activity_hour_pct", "module_pct", "module_evals",
+                "normalized", "activity_hour_pct", "module_pct", "module_evals", "attendance_pct",
                 "assignment_pct", "class_activity_pct", "timeliness_pct",
                 "completion_pct", "evaluated_tasks", "missed", "awaiting_evaluation",
                 "open_tasks", "batch_rank", "department_rank", "overall_rank", "band",
@@ -260,7 +260,7 @@ def student_detail(conn, student_id):
 
 def module_ratings_info(conn, student_id):
     """This student's module evaluations (1-5 per criterion), newest month first, with the average percentage."""
-    recs = rows(conn, """SELECT r.month, r.subject, r.score, r.engagement, r.activity, r.understanding, r.note, r.rated_at,
+    recs = rows(conn, """SELECT r.batch_id, r.month, r.subject, r.score, r.engagement, r.activity, r.understanding, r.note, r.rated_at,
                u.name rated_by_name, b.name batch_name, COALESCE(me.activity_on, 0) activity_on
         FROM module_ratings r LEFT JOIN users u ON u.id = r.rated_by JOIN batches b ON b.id = r.batch_id
         LEFT JOIN module_evals me ON me.batch_id = r.batch_id AND me.month = r.month AND me.subject = r.subject
@@ -299,6 +299,7 @@ def batch_report(conn, allowed):
             b, students=len(ss), avg_score=_avg([s["composite"] for s in ss]),
             avg_activity_hour=_avg([s["activity_hour_pct"] for s in ss]),
             avg_modules=_avg([s["module_pct"] for s in ss]),
+            avg_attendance=_avg([s.get("attendance_pct") for s in ss]),
             avg_assignment=_avg([s["assignment_pct"] for s in ss]),
             avg_class_activity=_avg([s["class_activity_pct"] for s in ss]),
             activities_total=t.get("total", 0) or 0, assignments=t.get("assignments", 0) or 0,

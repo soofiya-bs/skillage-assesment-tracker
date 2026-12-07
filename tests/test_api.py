@@ -945,39 +945,89 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((n["unread"], n["items"][0]["kind"]), (1, "leave_rejected"))
         self.assertEqual(call("GET", f"/api/leaves/{l3['id']}/document", token=stu)[0], 404)  # none attached
 
-    def test_record_module_classes_held(self):
+    def test_batch_modules_coverage_and_who_sees_what(self):
         meta = call("GET", "/api/meta", token=self.head)[1]
-        fid = call("GET", "/api/me", token=self.faculty)[1]["id"]
-        fb = next(x for x in meta["faculty_batches"] if x["faculty_id"] == fid)
-        bid, subject = fb["batch_id"], fb["subject"]
+        me_m = call("GET", "/api/me", token=self.mentor)[1]
+        me_f = call("GET", "/api/me", token=self.faculty)[1]
+        bid = next(b["id"] for b in meta["batches"] if b.get("mentor_id") == me_m["id"])
+        mine_subjects = {x["subject"] for x in meta["faculty_batches"] if x["batch_id"] == bid and x["faculty_id"] == me_f["id"]}
+        self.assertTrue(mine_subjects)
+        other = next(x["subject"] for x in meta["faculty_batches"] if x["batch_id"] == bid and x["faculty_id"] != me_f["id"]
+                     and x["subject"] not in mine_subjects)
+        # the batch's own module order: the mentor sets it, faculty can't
+        s, mods = call("GET", f"/api/batches/{bid}/modules", token=self.mentor)
+        self.assertEqual((s, mods["can_edit"]), (200, True), mods)
+        self.assertFalse(call("GET", f"/api/batches/{bid}/modules", token=self.faculty)[1]["can_edit"])
+        names = [m["subject"] for m in mods["modules"]]
+        new = list(reversed(names)) + ["Website Planning"]
+        url = f"/api/batches/{bid}/modules"
+        self.assertEqual(call("PUT", url, {"modules": new}, token=self.faculty)[0], 403)
+        self.assertEqual(call("PUT", url, {"modules": new[1:]}, token=self.mentor)[0], 400)  # drops a module with a teacher
+        self.assertEqual(call("PUT", url, {"modules": []}, token=self.mentor)[0], 400)
+        s, r = call("PUT", url, {"modules": new + ["website planning"]}, token=self.mentor)
+        self.assertEqual((s, r["modules"]), (200, new), r)
+        cat = call("GET", f"/api/module-catalog?batch_id={bid}", token=self.mentor)[1][0]
+        self.assertEqual([m["subject"] for m in cat["modules"]], new)
+        self.assertEqual(([m["number"] for m in cat["modules"]][:2], cat["can_manage"], cat["own_modules_only"]), ([1, 2], True, False))
+        # the mentor marks modules covered in a past month (no classes on the timetable)
         this = call("GET", f"/api/batches/{bid}/module-ratings", token=self.head)[1]["this_month"]
         y, m = int(this[:4]), int(this[5:])
-        y, m = (y - 1, m + 10) if m <= 2 else (y, m - 2)
-        pm = f"{y}-{m:02d}"  # two months ago, no classes booked
-        url = f"/api/batches/{bid}/module-classes"
-        ok = {"subject": subject.upper(), "dates": [f"{pm}-03", f"{pm}-04"], "start": "10:00", "end": "11:30"}
-        # who may record, and what
-        self.assertEqual(call("POST", url, ok, token=self.student)[0], 403)
-        self.assertEqual(call("POST", url, dict(ok, subject="Underwater basket weaving"), token=self.faculty)[0], 400)
-        for bad in ({"dates": []}, {"dates": ["03/11/2026"]}, {"dates": ["2999-01-05"]}, {"start": "11:30", "end": "10:00"}, {"start": "10"}):
-            self.assertEqual(call("POST", url, dict(ok, **bad), token=self.faculty)[0], 400, bad)
-        other = next((x for x in meta["staff"] if x["id"] != fid and x["role"] == "faculty"), None)
-        if other:
-            self.assertEqual(call("POST", url, dict(ok, host_id=other["id"]), token=self.faculty)[0], 403)
-        # the faculty records their own classes; they count as covered that month
-        s, r = call("POST", url, ok, token=self.faculty)
-        self.assertEqual((s, len(r["added"]), r["skipped"], r["subject"], r["host"]["id"], r["months"]), (200, 2, [], subject, fid, [pm]), r)
-        s, r = call("POST", url, dict(ok, dates=[f"{pm}-04", f"{pm}-05"]), token=self.faculty)
-        self.assertEqual(([x["date"] for x in r["added"]], r["skipped"]), ([f"{pm}-05"], [f"{pm}-04"]))  # one day already there
-        mod = next(x for x in call("GET", f"/api/batches/{bid}/module-ratings?month={pm}", token=self.faculty)[1]["modules"]
-                   if x["subject"].lower() == subject.lower())
-        self.assertEqual((mod["sessions"], mod["status"], mod["can_rate"]), (3, "overdue", True))
-        cat = call("GET", f"/api/module-catalog?batch_id={bid}&month={pm}", token=self.faculty)[1][0]["modules"]
-        row_ = next(x for x in cat if x["subject"].lower() == subject.lower())
-        self.assertEqual((row_["sessions"], row_["can_record"]), (3, True))
-        # a head can record for whoever taught it
-        s, r = call("POST", url, dict(ok, dates=[f"{pm}-06"], host_id=fid), token=self.head)
-        self.assertEqual((s, r["host"]["id"]), (200, fid), r)
+        y, m = (y - 1, m + 9) if m <= 3 else (y, m - 3)
+        pm = f"{y}-{m:02d}"
+        cov = f"/api/batches/{bid}/module-coverage"
+        self.assertEqual(call("POST", cov, {"month": pm, "subject": other}, token=self.faculty)[0], 403)
+        self.assertEqual(call("POST", cov, {"month": pm, "subject": "Underwater basket weaving"}, token=self.mentor)[0], 400)
+        self.assertEqual(call("POST", cov, {"month": "2999-01", "subject": other}, token=self.mentor)[0], 400)
+        mine_one = sorted(mine_subjects)[0]
+        for subj in (other, mine_one, "Website Planning"):
+            s, r = call("POST", cov, {"month": pm, "subject": subj.upper()}, token=self.mentor)
+            self.assertEqual((s, r["subject"]), (200, subj), r)
+        rows_ = {m["subject"]: m for m in call("GET", f"/api/module-catalog?batch_id={bid}&month={pm}", token=self.mentor)[1][0]["modules"]}
+        self.assertEqual((rows_[other]["marked"], rows_[other]["sessions"], rows_[other]["status"]), (True, 0, "overdue"))
+        # faculty see only their own modules: catalog, evaluations, the sheet
+        fcat = call("GET", f"/api/module-catalog?batch_id={bid}&month={pm}", token=self.faculty)[1][0]
+        self.assertTrue(fcat["own_modules_only"])
+        self.assertNotIn(other, [m["subject"] for m in fcat["modules"]])
+        self.assertIn(mine_one, [m["subject"] for m in fcat["modules"]])
+        evs = call("GET", f"/api/module-evaluations?batch_id={bid}&month={pm}", token=self.faculty)[1]
+        self.assertEqual({e["subject"] for e in evs}, {mine_one})
+        self.assertEqual({e["subject"] for e in call("GET", f"/api/module-evaluations?batch_id={bid}&month={pm}", token=self.mentor)[1]},
+                         {other, mine_one, "Website Planning"})
+        sheet = call("GET", f"/api/batches/{bid}/module-ratings?month={pm}", token=self.faculty)[1]
+        self.assertEqual([x["subject"] for x in sheet["modules"]], [mine_one])
+        self.assertTrue(sheet["modules"][0]["can_rate"])
+        # a head evaluates the other module; the faculty don't see it on the profile, the mentor does
+        sid = sheet["students"][-1]["id"]  # not one the other module test checks
+        rurl = f"/api/batches/{bid}/module-ratings"
+        for subj in (other, mine_one):
+            s, r = call("POST", rurl, {"month": pm, "subject": subj, "ratings": [{"student_id": sid, "engagement": 4, "understanding": 4}]}, token=self.head)
+            self.assertEqual(s, 200, r)
+        fprof = {x["subject"] for x in call("GET", f"/api/students/{sid}", token=self.faculty)[1]["module_ratings"]["items"] if x["month"] == pm}
+        mprof = {x["subject"] for x in call("GET", f"/api/students/{sid}", token=self.mentor)[1]["module_ratings"]["items"] if x["month"] == pm}
+        self.assertEqual((fprof, mprof), ({mine_one}, {other, mine_one}))
+        # once evaluated, a marked module stays covered; one not evaluated can be unmarked
+        self.assertEqual(call("POST", cov, {"month": pm, "subject": other, "covered": False}, token=self.mentor)[0], 400)
+        self.assertEqual(call("POST", cov, {"month": pm, "subject": "Website Planning", "covered": False}, token=self.mentor)[0], 200)
+        self.assertNotIn("Website Planning", {e["subject"] for e in call("GET", f"/api/module-evaluations?batch_id={bid}&month={pm}",
+                                                                         token=self.mentor)[1]})
+        # put the order back for the other tests
+        self.assertEqual(call("PUT", url, {"modules": names}, token=self.head)[0], 200)
+
+    def test_attendance_counts_in_the_overall_score(self):
+        meta = call("GET", "/api/meta", token=self.head)[1]
+        me_m = call("GET", "/api/me", token=self.mentor)[1]
+        bid = next(b["id"] for b in meta["batches"] if b.get("mentor_id") == me_m["id"])
+        sheet = call("GET", f"/api/batches/{bid}/attendance", token=self.mentor)[1]
+        sid = sheet["students"][0]["id"]
+        for day, st in (("2026-01-05", "present"), ("2026-01-06", "absent"), ("2026-01-07", "late"), ("2026-01-08", "leave")):
+            s, r = call("POST", f"/api/batches/{bid}/attendance", {"day": day, "records": [{"student_id": sid, "status": st}]}, token=self.mentor)
+            self.assertEqual(s, 200, r)
+        d = call("GET", f"/api/students/{sid}", token=self.head)[1]
+        self.assertIsNotNone(d["attendance_pct"])
+        self.assertGreater(d["attendance_days"], 0)
+        parts = [v for v in (d["activity_hour_pct"], d["module_pct"], d["attendance_pct"]) if v is not None]
+        self.assertAlmostEqual(d["composite"], sum(parts) / len(parts), delta=0.15)  # equal weights by default
+        self.assertEqual(float(meta["settings"]["w_attendance"]), 0.5)
 
     def test_module_ratings_from_the_timetable(self):
         import calendar
@@ -1037,15 +1087,16 @@ class ApiTest(unittest.TestCase):
         prof = call("GET", f"/api/students/{a}", token=self.head)[1]["module_ratings"]
         item = next(x for x in prof["items"] if (x["month"], x["subject"]) == (pm, subject))
         self.assertEqual((item["engagement"], item["activity"], item["understanding"], item["total"], item["max"], item["late"]), (5, 3, 4, 12, 15, True))
-        # the overall score (and so the rank) blends Activity hour and Modules, 50/50 by default
+        # the overall score (and so the rank) blends Modules, Activity hour and Attendance, equally by default
         d = call("GET", f"/api/students/{a}", token=self.head)[1]
         self.assertEqual((d["module_pct"], d["module_evals"]), (80.0, 1))
         self.assertIsNotNone(d["activity_hour_pct"])
-        self.assertAlmostEqual(d["composite"], (d["activity_hour_pct"] + 80) / 2, delta=0.11)
-        s, st = call("PUT", "/api/settings", {"w_activity_hour": 1, "w_modules": 0}, token=self.head)
+        parts = [v for v in (d["activity_hour_pct"], 80, d["attendance_pct"]) if v is not None]
+        self.assertAlmostEqual(d["composite"], sum(parts) / len(parts), delta=0.11)
+        s, st = call("PUT", "/api/settings", {"w_activity_hour": 1, "w_modules": 0, "w_attendance": 0}, token=self.head)
         self.assertEqual(s, 200, st)
         self.assertAlmostEqual(call("GET", f"/api/students/{a}", token=self.head)[1]["composite"], d["activity_hour_pct"], delta=0.11)
-        call("PUT", "/api/settings", {"w_activity_hour": 0.5, "w_modules": 0.5}, token=self.head)
+        call("PUT", "/api/settings", {"w_activity_hour": 0.5, "w_modules": 0.5, "w_attendance": 0.5}, token=self.head)
         ov = call("GET", f"/api/batches/{bid}/overview", token=self.head)[1]
         month = next(x for x in ov["modules_covered"] if x["month"] == pm)
         self.assertEqual(next(x for x in month["modules"] if x["subject"].lower() == subject.lower())["rated"], 2)

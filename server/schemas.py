@@ -220,12 +220,14 @@ class ModuleActivityIn(Body):
     on: bool = False  # whether activity submission is one of this module's criteria
 
 
-class ModuleClassesIn(Body):
+class ModuleCoverageIn(Body):
+    month: Text = None
     subject: Text = None
-    dates: List[Any] = []  # YYYY-MM-DD, each a day the module's class was held
-    start: Text = None  # HH:MM
-    end: Text = None
-    host_id: Id = None  # who taught it (default: the person recording)
+    covered: bool = True
+
+
+class BatchModulesIn(Body):
+    modules: List[Any] = []  # the batch's module names, in order
 
 
 class NotificationsReadIn(Body):
@@ -268,6 +270,7 @@ class AskIn(Body):
 class SettingsIn(Body):
     w_activity_hour: Any = None
     w_modules: Any = None
+    w_attendance: Any = None
     w_assignment: Any = None
     w_class_activity: Any = None
     w_timeliness: Any = None

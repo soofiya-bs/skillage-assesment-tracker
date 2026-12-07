@@ -13,9 +13,11 @@ Scoring model (all weights live in the settings table and can be tuned):
   Activity hour = weighted mean of the three above that have data.
   Modules %         average of the student's monthly module evaluations (engagement,
                     activity submission when turned on, understanding; 1-5 each).
+  Attendance %      days present or late out of the days marked in the batch (leave days
+                    don't count against the student).
 
-  composite = w_activity_hour * Activity hour + w_modules * Modules
-              (re-normalised when a student has no data in one category yet).
+  composite = w_modules * Modules + w_activity_hour * Activity hour + w_attendance * Attendance
+              (re-normalised when a student has no data in a category yet).
 
 Fair comparison across batches
   Batches get different tasks of different difficulty, so raw composite is
@@ -41,7 +43,7 @@ from . import db, module_scores
 from .db import get_settings, rows
 
 # bumped whenever the metrics change shape, so scores saved by an older release are recalculated
-SCORING_VERSION = "2"
+SCORING_VERSION = "3"
 
 # Scores are computed per batch and cached per batch. A batch is recomputed only when its
 # signature changes: its change counter (bumped by database triggers on tasks, submissions,
@@ -225,8 +227,14 @@ def _compute_batch(conn, batch_id, st):
         if x and x["complete"]:
             s["_m"].append(x["pct"])
 
+    # Attendance: days present or late out of the days marked (leave doesn't count)
+    att = {}
+    for r in rows(conn, """SELECT student_id, status, COUNT(*) n FROM attendance WHERE batch_id = ?
+                           GROUP BY student_id, status""", (batch_id,)):
+        att.setdefault(r["student_id"], {})[r["status"]] = r["n"]
+
     wa, wc, wt = st["w_assignment"], st["w_class_activity"], st["w_timeliness"]
-    wh, wm = st.get("w_activity_hour", 0.5), st.get("w_modules", 0.5)
+    wh, wm, wat = st.get("w_activity_hour", 0.5), st.get("w_modules", 0.5), st.get("w_attendance", 0.5)
     for s in m.values():
         a = _wavg(s["_a"])
         c = _wavg(s["_c"])
@@ -234,7 +242,10 @@ def _compute_batch(conn, batch_id, st):
         comps = [(v, w) for v, w in ((a, wa), (c, wc), (t, wt)) if v is not None]
         hour = _wavg(comps) if comps else None
         mods = (sum(s["_m"]) / len(s["_m"])) if s["_m"] else None
-        cat = [(v, w) for v, w in ((hour, wh), (mods, wm)) if v is not None]
+        ad = att.get(s["id"], {})
+        here, counted = ad.get("present", 0) + ad.get("late", 0), ad.get("present", 0) + ad.get("late", 0) + ad.get("absent", 0)
+        attp = 100.0 * here / counted if counted else None
+        cat = [(v, w) for v, w in ((hour, wh), (mods, wm), (attp, wat)) if v is not None]
         comp = _wavg(cat) if cat else None
         completion = (s["submitted"] / s["assignments_due"]) if s["assignments_due"] else None
         evaluated = len(s["_a"]) + len(s["_c"]) + len(s["_m"])
@@ -243,6 +254,7 @@ def _compute_batch(conn, batch_id, st):
         s.update(
             assignment_pct=_r(a), class_activity_pct=_r(c), timeliness_pct=_r(t),
             activity_hour_pct=_r(hour), module_pct=_r(mods), module_evals=len(s["_m"]),
+            attendance_pct=_r(attp), attendance_days=counted,
             composite=_r(comp),
             completion_pct=_r(completion * 100 if completion is not None else None),
             evaluated_tasks=evaluated,
@@ -323,7 +335,7 @@ def leaderboard(conn, scope="skillage", scope_id=None, mode=None, limit=10,
     for i, s in enumerate(out[: int(limit)], 1):
         res.append(dict(position=i, score=s[by], **{k: s[k] for k in (
             "id", "name", "roll_no", "batch_id", "batch_name", "mode", "department_id",
-            "department_name", "composite", "normalized", "activity_hour_pct", "module_pct", "assignment_pct",
+            "department_name", "composite", "normalized", "activity_hour_pct", "module_pct", "attendance_pct", "assignment_pct",
             "class_activity_pct", "timeliness_pct", "evaluated_tasks", "trend")}))
     return res
 
@@ -357,6 +369,6 @@ def best_students(conn, allowed_batches=None):
 
 def _brief(s, by):
     out = {k: s[k] for k in ("id", "name", "roll_no", "batch_name", "department_name",
-                             "mode", "composite", "normalized", "activity_hour_pct", "module_pct")}
+                             "mode", "composite", "normalized", "activity_hour_pct", "module_pct", "attendance_pct")}
     out["score"] = s[by]
     return out

@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings", "module_evals"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings", "module_evals", "module_coverage"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -392,6 +392,15 @@ CREATE TABLE IF NOT EXISTS module_evals (
     month TEXT NOT NULL, subject TEXT NOT NULL, activity_on BIGINT NOT NULL DEFAULT 0,
     updated_by BIGINT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (__NOW__),
     UNIQUE (batch_id, month, subject));
+-- module_coverage: the mentor marks the modules a batch covered in a month (for months before the timetable was
+-- used); classes on the timetable count on their own
+CREATE TABLE IF NOT EXISTS module_coverage (
+    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    month TEXT NOT NULL, subject TEXT NOT NULL,
+    marked_by BIGINT REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (__NOW__),
+    UNIQUE (batch_id, month, subject));
+-- each batch's own module order
+ALTER TABLE batch_subjects ADD COLUMN IF NOT EXISTS position BIGINT;
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -432,6 +441,7 @@ CREATE OR REPLACE TRIGGER bs_departments AFTER UPDATE ON departments FOR EACH RO
 CREATE OR REPLACE TRIGGER bs_settings AFTER INSERT OR UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION sk_tr_settings();
 CREATE OR REPLACE TRIGGER bs_module_ratings AFTER INSERT OR UPDATE OR DELETE ON module_ratings FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
 CREATE OR REPLACE TRIGGER bs_module_evals AFTER INSERT OR UPDATE OR DELETE ON module_evals FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
+CREATE OR REPLACE TRIGGER bs_attendance AFTER INSERT OR UPDATE OR DELETE ON attendance FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
 CREATE INDEX IF NOT EXISTS ix_users_email_lower ON users(lower(email));
 
 -- a shared "data changed" counter, so the score cache refreshes on every server instance
@@ -503,6 +513,7 @@ CREATE TABLE IF NOT EXISTS batches (
 CREATE TABLE IF NOT EXISTS batch_subjects (
     batch_id    INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
     subject     TEXT NOT NULL,
+    position    INTEGER,          -- the batch's own module order (NULL: after the ordered ones)
     PRIMARY KEY (batch_id, subject)
 );
 
@@ -750,6 +761,13 @@ CREATE TABLE IF NOT EXISTS module_evals (
     month TEXT NOT NULL, subject TEXT NOT NULL, activity_on INTEGER NOT NULL DEFAULT 0,
     updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     UNIQUE (batch_id, month, subject));
+-- module_coverage: the mentor marks the modules a batch covered in a month (for months before the timetable was
+-- used); classes on the timetable count on their own
+CREATE TABLE IF NOT EXISTS module_coverage (
+    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    month TEXT NOT NULL, subject TEXT NOT NULL,
+    marked_by INTEGER REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE (batch_id, month, subject));
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);
@@ -809,6 +827,12 @@ CREATE TRIGGER IF NOT EXISTS bs_me_u AFTER UPDATE ON module_evals BEGIN
   INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
 CREATE TRIGGER IF NOT EXISTS bs_me_d AFTER DELETE ON module_evals BEGIN
   INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_att_i AFTER INSERT ON attendance BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_att_u AFTER UPDATE ON attendance BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_att_d AFTER DELETE ON attendance BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
 
 -- ---------------------------------------------------------------------
 -- Live view: one row per (task x enrolled student). All reports read from
@@ -856,6 +880,7 @@ DEFAULT_SETTINGS = {
     # Activity hour (assignments, class activities, timeliness) and Modules (monthly module evaluations).
     "w_activity_hour": "0.5",
     "w_modules": "0.5",
+    "w_attendance": "0.5",
     # Weights inside Activity hour (re-normalised if a component has no data).
     "w_assignment": "0.45",
     "w_class_activity": "0.40",
@@ -993,6 +1018,9 @@ def init_db(conn=None):
         for col in ("engagement", "activity", "understanding"):
             if mcols and col not in mcols:
                 conn.execute(f"ALTER TABLE module_ratings ADD COLUMN {col} INTEGER")
+        bscols = {r[1] for r in conn.execute("PRAGMA table_info(batch_subjects)")}
+        if bscols and "position" not in bscols:
+            conn.execute("ALTER TABLE batch_subjects ADD COLUMN position INTEGER")
         tcols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         if tcols and "group_wise" not in tcols:
             conn.execute("ALTER TABLE tasks ADD COLUMN group_wise INTEGER NOT NULL DEFAULT 0")
