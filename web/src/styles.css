@@ -649,3 +649,10 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .crit-chip .muted { font-weight: 400; }
 .sub-seg { display: flex; width: fit-content; }
 .sub-seg button { font-size: 13px; }
+
+/* record classes held: a month of days to pick */
+.day-pick { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; max-width: 360px; }
+.day-pick .day-h { text-align: center; }
+.day-pick .pick-day { padding: 6px 0; border-radius: 6px; border: 1px solid #e6dfcc; background: #fff; font-weight: 600; cursor: pointer; }
+.day-pick .pick-day.off { color: #b3a98f; }
+.day-pick .pick-day.on { background: var(--navy); border-color: var(--navy); color: #fff; }

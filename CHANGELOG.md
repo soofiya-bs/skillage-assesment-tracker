@@ -6,6 +6,14 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 16:03 · Record classes held for a module
+- **Tasks & Evaluation → Modules → All modules & faculty** has a **Record classes** button on each module, for
+  classes that were held but never put on the timetable. Pick the month, the days (one click selects all of the
+  batch's class days), the time and who taught it; the classes are added to the timetable, the module counts as
+  covered that month and its evaluation opens for the faculty. Days that already have a class of that module are
+  skipped, and only days that have passed can be recorded.
+- The module's assigned faculty can record their own classes; the academic head / admin can record them for anyone.
+
 ### 15:46 · All modules and their faculty under Modules
 - **Tasks & Evaluation → Modules** opens on **All modules & faculty**: one card per batch listing every module
   (the department's syllabus in order, then the batch's other subjects) with its assigned faculty, the classes

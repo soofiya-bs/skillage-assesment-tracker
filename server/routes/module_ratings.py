@@ -12,10 +12,12 @@ evaluate too, e.g. when a teacher has left. Results show on the student's profil
 """
 import re
 
-from .. import auth
+from datetime import datetime
+
+from .. import auth, scheduler
 from ..db import row, rows
 from ..module_scores import CRITERIA, calc, due_at, month_end, score10
-from ..schemas import ModuleActivityIn, ModuleRatingsIn
+from ..schemas import ModuleActivityIn, ModuleClassesIn, ModuleRatingsIn
 from .attendance import now_ist
 from .common import ApiError, Ctx, DbRouter, Depends, _int, require, signed_in
 
@@ -278,6 +280,81 @@ def _visible_bids(c, u):
     return bids
 
 
+def module_teachers(c, b, subject):
+    """The faculty assigned to a module in a batch: its teachers there, else whoever manages it in the department."""
+    t = rows(c, """SELECT u.id, u.name FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
+                   WHERE fb.batch_id = ? AND LOWER(fb.subject) = LOWER(?) ORDER BY u.name""", (b["id"], subject))
+    if t:
+        return t
+    return rows(c, """SELECT u.id, u.name FROM department_modules dm JOIN module_faculty mf ON mf.module_id = dm.id
+                      JOIN users u ON u.id = mf.faculty_id
+                      WHERE dm.department_id = ? AND LOWER(TRIM(dm.name)) = LOWER(?) ORDER BY u.name""",
+                (b["department_id"], subject))
+
+
+TIME_RX = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+@router.post("/api/batches/{bid:int}/module-classes")
+def record_module_classes(bid: int, body: ModuleClassesIn, ctx: Ctx = Depends(signed_in)):
+    """Record classes of a module that were already held but never booked on the timetable, so the module counts as
+    covered for those months. Adds one class per date to the timetable. The module's assigned faculty (for
+    themselves) or a head may do it; a day that already has a class of this module is skipped."""
+    c, u = ctx.conn, ctx.user
+    require(u["role"] in RATERS and bid in _visible_bids(c, u))
+    b = _batch(c, bid)
+    name = (body.subject or "").strip()
+    known = batch_subjects(c, bid)
+    known.update({m["name"].strip().lower(): m["name"].strip() for m in
+                  rows(c, "SELECT name FROM department_modules WHERE department_id = ?", (b["department_id"],))})
+    subject = known.get(name.lower())
+    if not subject:
+        raise ApiError(400, "Pick one of this batch's modules.")
+    teachers = module_teachers(c, b, subject)
+    head = u["role"] in auth.HEAD_ROLES
+    if not head and not any(t["id"] == u["id"] for t in teachers):
+        raise ApiError(403, "Only the faculty assigned to this module, or the academic head, can record its classes.")
+    host = body.host_id or u["id"]
+    if not head and host != u["id"]:
+        raise ApiError(403, "You can only record classes you taught yourself.")
+    hu = row(c, "SELECT id, name, role FROM users WHERE id = ? AND active = 1", (host,))
+    if not hu or hu["role"] not in RATERS:
+        raise ApiError(400, "Pick who taught the classes.")
+    start, end = (body.start or "").strip(), (body.end or "").strip()
+    if not TIME_RX.match(start) or not TIME_RX.match(end) or end <= start:
+        raise ApiError(400, "Give a start and end time (HH:MM), with the end after the start.")
+    today = now_ist().strftime("%Y-%m-%d")
+    dates = set()
+    for d in body.dates or []:
+        d = str(d or "").strip()
+        try:
+            datetime.strptime(d, "%Y-%m-%d")
+        except ValueError:
+            raise ApiError(400, f"Not a date: {d or '(blank)'}. Use YYYY-MM-DD.")
+        if d > today:
+            raise ApiError(400, f"{d} hasn't happened yet: book upcoming classes on the Schedule instead.")
+        dates.add(d)
+    if not dates:
+        raise ApiError(400, "Pick at least one date.")
+    if len(dates) > 31:
+        raise ApiError(400, "Record at most 31 dates at a time.")
+    added, skipped = [], []
+    for d in sorted(dates):
+        if f"{d} {start}:00" > _now():
+            raise ApiError(400, f"The class on {d} at {start} hasn't happened yet.")
+        dup = row(c, """SELECT 1 x FROM events WHERE batch_id = ? AND kind = 'class' AND start_at >= ? AND start_at < ?
+                        AND LOWER(COALESCE(subject, title)) = LOWER(?)""", (bid, d, d + " 99", subject))
+        if dup:
+            skipped.append(d)
+            continue
+        r = scheduler.create_event(c, {"title": subject, "kind": "class", "subject": subject, "batch_id": bid,
+                                       "host_id": host, "start_at": f"{d} {start}", "end_at": f"{d} {end}",
+                                       "notes": "Recorded after the class was held"}, u, force=True)
+        added.append({"date": d, "id": r["id"]})
+    return {"ok": True, "subject": subject, "host": {"id": hu["id"], "name": hu["name"]},
+            "added": added, "skipped": skipped, "months": sorted({d[:7] for d in dates})}
+
+
 @router.get("/api/module-catalog")
 def module_catalog(ctx: Ctx = Depends(signed_in)):
     """Every module of each batch with its assigned faculty, and its evaluation for one month.
@@ -331,6 +408,8 @@ def module_catalog(ctx: Ctx = Depends(signed_in)):
                     "status": ev["status"] if ev else "not_taught", "rated": ev["rated"] if ev else 0,
                     "students": len(students), "avg_pct": ev["avg_pct"] if ev else None, "due": month_end(month),
                     "can_rate": ev["can_rate"] if ev else False, "activity_on": ev["activity_on"] if ev else False}
+            item["can_record"] = u["role"] in RATERS and (u["role"] in auth.HEAD_ROLES or
+                                                          any(f["id"] == u["id"] for f in (fac or mgr)))
             item["mine"] = any(f["id"] == u["id"] for f in fac + taught + (mgr if not fac else []))
             if mine and not item["mine"]:
                 continue

@@ -220,6 +220,14 @@ class ModuleActivityIn(Body):
     on: bool = False  # whether activity submission is one of this module's criteria
 
 
+class ModuleClassesIn(Body):
+    subject: Text = None
+    dates: List[Any] = []  # YYYY-MM-DD, each a day the module's class was held
+    start: Text = None  # HH:MM
+    end: Text = None
+    host_id: Id = None  # who taught it (default: the person recording)
+
+
 class NotificationsReadIn(Body):
     ids: Any = None  # the notifications to mark as read; leave out for all
 

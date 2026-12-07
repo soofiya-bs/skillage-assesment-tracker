@@ -945,6 +945,40 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((n["unread"], n["items"][0]["kind"]), (1, "leave_rejected"))
         self.assertEqual(call("GET", f"/api/leaves/{l3['id']}/document", token=stu)[0], 404)  # none attached
 
+    def test_record_module_classes_held(self):
+        meta = call("GET", "/api/meta", token=self.head)[1]
+        fid = call("GET", "/api/me", token=self.faculty)[1]["id"]
+        fb = next(x for x in meta["faculty_batches"] if x["faculty_id"] == fid)
+        bid, subject = fb["batch_id"], fb["subject"]
+        this = call("GET", f"/api/batches/{bid}/module-ratings", token=self.head)[1]["this_month"]
+        y, m = int(this[:4]), int(this[5:])
+        y, m = (y - 1, m + 10) if m <= 2 else (y, m - 2)
+        pm = f"{y}-{m:02d}"  # two months ago, no classes booked
+        url = f"/api/batches/{bid}/module-classes"
+        ok = {"subject": subject.upper(), "dates": [f"{pm}-03", f"{pm}-04"], "start": "10:00", "end": "11:30"}
+        # who may record, and what
+        self.assertEqual(call("POST", url, ok, token=self.student)[0], 403)
+        self.assertEqual(call("POST", url, dict(ok, subject="Underwater basket weaving"), token=self.faculty)[0], 400)
+        for bad in ({"dates": []}, {"dates": ["03/11/2026"]}, {"dates": ["2999-01-05"]}, {"start": "11:30", "end": "10:00"}, {"start": "10"}):
+            self.assertEqual(call("POST", url, dict(ok, **bad), token=self.faculty)[0], 400, bad)
+        other = next((x for x in meta["staff"] if x["id"] != fid and x["role"] == "faculty"), None)
+        if other:
+            self.assertEqual(call("POST", url, dict(ok, host_id=other["id"]), token=self.faculty)[0], 403)
+        # the faculty records their own classes; they count as covered that month
+        s, r = call("POST", url, ok, token=self.faculty)
+        self.assertEqual((s, len(r["added"]), r["skipped"], r["subject"], r["host"]["id"], r["months"]), (200, 2, [], subject, fid, [pm]), r)
+        s, r = call("POST", url, dict(ok, dates=[f"{pm}-04", f"{pm}-05"]), token=self.faculty)
+        self.assertEqual(([x["date"] for x in r["added"]], r["skipped"]), ([f"{pm}-05"], [f"{pm}-04"]))  # one day already there
+        mod = next(x for x in call("GET", f"/api/batches/{bid}/module-ratings?month={pm}", token=self.faculty)[1]["modules"]
+                   if x["subject"].lower() == subject.lower())
+        self.assertEqual((mod["sessions"], mod["status"], mod["can_rate"]), (3, "overdue", True))
+        cat = call("GET", f"/api/module-catalog?batch_id={bid}&month={pm}", token=self.faculty)[1][0]["modules"]
+        row_ = next(x for x in cat if x["subject"].lower() == subject.lower())
+        self.assertEqual((row_["sessions"], row_["can_record"]), (3, True))
+        # a head can record for whoever taught it
+        s, r = call("POST", url, dict(ok, dates=[f"{pm}-06"], host_id=fid), token=self.head)
+        self.assertEqual((s, r["host"]["id"]), (200, fid), r)
+
     def test_module_ratings_from_the_timetable(self):
         import calendar
         module_end = lambda m: f"{m}-{calendar.monthrange(int(m[:4]), int(m[5:]))[1]:02d}"

@@ -3,11 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { useChanged, useSession } from "../auth";
 import { Icon } from "../components/Icon";
-import { useToast } from "../components/overlay";
+import { useModal, useToast } from "../components/overlay";
 import { Badge, BusyButton, EmptyState, Loaded, StudentLink, useBusy } from "../components/ui";
 import { api, post } from "../lib/api";
-import { cls, fmtDate, monthLabel } from "../lib/format";
+import { cls, DAYS, daysOf, fmtDate, monthLabel } from "../lib/format";
+import { parseSlots } from "../lib/time";
 import { BatchOptions } from "./manageModals";
+import { slotsFor } from "./Schedule";
 
 // Monthly module evaluation: every module a batch covered in a month (from its timetable) is evaluated by its
 // assigned faculty before the end of that month, 1–5 on each criterion.
@@ -125,13 +127,160 @@ type CatMod = {
   due: string;
   can_rate: boolean;
   activity_on: boolean;
+  can_record: boolean;
   mine: boolean;
 };
 type CatBatch = { batch_id: number; batch_name: string; mode: string; department_name: string; students: number; month: string; modules: CatMod[] };
 
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const todayYmd = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+/** Record a module's classes that were held but never booked on the timetable, so the month counts it as covered. */
+function RecordClassesModal({ b, m, close }: { b: CatBatch; m: CatMod; close: () => void }) {
+  const { user, meta, isHead } = useSession();
+  const toast = useToast();
+  const changed = useChanged();
+  const [busy, run] = useBusy();
+  const batch = meta.batches.find((x) => x.id === b.batch_id);
+  const slot = parseSlots(slotsFor(batch, meta.settings))[0];
+  const assigned = m.faculty.length ? m.faculty : m.managers;
+  const people = isHead ? [...assigned, ...meta.staff.filter((x) => !assigned.some((a) => a.id === x.id))] : assigned.filter((a) => a.id === user.id);
+  const [month, setMonth] = useState(b.month);
+  const [days, setDays] = useState<string[]>([]);
+  const [start, setStart] = useState(slot?.start || "09:30");
+  const [end, setEnd] = useState(slot?.end || "11:00");
+  const [host, setHost] = useState(String((assigned.find((a) => a.id === user.id) || people[0] || user).id));
+  const today = todayYmd();
+  const dates = useMemo(() => {
+    const [y, mo] = month.split("-").map(Number);
+    const n = new Date(y, mo, 0).getDate();
+    return Array.from({ length: n }, (_, i) => `${month}-${pad(i + 1)}`).filter((d) => d <= today);
+  }, [month, today]);
+  const wd = (d: string) => (new Date(d + "T00:00").getDay() + 6) % 7; // Mon = 0, as DAYS
+  const classDays = daysOf(batch?.class_days);
+  const toggle = (d: string) => setDays((l) => (l.includes(d) ? l.filter((x) => x !== d) : [...l, d].sort()));
+  return (
+    <>
+      <h2>Record classes held</h2>
+      <p className="muted">
+        <b>{m.subject}</b> · {b.batch_name}. Adds the classes to the timetable for the days you pick, so the module counts as covered that month and its
+        faculty can evaluate the students. Days that already have a class of this module are skipped.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!days.length) return toast("Pick the days the class was held.", "error");
+          if (!start || !end || end <= start) return toast("The end time must be after the start time.", "error");
+          run(async () => {
+            try {
+              const r = await post(`/api/batches/${b.batch_id}/module-classes`, { subject: m.subject, dates: days, start, end, host_id: Number(host) });
+              const n = r.added.length;
+              toast(
+                n
+                  ? `Recorded ${n} class${n === 1 ? "" : "es"}` + (r.skipped.length ? ` (${r.skipped.length} day${r.skipped.length === 1 ? " was" : "s were"} already there)` : "")
+                  : "Those days already had this module's classes",
+              );
+              close();
+              changed();
+            } catch (err: any) {
+              toast(err.message, "error");
+            }
+          });
+        }}
+      >
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor="rc-month">Month</label>
+            <select
+              id="rc-month"
+              value={month}
+              onChange={(e) => {
+                setMonth(e.target.value);
+                setDays([]);
+              }}
+            >
+              {lastMonths(12).map((x) => (
+                <option key={x} value={x}>
+                  {monthLabel(x)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="rc-host">Taught by</label>
+            <select id="rc-host" value={host} onChange={(e) => setHost(e.target.value)}>
+              {people.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="rc-start">From</label>
+            <input id="rc-start" type="time" value={start} onChange={(e) => setStart(e.target.value)} required />
+          </div>
+          <div className="field">
+            <label htmlFor="rc-end">To</label>
+            <input id="rc-end" type="time" value={end} onChange={(e) => setEnd(e.target.value)} required />
+          </div>
+        </div>
+        <div className="field">
+          <label>
+            Days held <span className="muted">({days.length} picked)</span>
+          </label>
+          <div className="row-gap" style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+            {classDays.length > 0 && (
+              <button type="button" className="btn sm" onClick={() => setDays(dates.filter((d) => classDays.includes(wd(d))))}>
+                All class days ({classDays.map((i) => DAYS[i]).join(", ")})
+              </button>
+            )}
+            <button type="button" className="btn sm" onClick={() => setDays([])} disabled={!days.length}>
+              Clear
+            </button>
+          </div>
+          <div className="day-pick">
+            {DAYS.map((d) => (
+              <span key={d} className="small muted day-h">
+                {d}
+              </span>
+            ))}
+            {dates.length > 0 && Array.from({ length: wd(dates[0]) }, (_, i) => <span key={"x" + i} />)}
+            {dates.map((d) => (
+              <button
+                type="button"
+                key={d}
+                className={cls("pick-day", days.includes(d) && "on", !classDays.includes(wd(d)) && "off")}
+                aria-pressed={days.includes(d)}
+                onClick={() => toggle(d)}
+              >
+                {Number(d.slice(8))}
+              </button>
+            ))}
+          </div>
+          {!dates.length && <div className="small muted">No days of this month have passed yet.</div>}
+        </div>
+        <div className="modal-actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <BusyButton busy={busy} className="primary" type="submit">
+            Record {days.length || ""} class{days.length === 1 ? "" : "es"}
+          </BusyButton>
+        </div>
+      </form>
+    </>
+  );
+}
+
 /** Every module of each batch with its assigned faculty, and how its evaluation stands for the month. */
 function ModuleCatalog() {
   const [qs] = useSearchParams();
+  const { open } = useModal();
   const params = new URLSearchParams();
   ["batch_id", "month", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
   const q = useQuery({ queryKey: ["module-catalog", params.toString()], queryFn: () => api<CatBatch[]>("/api/module-catalog?" + params) });
@@ -204,7 +353,16 @@ function ModuleCatalog() {
                                 {m.status === "not_taught" ? "–" : `${m.rated}/${m.students}`}
                               </td>
                               <td className={"num " + pctCls(m.avg_pct)}>{m.avg_pct == null ? "–" : m.avg_pct + "%"}</td>
-                              <td style={{ textAlign: "right" }}>
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                                {m.can_record && (
+                                  <button
+                                    className={cls("btn sm", m.status === "not_taught" && "primary")}
+                                    title="Add classes that were held but never put on the timetable"
+                                    onClick={() => open((close) => <RecordClassesModal b={b} m={m} close={close} />)}
+                                  >
+                                    Record classes
+                                  </button>
+                                )}{" "}
                                 {m.status !== "not_taught" && (
                                   <Link
                                     className={cls("btn sm", m.can_rate && m.status !== "complete" && "primary")}

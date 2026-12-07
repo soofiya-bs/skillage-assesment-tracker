@@ -13,7 +13,7 @@ import { addMinutes, fmt12, fmtDuration, fromMinutes, parseSlots, Slot, slotsTex
 
 // suggested slots come from Settings (one list for online batches, one for offline), narrowed to the
 // batch's timing: morning batches get slots starting before 1 pm, afternoon batches the ones from noon
-function slotsFor(b: { mode?: string; timing?: string | null } | undefined, settings: { slots_online?: unknown; slots_offline?: unknown; [k: string]: unknown }): string {
+export function slotsFor(b: { mode?: string; timing?: string | null } | undefined, settings: { slots_online?: unknown; slots_offline?: unknown; [k: string]: unknown }): string {
   const all = String((b && b.mode === "online" ? settings.slots_online : settings.slots_offline) || "")
     .split(",")
     .map((x) => x.trim())
