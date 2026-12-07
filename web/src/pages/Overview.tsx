@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { Icon } from "../components/Icon";
 import { BackButton, Badge, Bar, EmptyState, Kpi, Loaded, StudentLink, Trend } from "../components/ui";
 import { api } from "../lib/api";
-import { batchTypeText, fmtDate, fmtDT, num, pct } from "../lib/format";
+import { batchTypeText, fmtDate, fmtDT, monthLabel, num, pct, ratingCls } from "../lib/format";
 
 // Department overview (mentors, faculty, batches) and the overview report of one batch.
 
@@ -276,6 +276,55 @@ export function BatchOverviewPage() {
             <div className="card mb">
               <div className="card-h">
                 <h2>
+                  <Icon n="cap" />
+                  Modules covered
+                </h2>
+                <span className="spacer" />
+                <Link to={`/ratings/${b.id}`}>Module ratings →</Link>
+              </div>
+              {r.modules_covered.length ? (
+                r.modules_covered.map((m: any) => (
+                  <div key={m.month} className="mb">
+                    <h3>{monthLabel(m.month)}</h3>
+                    <div className="tablewrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Module</th>
+                            <th>Taught by</th>
+                            <th className="num">Classes</th>
+                            <th>Dates</th>
+                            <th className="num">Rated</th>
+                            <th className="num">Average /10</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {m.modules.map((x: any) => (
+                            <tr key={x.subject}>
+                              <td>
+                                <b>{x.subject}</b>
+                              </td>
+                              <td>{x.faculty.map((f: any) => f.name).join(", ") || "–"}</td>
+                              <td className="num">{x.sessions}</td>
+                              <td className="small">{x.first === x.last ? fmtDate(x.first) : `${fmtDate(x.first)} – ${fmtDate(x.last)}`}</td>
+                              <td className={x.rated < x.students ? "num warn-text" : "num"}>
+                                {x.rated}/{x.students}
+                              </td>
+                              <td className={"num " + ratingCls(x.avg)}>{x.avg ?? "–"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <EmptyState msg="No classes tied to a module in the last three months. Pick the module when booking a class, or use the timetable generator." ic="cap" />
+              )}
+            </div>
+            <div className="card mb">
+              <div className="card-h">
+                <h2>
                   <Icon n="tasks" />
                   Recent activities
                 </h2>
@@ -342,6 +391,7 @@ export function BatchOverviewPage() {
                       <th className="num">Completion</th>
                       <th className="num">Missed</th>
                       <th className="num">Trend</th>
+                      <th className="num" title="Average of the faculty's module ratings">Module rating</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -366,11 +416,14 @@ export function BatchOverviewPage() {
                           <td className="num">
                             <Trend t={s.trend} />
                           </td>
+                          <td className={"num " + ratingCls(s.module_rating)} title={s.module_rated ? `${s.module_rated} rating(s)` : undefined}>
+                            {s.module_rating ?? "–"}
+                          </td>
                         </tr>
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={9}>
+                        <td colSpan={10}>
                           <EmptyState msg={r.students.length ? "Nothing matches." : "No students in this batch yet."} ic="users" />
                         </td>
                       </tr>

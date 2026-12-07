@@ -29,6 +29,7 @@ import { BatchOverviewPage, DepartmentOverviewPage } from "./pages/Overview";
 import { Manage } from "./pages/Manage";
 import { SettingsPage } from "./pages/Settings";
 import { LeavesPage } from "./pages/Leaves";
+import { ModuleRatingsPage } from "./pages/ModuleRatings";
 import { NotificationsPage, useUnreadNotifications } from "./pages/Notifications";
 
 // Department of Operations sends suggestions; mentors, department heads, the admin and academic head receive them
@@ -50,6 +51,7 @@ const NAV: NavItem[] = [
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
   ["attendance", "Attendance", "check", seesAttendance],
   ["leaves", "Leave requests", "calendar", seesLeaves],
+  ["ratings", "Module ratings", "cap", (a) => a.isStaff || a.isOps],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
@@ -163,6 +165,7 @@ function Shell() {
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/batch/:id/groups" element={<GroupsPage />} />
           <Route path="/attendance" element={seesAttendance(s) ? <AttendancePage /> : <Navigate to={home} replace />} />
+          <Route path="/ratings/:id?" element={s.isStaff || s.isOps ? <ModuleRatingsPage /> : <Navigate to={home} replace />} />
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/leaves" element={seesLeaves(s) ? <LeavesPage /> : <Navigate to={home} replace />} />
           <Route path="/suggestions" element={hasSuggestions(s) ? <SuggestionsPage /> : <Navigate to={home} replace />} />

@@ -4,6 +4,21 @@ Every release of the Skillage AI Assessment Tracker, newest first. Times are whe
 (India Standard Time). Each release keeps the database compatible with the one before it, so any release
 can be rolled back without losing data.
 
+## 2026-12-07
+
+### 13:41 · Module ratings from the timetable
+- Each class booked for a batch records its **module**. The booking form has a Module picker (it fills in the title
+  and the module's teacher), and the timetable generator sets it automatically. Older classes count when their
+  title is one of the batch's subjects.
+- The modules a batch covered in a month are worked out from the classes already held that month.
+- The faculty who taught a module rates every student out of 10 (with an optional remark) on the new
+  **Module ratings** page; a **Rate your students** card on their dashboard lists modules still waiting. The
+  mentor, the department head and the academic head / admin can rate too.
+- Ratings show on the student's profile and the student's own dashboard. The batch report has a **Modules
+  covered** section (last three months: classes, teacher, rated count, average) and a module-rating column per
+  student.
+- New table: `module_ratings`; new column `events.subject`.
+
 ## 2026-12-06
 
 ### 20:15 · Easier scheduling: type the time

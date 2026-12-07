@@ -183,7 +183,7 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
   const [conflicts, setConflicts] = useState<any[] | null>(null);
   const [f, setF] = useState(() => {
     const start = nextQuarter();
-    return { title: "", kind: "class", batch_id: batchId || "", host_id: String(user.id), department_id: "", date: day || ymd(new Date()), start, end: addMinutes(start, 60), location: "" };
+    return { title: "", kind: "class", batch_id: batchId || "", host_id: String(user.id), department_id: "", date: day || ymd(new Date()), start, end: addMinutes(start, 60), location: "", subject: "" };
   });
   const set = (x: Partial<typeof f>) => {
     setF((o) => ({ ...o, ...x }));
@@ -192,6 +192,13 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
   const len = f.start && f.end ? toMinutes(f.end) - toMinutes(f.start) : 0;
   const batch = meta.batches.find((b) => String(b.id) === f.batch_id);
   const slots = parseSlots(slotsFor(batch, meta.settings));
+  const teaching = meta.faculty_batches.filter((x) => String(x.batch_id) === f.batch_id);
+  const modules = [...new Set([...meta.batch_subjects.filter((x) => String(x.batch_id) === f.batch_id).map((x) => x.subject), ...teaching.map((x) => x.subject)])].sort();
+  const pickModule = (subject: string) => {
+    const who = teaching.filter((x) => x.subject === subject);
+    // the module's teacher hosts it, when there is exactly one
+    set(who.length === 1 ? { subject, host_id: String(who[0].faculty_id), title: f.title || subject } : { subject, title: f.title || subject });
+  };
   const dayLabel = f.date ? new Date(f.date + "T00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" }) : "";
   const tomorrow = (() => {
     const d = new Date();
@@ -219,8 +226,8 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
           if (len <= 0) return toast("End time must be after the start time.", "error");
           run(async () => {
             try {
-              const { date, start, end, ...rest } = f;
-              const r = await post("/api/events", { ...rest, start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
+              const { date, start, end, subject, ...rest } = f;
+              const r = await post("/api/events", { ...rest, subject: rest.kind === "class" ? subject : "", start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
               if (!r.created) return setConflicts(r.conflicts);
               close();
               toast("Scheduled");
@@ -248,7 +255,7 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
         <div className="form-grid">
           <div className="field">
             <label htmlFor="ev-batch">Batch</label>
-            <select id="ev-batch" value={f.batch_id} onChange={(e) => set({ batch_id: e.target.value })}>
+            <select id="ev-batch" value={f.batch_id} onChange={(e) => set({ batch_id: e.target.value, subject: "" })}>
               <option value="">None (staff / whole department)</option>
               <BatchOptions meta={meta} />
             </select>
@@ -266,6 +273,20 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
                 ))}
             </select>
           </div>
+          {f.kind === "class" && !!f.batch_id && (
+            <div className="field">
+              <label htmlFor="ev-module">Module</label>
+              <select id="ev-module" value={f.subject} onChange={(e) => pickModule(e.target.value)}>
+                <option value="">{modules.length ? "Choose the module this class covers" : "No modules set for this batch"}</option>
+                {modules.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+              <div className="small muted">Counts towards the modules covered this month, which the faculty then rates.</div>
+            </div>
+          )}
           {!f.batch_id && (
             <div className="field">
               <label htmlFor="ev-dept">Department (optional)</label>

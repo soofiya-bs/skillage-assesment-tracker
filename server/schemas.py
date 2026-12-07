@@ -114,6 +114,7 @@ class EventIn(Body):
     mode: Any = None
     location: Any = None
     notes: Any = None
+    subject: Any = None  # the module / subject a class covers
     force: Any = None
 
 
@@ -197,6 +198,18 @@ class LeaveIn(Body):
     to_day: Text = None  # defaults to from_day (one day)
     reason: Text = None
     document: Any = None  # optional {name, type, data (base64)}: a PDF or image showing the reason
+
+
+class ModuleRating(Body):
+    student_id: Id = None
+    score: Any = None  # 0-10; blank clears the rating
+    note: Text = None
+
+
+class ModuleRatingsIn(Body):
+    month: Text = None  # "YYYY-MM"
+    subject: Text = None
+    ratings: List[ModuleRating] = []
 
 
 class NotificationsReadIn(Body):

@@ -6,6 +6,7 @@ A web app where faculty give tasks, students submit them, faculty evaluate, and 
 - schedules the timetable, meetings and announcements
 - takes daily attendance with check-in and check-out times, and handles students' leave requests
 - sends in-app notifications (for example when a leave request is decided)
+- records the modules each batch covered every month from its timetable, and lets the faculty rate every student out of 10
 - lets an academic head ask about any student by voice
 - keeps 5 reports live at all times, with nothing to generate
 
@@ -168,7 +169,8 @@ Reports read straight from SQL views and a scoring cache that refreshes on every
 
 ## 6. Timetable, meetings and announcements
 
-- **Booking.** **Schedule class / meeting** (or the **+** on a day) opens a form with a date, and start and end times you simply type: "9:30", "930", "2pm" or "14:00" (without am/pm, 1–7 o'clock is taken as afternoon or evening). One click sets a length or picks one of the batch's usual slots, and a summary shows the day, time and length before saving.
+- **Booking.** **Schedule class / meeting** (or the **+** on a day) opens a form with a date, and start and end times you simply type: "9:30", "930", "2pm" or "14:00" (without am/pm, 1–7 o'clock is taken as afternoon or evening). One click sets a length or picks one of the batch's usual slots, and a summary shows the day, time and length before saving. A class for a batch also takes its **Module** (one of the batch's subjects); picking it fills in the title and, when the module has one teacher, the host.
+- **Module ratings.** The modules a batch covered in a month come straight from its timetable: every class already held that month, by module (the timetable generator always sets the module; older classes count when their title is one of the batch's subjects). The faculty who taught a module rates each student out of 10 under **Module ratings** (with an optional remark), and their dashboard shows a **Rate your students** card for modules still waiting. The batch mentor, the department head and the academic head / admin can rate too. Ratings appear on the student's profile (and the student's own dashboard), and the batch report shows **Modules covered** for the last three months (classes, teacher, how many are rated, the average) and each student's average rating.
 - **Clash detection.** When you book a class or meeting, the app warns if the same faculty or the same batch is already booked at an overlapping time. You can still override.
 - **Auto-generate timetable.** Pick a batch, the days, the time slots and the sessions per subject. The generator then:
   - respects every faculty member's bookings in **all** batches, so a faculty member who teaches both an online and an offline batch is never double-booked
@@ -231,7 +233,8 @@ server/
   schemas.py        Pydantic request bodies
   routes/           one router per area: account, insights (dashboard/reports), tasks, groups,
                     attendance, leaves, notifications, schedule (events/announcements), referrals,
-                    grievances, suggestions, modules, overview (department/batch reports), admin
+                    grievances, suggestions, modules, module_ratings, overview (department/batch
+                    reports), admin
   seed.py           demo data
   security.py       password rules, login limits, reset links + email, audit log
   pgcopy.py         copy SQLite data into Postgres (deploys)
@@ -278,7 +281,7 @@ The API is a FastAPI app (`server/app.py`). Local runs use uvicorn (`python run.
 
 ### Main API endpoints
 
-`POST /api/login` · `GET /api/dashboard` · `GET|POST /api/tasks` · `POST /api/tasks/{id}/submit` · `POST /api/tasks/{id}/evaluate` · `GET /api/leaderboard?scope=skillage|department|batch&id=&mode=` · `GET /api/best` · `GET /api/reports/{mentors|faculty|students|batches|departments}[.csv]` · `GET /api/students/{id}` · `GET|POST /api/events` · `POST /api/timetable/generate` · `GET|POST /api/announcements` · `POST /api/assistant/ask`
+`POST /api/login` · `GET /api/dashboard` · `GET|POST /api/tasks` · `POST /api/tasks/{id}/submit` · `POST /api/tasks/{id}/evaluate` · `GET /api/leaderboard?scope=skillage|department|batch&id=&mode=` · `GET /api/best` · `GET /api/reports/{mentors|faculty|students|batches|departments}[.csv]` · `GET /api/students/{id}` · `GET|POST /api/events` · `POST /api/timetable/generate` · `GET|POST /api/batches/{id}/module-ratings?month=YYYY-MM` · `GET /api/module-ratings/todo` · `GET|POST /api/announcements` · `POST /api/assistant/ask`
 
 Admin: `GET /api/admin/overview` · `GET /api/admin/users?kind=students|staff` · `GET /api/admin/batches` · `POST /api/users` · `PUT /api/users/{id}` · `POST /api/users/{id}/password` · `POST /api/users/import` · `POST|PUT|DELETE /api/batches[/{id}]` · `POST|DELETE /api/batches/{id}/faculty` · `POST|PUT|DELETE /api/departments[/{id}]`
 

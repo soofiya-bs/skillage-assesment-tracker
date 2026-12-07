@@ -945,6 +945,52 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((n["unread"], n["items"][0]["kind"]), (1, "leave_rejected"))
         self.assertEqual(call("GET", f"/api/leaves/{l3['id']}/document", token=stu)[0], 404)  # none attached
 
+    def test_module_ratings_from_the_timetable(self):
+        meta = call("GET", "/api/meta", token=self.head)[1]
+        fb = next(x for x in meta["faculty_batches"] if x["faculty_id"] == call("GET", "/api/me", token=self.faculty)[1]["id"])
+        bid, subject, fid = fb["batch_id"], fb["subject"], fb["faculty_id"]
+        s, now = call("GET", f"/api/batches/{bid}/module-ratings", token=self.head)
+        self.assertEqual(s, 200, now)
+        y, m = int(now["this_month"][:4]), int(now["this_month"][5:])
+        pm = f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
+        # a class held last month, booked with its module; another whose title is the module's name
+        for day, ev in (("10", {"title": "Session 4", "subject": subject}), ("12", {"title": subject.upper()})):
+            r = call("POST", "/api/events", dict(ev, kind="class", batch_id=bid, host_id=fid, force=True,
+                                                 start_at=f"{pm}-{day}T10:00", end_at=f"{pm}-{day}T11:00"), self.head)[1]
+            self.assertTrue(r["created"], r)
+        s, mr = call("GET", f"/api/batches/{bid}/module-ratings?month={pm}", token=self.faculty)
+        self.assertEqual(s, 200, mr)
+        mod = next(x for x in mr["modules"] if x["subject"].lower() == subject.lower())
+        self.assertTrue(mod["can_rate"])
+        self.assertGreaterEqual(mod["sessions"], 2)
+        self.assertIn(fid, [f["id"] for f in mod["faculty"]])
+        a, b = mr["students"][0]["id"], mr["students"][1]["id"]
+        url = f"/api/batches/{bid}/module-ratings"
+        ok = {"month": pm, "subject": subject, "ratings": [{"student_id": a, "score": 8, "note": "Strong"}, {"student_id": b, "score": "6"}]}
+        # who and what can't be rated
+        self.assertEqual(call("GET", f"{url}?month={pm}", token=self.student)[0], 404)
+        self.assertEqual(call("POST", url, ok, token=self.student)[0], 403)
+        self.assertEqual(call("POST", url, dict(ok, ratings=[{"student_id": a, "score": 11}]), token=self.faculty)[0], 400)
+        self.assertEqual(call("POST", url, dict(ok, ratings=[{"student_id": a, "score": 7.5}]), token=self.faculty)[0], 400)
+        self.assertEqual(call("POST", url, dict(ok, subject="Underwater basket weaving"), token=self.faculty)[0], 400)
+        self.assertEqual(call("POST", url, dict(ok, month="2999-01"), token=self.faculty)[0], 400)
+        s, r = call("POST", url, ok, token=self.faculty)
+        self.assertEqual((s, r["saved"]), (200, 2), r)
+        mod = next(x for x in call("GET", f"{url}?month={pm}", token=self.faculty)[1]["modules"] if x["subject"].lower() == subject.lower())
+        self.assertEqual((mod["rated"], mod["avg"], mod["ratings"][str(a)]["score"], mod["ratings"][str(a)]["note"]), (2, 7.0, 8, "Strong"))
+        # it reaches the student's profile and the batch report
+        prof = call("GET", f"/api/students/{a}", token=self.head)[1]["module_ratings"]
+        self.assertIn((pm, subject, 8), [(x["month"], x["subject"], x["score"]) for x in prof["items"]])
+        ov = call("GET", f"/api/batches/{bid}/overview", token=self.head)[1]
+        month = next(x for x in ov["modules_covered"] if x["month"] == pm)
+        self.assertEqual(next(x for x in month["modules"] if x["subject"].lower() == subject.lower())["rated"], 2)
+        self.assertEqual(next(x for x in ov["students"] if x["id"] == a)["module_rating"], 8)
+        todo = call("GET", "/api/module-ratings/todo", token=self.faculty)[1]
+        self.assertIn((bid, pm), [(x["batch_id"], x["month"]) for x in todo if x["subject"].lower() == subject.lower()])
+        # a blank score clears it
+        s, r = call("POST", url, dict(ok, ratings=[{"student_id": b, "score": ""}]), token=self.faculty)
+        self.assertEqual((s, r["cleared"]), (200, 1), r)
+
     def test_attendance_with_times(self):
         from datetime import date, timedelta
         bid = call("GET", "/api/my-batches", token=self.mentor)[1][0]["id"]

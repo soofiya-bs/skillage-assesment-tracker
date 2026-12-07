@@ -619,3 +619,16 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .day-add { padding: 2px; border-radius: 6px; border: 0; background: transparent; box-shadow: none; opacity: .45; }
 .day-add:hover, .day-add:focus-visible { opacity: 1; background: var(--teal-soft); color: var(--teal-2); }
 .day-add svg { width: 14px; height: 14px; }
+
+/* module ratings */
+.rate-in { width: 64px; text-align: center; font-weight: 600; font-size: 15px; padding: 6px 4px; }
+.rate-in.bad { border-color: var(--danger); background: var(--danger-soft); }
+.rate-hi { color: var(--ok); }
+.rate-mid { color: var(--warn, #b7791f); }
+.rate-lo { color: var(--danger); }
+.rate-table td { vertical-align: middle; }
+.rate-table td input:not(.rate-in) { min-width: 200px; }
+.rate-ro { padding: 10px 12px; border-radius: 10px; background: var(--blue-soft); font-size: 13px; }
+.sticky-actions { position: sticky; bottom: 0; background: var(--panel); padding-top: 10px; align-items: center; }
+.sticky-actions .small { margin-right: auto; }
+.rating-pill { display: inline-block; min-width: 34px; text-align: center; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--bg, #f4f6f9); }

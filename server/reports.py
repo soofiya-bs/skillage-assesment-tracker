@@ -252,7 +252,16 @@ def student_detail(conn, student_id):
           AND start_at >= datetime('now','localtime') ORDER BY start_at LIMIT 5""",
                          (s["batch_id"], s["department_id"]))
     s["attendance"] = attendance_info(conn, student_id)
+    s["module_ratings"] = module_ratings_info(conn, student_id)
     return s
+
+
+def module_ratings_info(conn, student_id):
+    """The marks out of 10 the faculty gave this student for each module covered, newest month first."""
+    recs = rows(conn, """SELECT r.month, r.subject, r.score, r.note, u.name rated_by_name, b.name batch_name
+        FROM module_ratings r LEFT JOIN users u ON u.id = r.rated_by JOIN batches b ON b.id = r.batch_id
+        WHERE r.student_id = ? ORDER BY r.month DESC, r.subject""", (student_id,))
+    return {"items": recs, "avg": round(sum(r["score"] for r in recs) / len(recs), 1) if recs else None}
 
 
 # ---------------------------------------------------------------- 4. batch

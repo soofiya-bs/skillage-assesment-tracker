@@ -66,12 +66,13 @@ def create_event(conn, data, user, force=False):
     mode = data.get("mode")
     if not mode and batch_id:
         mode = row(conn, "SELECT mode FROM batches WHERE id = ?", (batch_id,))["mode"]
+    subject = (str(data.get("subject") or "").strip() or None) if batch_id and data["kind"] == "class" else None
     cur = conn.execute("""INSERT INTO events(title, kind, start_at, end_at, batch_id, department_id,
-                          host_id, mode, location, notes, created_by)
-                          VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                          host_id, mode, location, notes, created_by, subject)
+                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (data["title"], data["kind"], start, end, batch_id,
                         data.get("department_id") or None, host_id, mode,
-                        data.get("location"), data.get("notes"), user["id"]))
+                        data.get("location"), data.get("notes"), user["id"], subject))
     conn.commit()
     bump_version()
     return {"created": True, "id": cur.lastrowid, "conflicts": conflicts}
@@ -206,10 +207,10 @@ def generate_timetable(conn, batch_id, week_start, days, slots, requirements, co
         loc = "Online - link shared on portal" if batch["mode"] == "online" else "Classroom"
         for p in plan:
             conn.execute("""INSERT INTO events(title, kind, start_at, end_at, batch_id, department_id,
-                            host_id, mode, location, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                            host_id, mode, location, created_by, subject) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                          (p["subject"], "class", p["start_at"], p["end_at"], batch_id,
                           batch["department_id"], p["faculty_id"], batch["mode"], loc,
-                          user["id"] if user else None))
+                          user["id"] if user else None, p["subject"]))
             created += 1
         conn.commit()
         bump_version()

@@ -5,6 +5,7 @@ import { BackButton, Badge, Loaded, PrintButton } from "../components/ui";
 import { EventsList, ProfileCard } from "../components/widgets";
 import { api } from "../lib/api";
 import { fmtDate, num } from "../lib/format";
+import { ModuleRatingsCard } from "./ModuleRatings";
 
 export function StudentPage() {
   const { id } = useParams();
@@ -97,6 +98,7 @@ export function StudentPage() {
                   </>
                 )}
               </div>
+              <ModuleRatingsCard r={m.module_ratings} />
               <div className="card">
                 <div className="card-h">
                   <h2>

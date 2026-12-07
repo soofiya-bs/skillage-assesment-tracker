@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { MyGroupCard } from "./Groups";
 import { PendingLeavesCard } from "./Leaves";
+import { ModuleRatingsCard, ModuleRatingTodoCard } from "./ModuleRatings";
 import { UnreadNotificationsCard } from "./Notifications";
 import { Link } from "react-router-dom";
 import { useSession } from "../auth";
@@ -110,6 +111,7 @@ function StaffDashboard({ d }: { d: any }) {
         <Kpi ic="alert" l="Students at risk" v={st.at_risk} alert={st.at_risk > 0} />
       </div>
       <PendingLeavesCard />
+      <ModuleRatingTodoCard />
       <div className="grid g3 mb">
         <Champ title={`Best student · ${institute}`} s={b.skillage} sub={b.skillage && b.skillage.department_name} />
         <Champ title="Best online student" s={b.online} />
@@ -198,6 +200,7 @@ function StudentDashboard({ d }: { d: any }) {
         <div className="grid" style={{ alignContent: "start" }}>
           <UnreadNotificationsCard />
           <ProfileCard m={m} />
+          <ModuleRatingsCard r={m.module_ratings} />
           <MyGroupCard />
           <div className="card">
             <div className="card-h">

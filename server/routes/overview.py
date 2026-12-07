@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from .. import auth, reports, scheduler
 from ..db import row, rows
 from .common import ApiError, Ctx, DbRouter, Depends, require_roles, signed_in
+from . import module_ratings
 from .modules import module_names
 
 router = DbRouter(tags=["overview"])
@@ -93,6 +94,13 @@ def batch_overview(bid: int, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES)
     upcoming = scheduler.list_events(c, now.strftime("%Y-%m-%d 00:00:00"),
                                      (now + timedelta(days=7)).strftime("%Y-%m-%d 23:59:59"), {bid})
     subjects = [r["subject"] for r in rows(c, "SELECT subject FROM batch_subjects WHERE batch_id = ? ORDER BY subject", (bid,))]
-    return {"batch": b, "mentor": mentor, "subjects": subjects, "teachers": teachers, "bands": bands,
+    roster = [{"id": s["id"]} for s in students]
+    covered = [{"month": m, "modules": mods} for m in module_ratings._prev_months(3)
+               if (mods := module_ratings.month_summary(c, bid, m, None, roster))]
+    avgs = {r["student_id"]: (round(r["a"], 1), r["n"]) for r in rows(
+        c, "SELECT student_id, AVG(score) a, COUNT(*) n FROM module_ratings WHERE batch_id = ? GROUP BY student_id", (bid,))}
+    for s in students:
+        s["module_rating"], s["module_rated"] = avgs.get(s["id"], (None, 0))
+    return {"modules_covered": covered, "batch": b, "mentor": mentor, "subjects": subjects, "teachers": teachers, "bands": bands,
             "students": students, "tasks": tasks, "upcoming": upcoming[:30],
             "can_see_department": u["role"] in auth.VIEW_ALL_ROLES or (u["role"] == "dept_head" and u["department_id"] == b["department_id"])}

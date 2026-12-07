@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -257,6 +257,8 @@ CREATE TABLE IF NOT EXISTS events (
     department_id BIGINT REFERENCES departments(id), host_id BIGINT REFERENCES users(id), mode TEXT,
     location TEXT, notes TEXT, created_by BIGINT REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (__NOW__), CHECK (end_at > start_at));
+-- the module / subject a class covers (added later; older classes fall back to a title matching a batch subject)
+ALTER TABLE events ADD COLUMN IF NOT EXISTS subject TEXT;
 CREATE TABLE IF NOT EXISTS announcements (
     id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
     scope TEXT NOT NULL CHECK (scope IN ('all','department','batch','role')), scope_value TEXT,
@@ -369,6 +371,16 @@ CREATE TABLE IF NOT EXISTS notifications (
     kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT, link TEXT, read_at TEXT,
     created_at TEXT NOT NULL DEFAULT (__NOW__));
 CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, id);
+
+-- module_ratings: each month, the faculty who taught a module rates every student in the batch out of 10
+CREATE TABLE IF NOT EXISTS module_ratings (
+    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    student_id BIGINT NOT NULL REFERENCES users(id), month TEXT NOT NULL, subject TEXT NOT NULL,
+    score BIGINT NOT NULL CHECK (score BETWEEN 0 AND 10), note TEXT,
+    rated_by BIGINT REFERENCES users(id), rated_at TEXT NOT NULL DEFAULT (__NOW__),
+    UNIQUE (batch_id, student_id, month, subject));
+CREATE INDEX IF NOT EXISTS ix_module_ratings_batch ON module_ratings(batch_id, month);
+CREATE INDEX IF NOT EXISTS ix_module_ratings_student ON module_ratings(student_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -543,6 +555,7 @@ CREATE TABLE IF NOT EXISTS events (
     batch_id      INTEGER REFERENCES batches(id),
     department_id INTEGER REFERENCES departments(id),
     host_id       INTEGER REFERENCES users(id),
+    subject       TEXT,           -- the module / subject a class covers
     mode          TEXT,
     location      TEXT,
     notes         TEXT,
@@ -705,6 +718,16 @@ CREATE TABLE IF NOT EXISTS notifications (
     kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT, link TEXT, read_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
 CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, id);
+
+-- module_ratings: each month, the faculty who taught a module rates every student in the batch out of 10
+CREATE TABLE IF NOT EXISTS module_ratings (
+    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES users(id), month TEXT NOT NULL, subject TEXT NOT NULL,
+    score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 10), note TEXT,
+    rated_by INTEGER REFERENCES users(id), rated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE (batch_id, student_id, month, subject));
+CREATE INDEX IF NOT EXISTS ix_module_ratings_batch ON module_ratings(batch_id, month);
+CREATE INDEX IF NOT EXISTS ix_module_ratings_student ON module_ratings(student_id);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);
@@ -924,7 +947,7 @@ def init_db(conn=None):
             conn.execute("ALTER TABLE batches ADD COLUMN class_days TEXT")
         if "timing" not in cols:
             conn.execute("ALTER TABLE batches ADD COLUMN timing TEXT NOT NULL DEFAULT 'full_day'")
-        for table, col in (("tasks", "criteria"), ("submissions", "criteria_scores")):
+        for table, col in (("tasks", "criteria"), ("submissions", "criteria_scores"), ("events", "subject")):
             tcols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
             if tcols and col not in tcols:  # (a table that doesn't exist yet is created below with the column)
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
