@@ -7,6 +7,7 @@ import { useModal, useToast } from "../components/overlay";
 import { Badge, BusyButton, EmptyState, Loaded, ScrollBox, StudentLink, useBusy } from "../components/ui";
 import { api, del, formData, post, put } from "../lib/api";
 import { cls, fmtDate, fmtDT, num } from "../lib/format";
+import { taskModules } from "../lib/types";
 import { BatchOptions } from "./manageModals";
 import { ModuleEvaluationsPanel } from "./ModuleRatings";
 
@@ -29,7 +30,10 @@ function TaskRow({ t }: { t: any }) {
       <td>
         <Badge s={t.kind} />
       </td>
-      <td>{t.batch_name}</td>
+      <td>
+        {t.batch_name}
+        <div className="small muted">{t.category || "–"}</div>
+      </td>
       <td>{t.created_by_name}</td>
       <td>{fmtDate(t.assigned_on)}</td>
       <td>{t.due_date ? fmtDT(t.due_date) : "–"}</td>
@@ -53,7 +57,7 @@ function StaffTasks() {
   const { open } = useModal();
   const [qs, setQs] = useSearchParams();
   const params = new URLSearchParams();
-  ["batch_id", "kind", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
+  ["batch_id", "kind", "mine", "module"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
   const key = params.toString();
   const q = useInfiniteQuery({
     queryKey: ["tasks", key],
@@ -75,6 +79,12 @@ function StaffTasks() {
   };
   const fac = user.role === "faculty";
   const modules = qs.get("category") === "modules";
+  // the modules this person sees tasks for: in the chosen batch, or across their batches
+  const moduleChoices = [
+    ...new Set(
+      (qs.get("batch_id") ? taskModules(meta, qs.get("batch_id")) : meta.batches.flatMap((b) => taskModules(meta, b.id))).map((m) => m.subject),
+    ),
+  ];
   const todo = useQuery({ queryKey: ["module-ratings-todo"], queryFn: () => api<any[]>("/api/module-ratings/todo"), enabled: user.role !== "operations" });
   const modsWaiting = (todo.data || []).filter((t) => t.status !== "complete").length;
   const keepBatch: Record<string, string> = qs.get("batch_id") ? { batch_id: qs.get("batch_id")! } : {};
@@ -87,9 +97,9 @@ function StaffTasks() {
           <h1>Tasks & evaluation</h1>
           <div className="muted">
             {fac
-              ? "Every task in the batches you teach, by any teacher. You grade the ones you gave. "
+              ? "The tasks of the modules you teach, by any teacher. You grade the ones you gave. "
               : user.role === "mentor"
-                ? "Every task given in your batches, by any teacher. "
+                ? "Every module's tasks in the batches you mentor; in other batches, the modules you teach. "
                 : user.role === "operations"
                   ? "Every task in every department (view only). "
                   : ""}
@@ -117,8 +127,25 @@ function StaffTasks() {
       {modules && <ModuleEvaluationsPanel />}
       <div className="card mb" hidden={modules}>
         <div className="filters">
-          <select value={qs.get("batch_id") || ""} onChange={(e) => apply("batch_id", e.target.value)}>
+          <select
+            value={qs.get("batch_id") || ""}
+            onChange={(e) => {
+              const n = new URLSearchParams(params);
+              if (e.target.value) n.set("batch_id", e.target.value);
+              else n.delete("batch_id");
+              n.delete("module");
+              setQs(n);
+            }}
+          >
             <BatchOptions meta={meta} all />
+          </select>
+          <select value={qs.get("module") || ""} onChange={(e) => apply("module", e.target.value)} aria-label="Module">
+            <option value="">All modules</option>
+            {moduleChoices.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
           </select>
           <select value={qs.get("kind") || ""} onChange={(e) => apply("kind", e.target.value)}>
             <option value="">All types</option>
@@ -157,7 +184,7 @@ function StaffTasks() {
                   <tr>
                     <th>Title</th>
                     <th>Type</th>
-                    <th>Batch</th>
+                    <th>Batch · module</th>
                     <th>Given by</th>
                     <th>Date</th>
                     <th>Due</th>
@@ -278,10 +305,13 @@ function NewTaskModal({ close }: { close: () => void }) {
   const [busy, run] = useBusy();
   const [kind, setKind] = useState("assignment");
   const [crit, setCrit] = useState<Crit[]>([]);
-  const [batch, setBatch] = useState(String(meta.batches[0]?.id ?? ""));
+  // faculty start on a batch where they teach a module
+  const [batch, setBatch] = useState(String((meta.batches.find((b) => taskModules(meta, b.id).length) || meta.batches[0])?.id ?? ""));
+  const [module, setModule] = useState("");
   const [groupWise, setGroupWise] = useState(false);
   const gq = useQuery({ queryKey: ["groups", Number(batch)], queryFn: () => api<any>(`/api/batches/${batch}/groups`), enabled: groupWise && !!batch });
-  const subjects = [...new Set(meta.faculty_batches.filter((x) => String(x.batch_id) === batch).map((x) => x.subject))];
+  const mods = taskModules(meta, batch);
+  const everyModule = (meta.module_scope || {})[batch] === "all";
   return (
     <>
       <h2>New task / activity</h2>
@@ -290,6 +320,8 @@ function NewTaskModal({ close }: { close: () => void }) {
         onSubmit={(e) => {
           e.preventDefault();
           const v = formData(e.currentTarget);
+          if (!module) return toast("Choose the module this task is for.", "error");
+          v.category = module;
           v.group_wise = groupWise;
           if (groupWise && gq.data && !gq.data.groups.length) return toast("This batch has no groups yet. The batch mentor creates them first.", "error");
           const c = cleanCrit(crit);
@@ -353,18 +385,31 @@ function NewTaskModal({ close }: { close: () => void }) {
         <div className="form-grid">
           <div className="field">
             <label>Batch</label>
-            <select name="batch_id" required value={batch} onChange={(e) => setBatch(e.target.value)}>
+            <select
+              name="batch_id"
+              required
+              value={batch}
+              onChange={(e) => {
+                setBatch(e.target.value);
+                setModule("");
+              }}
+            >
               <BatchOptions meta={meta} />
             </select>
           </div>
           <div className="field">
-            <label>Subject / category</label>
-            <input name="category" list="subj" placeholder="e.g. React" />
-            <datalist id="subj">
-              {subjects.map((s) => (
-                <option key={s} value={s} />
+            <label htmlFor="task-module">Module</label>
+            <select id="task-module" required value={module} onChange={(e) => setModule(e.target.value)}>
+              <option value="">{mods.length || everyModule ? "Choose the module" : "You don't teach a module in this batch"}</option>
+              {mods.map((m) => (
+                <option key={m.subject} value={m.subject}>
+                  Module {m.n}: {m.subject}
+                  {m.faculty.length ? " · " + m.faculty.map((f) => f.name).join(", ") : ""}
+                </option>
               ))}
-            </datalist>
+              {everyModule && <option value="General">General (not a module)</option>}
+            </select>
+            {!mods.length && !everyModule && <div className="small muted">Tasks are given for the modules you teach. Ask the academic head to assign you one.</div>}
           </div>
           <div className="field">
             <label>Max score</label>
@@ -495,7 +540,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
           </Link>
           <h1>{t.title}</h1>
           <div className="muted">
-            <Badge s={t.kind} /> {gw && <span className="badge b-good">Group evaluation</span>} {t.batch_name} · by {t.created_by_name} · max {num(t.max_score)} · weight {num(t.weight)}
+            <Badge s={t.kind} /> {gw && <span className="badge b-good">Group evaluation</span>} {t.batch_name} · {t.category || "General"} · by {t.created_by_name} · max {num(t.max_score)} · weight {num(t.weight)}
             {t.due_date ? " · due " + fmtDT(t.due_date) : ""}
           </div>
         </div>
@@ -816,7 +861,7 @@ function StudentTask({ t }: { t: any }) {
           </Link>
           <h1>{t.title}</h1>
           <div className="muted">
-            <Badge s={t.kind} /> by {t.created_by_name} · max {num(t.max_score)}
+            <Badge s={t.kind} /> {t.category || "General"} · by {t.created_by_name} · max {num(t.max_score)}
             {t.due_date ? " · due " + fmtDT(t.due_date) : ""}
           </div>
         </div>

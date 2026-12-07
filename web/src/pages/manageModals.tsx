@@ -53,30 +53,33 @@ const MentorOptions = ({ meta }: { meta: Meta }) => (
 const subjectsOf = (meta: Meta, bid: unknown) => meta.batch_subjects.filter((x) => String(x.batch_id) === String(bid)).map((x) => x.subject);
 const teacherOf = (meta: Meta, bid: unknown, subject: string) =>
   meta.faculty_batches.filter((x) => String(x.batch_id) === String(bid) && x.subject === subject).map((x) => x.faculty_name);
-// the subjects a teacher can be given in a batch: its own subjects, then its department's modules
+// the subjects a teacher can be given in a batch: the batch's modules in its own order (Manage → batch, or Module
+// order under Tasks & Evaluation), then the department's other modules (choosing one adds it to the batch)
 function subjectChoices(meta: Meta, bid: unknown) {
-  const subs = subjectsOf(meta, bid);
+  const own = (meta.batch_modules || []).filter((m) => String(m.batch_id) === String(bid));
+  const subs = own.length ? own.map((m) => m.subject) : subjectsOf(meta, bid);
   const b = meta.batches.find((x) => String(x.id) === String(bid));
   const dept = b ? meta.departments.find((d) => d.id === b.department_id) : undefined;
   const modules = (dept?.subjects || []).map((name, i) => ({ name, n: i + 1 }));
   const lower = subs.map((x) => x.toLowerCase());
-  return { subs, modules: modules.filter((m) => !lower.includes(m.name.toLowerCase())), all: modules, dept: dept?.name || "" };
+  return { subs, own, modules: modules.filter((m) => !lower.includes(m.name.toLowerCase())), dept: dept?.name || "" };
 }
 function SubjectOptions({ meta, batch, exclude = [] }: { meta: Meta; batch: string; exclude?: string[] }) {
   const choices = subjectChoices(meta, batch);
   const out = exclude.map((x) => x.toLowerCase());
-  const { all, dept } = choices;
+  const { own, dept } = choices;
   const subs = choices.subs.filter((x) => !out.includes(x.toLowerCase()));
   const modules = choices.modules.filter((m) => !out.includes(m.name.toLowerCase()));
   const label = (x: string) => {
-    const m = all.find((y) => y.name.toLowerCase() === x.toLowerCase());
-    const t = teacherOf(meta, batch, x);
+    const m = own.find((y) => y.subject.toLowerCase() === x.toLowerCase());
+    const t = m ? m.faculty.map((f) => f.name) : teacherOf(meta, batch, x);
     return (m ? `Module ${m.n}: ` : "") + x + (t.length ? " · " + t.join(", ") : " · no teacher yet");
   };
+  const bname = meta.batches.find((x) => String(x.id) === String(batch))?.name || "this batch";
   return (
     <>
       {subs.length > 0 && (
-        <optgroup label="Batch subjects">
+        <optgroup label={`Modules of ${bname}`}>
           {subs.map((x) => (
             <option key={x} value={x}>
               {label(x)}
@@ -85,10 +88,10 @@ function SubjectOptions({ meta, batch, exclude = [] }: { meta: Meta; batch: stri
         </optgroup>
       )}
       {modules.length > 0 && (
-        <optgroup label={`Modules of ${dept}`}>
+        <optgroup label={`Other modules of ${dept} (adds it to ${bname})`}>
           {modules.map((m) => (
             <option key={m.name} value={m.name}>
-              Module {m.n}: {m.name}
+              {m.name}
             </option>
           ))}
         </optgroup>
@@ -377,7 +380,7 @@ export function StaffModal({ u, presetRole = "faculty", close }: { u?: any; pres
                   const ch = subjectChoices(meta, r.batch);
                   const left = ch.subs.length + ch.modules.length - r.subjects.length;
                   const numbered = (x: string) => {
-                    const m = ch.all.find((y) => y.name.toLowerCase() === x.toLowerCase());
+                    const m = ch.own.find((y) => y.subject.toLowerCase() === x.toLowerCase());
                     return m ? `Module ${m.n}: ${x}` : x;
                   };
                   return (

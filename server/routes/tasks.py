@@ -1,4 +1,8 @@
-"""Tasks (assignments and class activities): list, create, open, delete, submit and grade."""
+"""Tasks (assignments and class activities): list, create, open, delete, submit and grade.
+
+Every task belongs to one of its batch's modules (stored in tasks.category; older tasks may have free text or
+"General"). Faculty see and give tasks only for the modules they teach in a batch; the batch's mentor, the
+department head and the heads see every module's tasks and can give tasks for any of them (or "General")."""
 import json
 
 from .. import auth
@@ -6,8 +10,53 @@ from ..db import bump_version, row, rows
 from ..schemas import EvaluateIn, SubmissionIn, TaskIn, TaskUpdateIn, given
 from .common import ApiError, Ctx, DbRouter, Depends, _int, _now, require, require_roles, signed_in
 from .groups import batch_groups, group_of
+from .module_ratings import modules_of_batches, sees_all_modules
 
 router = DbRouter(tags=["tasks"])
+
+
+GENERAL = "General"
+
+
+def task_scope(c, user, bids):
+    """{batch_id: None (every task) or the set of lower-case modules this person teaches there}."""
+    bids = list(bids)
+    if user["role"] == "student" or not bids:
+        return {b: None for b in bids}
+    mods = modules_of_batches(c, bids)
+    out = {}
+    for b in rows(c, "SELECT id, mentor_id, department_id FROM batches WHERE id IN (%s)" % ",".join(map(str, map(int, bids)))):
+        out[b["id"]] = None if sees_all_modules(c, user, b) else             {m["subject"].lower() for m in mods.get(b["id"], []) if any(f["id"] == user["id"] for f in m["faculty"])}
+    return out
+
+
+def _scope_sql(scope, uid):
+    """SQL limiting tasks to the scope (plus the tasks the person gave themselves), and its parameters."""
+    parts, params = [], []
+    for bid, mine in scope.items():
+        if mine is None:
+            parts.append("t.batch_id = %d" % int(bid))
+        else:
+            ph = ",".join("?" * len(mine))
+            parts.append("(t.batch_id = %d AND (t.created_by = %d%s))" % (int(bid), int(uid), f" OR LOWER(t.category) IN ({ph})" if mine else ""))
+            params += sorted(mine)
+    return "(" + (" OR ".join(parts) or "1 = 0") + ")", params
+
+
+def _module_for(c, user, bid, value):
+    """The module a new task belongs to: one of the batch's modules this person may give tasks for."""
+    mods = modules_of_batches(c, [bid]).get(bid, [])
+    b = row(c, "SELECT id, mentor_id, department_id FROM batches WHERE id = ?", (bid,))
+    all_ = sees_all_modules(c, user, b)
+    name = " ".join(str(value or "").split())
+    if all_ and name.lower() in ("", GENERAL.lower()):
+        return GENERAL
+    m = next((m for m in mods if m["subject"].lower() == name.lower()), None)
+    if not m:
+        raise ApiError(400, "Choose the module this task is for." if not name else f"{name} is not one of this batch's modules.")
+    if not all_ and not any(f["id"] == user["id"] for f in m["faculty"]):
+        raise ApiError(403, f"You can only give tasks for the modules you teach in this batch; {m['subject']} isn't one of them.")
+    return m["subject"]
 
 
 # ================================================================ tasks
@@ -18,11 +67,17 @@ def list_tasks(ctx: Ctx = Depends(signed_in)):
     bid = _int(ctx.q("batch_id"))
     ids = [bid] if bid and bid in allowed else list(allowed)
     idq = ",".join(map(str, ids)) or "-1"
-    extra = ""
+    extra, params = "", []
+    if u["role"] != "student":  # faculty: only the modules they teach (and the tasks they gave)
+        where, params = _scope_sql(task_scope(c, u, ids), u["id"])
+        extra = " AND " + where
+    if ctx.q("module"):
+        extra += " AND LOWER(t.category) = ?"
+        params.append(ctx.q("module").strip().lower())
     # everyone on staff sees every task in the batches they can see (faculty: the batches they teach);
     # ?mine=1 narrows it to the tasks you gave. Grading is limited separately (_can_grade).
     if ctx.q("mine") == "1":
-        extra = " AND t.created_by = %d" % u["id"]
+        extra += " AND t.created_by = %d" % u["id"]
     if ctx.q("kind") in ("assignment", "class_activity"):
         extra += " AND t.kind = '%s'" % ctx.q("kind")
     elif ctx.q("kind") == "group":  # group evaluations of either kind
@@ -37,10 +92,10 @@ def list_tasks(ctx: Ctx = Depends(signed_in)):
         return rows(c, f"""SELECT x.*, s.submitted_at my_submitted_at, s.score my_score,
                    s.feedback my_feedback, s.content my_content, s.link my_link
                    FROM ({base}) x LEFT JOIN submissions s ON s.task_id=x.id AND s.student_id=?
-                   ORDER BY x.assigned_on DESC""", (u["id"],))
+                   ORDER BY x.assigned_on DESC""", (*params, u["id"]))
     # paged: the page asks for 100 at a time and shows "Load more" while there are more
     limit, offset = min(300, max(1, _int(ctx.q("limit"), 300))), max(0, _int(ctx.q("offset"), 0))
-    return rows(c, base + f" ORDER BY t.assigned_on DESC, t.id DESC LIMIT {limit} OFFSET {offset}")
+    return rows(c, base + f" ORDER BY t.assigned_on DESC, t.id DESC LIMIT {limit} OFFSET {offset}", params)
 
 
 MAX_CRITERIA = 12
@@ -91,6 +146,7 @@ def create_task(b: TaskIn, ctx: Ctx = Depends(require_roles(auth.TASK_CREATOR_RO
         raise ApiError(400, "Invalid kind.")
     if kind == "assignment" and not b.due_date:
         raise ApiError(400, "Assignments need a due date.")
+    module = _module_for(c, u, bid, b.category)
     crit = _clean_criteria(b.criteria)
     group_wise = 1 if b.group_wise in (True, 1, "1", "true", "on") else 0
     if group_wise and not row(c, "SELECT 1 x FROM batch_groups WHERE batch_id = ?", (bid,)):
@@ -103,7 +159,7 @@ def create_task(b: TaskIn, ctx: Ctx = Depends(require_roles(auth.TASK_CREATOR_RO
     max_score = sum(x["max"] for x in crit) if crit else float(b.max_score or 10)
     cur = c.execute("""INSERT INTO tasks(title, description, kind, category, batch_id, created_by,
                        max_score, weight, assigned_on, due_date, criteria, group_wise) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (b.title.strip(), b.description, kind, b.category or "General",
+                    (b.title.strip(), b.description, kind, module,
                      bid, u["id"], max_score, float(b.weight or 1),
                      (b.assigned_on or _now()).replace("T", " "), due if kind == "assignment" else None,
                      json.dumps(crit) if crit else None, group_wise))
@@ -119,6 +175,9 @@ def _task_for(ctx, task_id):
     if not t:
         raise ApiError(404, "Task not found.")
     require(t["batch_id"] in auth.visible_batch_ids(ctx.conn, ctx.user))
+    mine = task_scope(ctx.conn, ctx.user, [t["batch_id"]]).get(t["batch_id"])
+    if mine is not None and t["created_by"] != ctx.user["id"] and (t["category"] or "").lower() not in mine:
+        raise ApiError(404, "Task not found.")  # another teacher's module
     t["criteria"] = _parse(t.get("criteria"))
     return t
 
@@ -170,6 +229,8 @@ def update_task(task_id: int, b: TaskUpdateIn, ctx: Ctx = Depends(require_roles(
         f["title"] = b.title.strip()
     if given(b, "description"):
         f["description"] = b.description
+    if given(b, "category"):
+        f["category"] = _module_for(c, ctx.user, t["batch_id"], b.category)
     if given(b, "criteria"):
         crit = _clean_criteria(b.criteria)
         old = t["criteria"] or []

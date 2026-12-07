@@ -91,6 +91,59 @@ def batch_modules(c, b):
     return names
 
 
+def modules_of_batches(c, bids):
+    """{batch_id: [{"subject", "n", "faculty": [{"id", "name"}]}]} for many batches at once, by the same rules as
+    batch_modules and module_teachers (the batch's own order; its active teachers, else the active staff who manage
+    the module in the department). The one source of a batch's modules for the staff form, tasks and evaluations."""
+    bids = sorted({int(b) for b in bids if b})
+    if not bids:
+        return {}
+    ids = ",".join(map(str, bids))
+    batches = {b["id"]: b for b in rows(c, f"SELECT id, department_id FROM batches WHERE id IN ({ids})")}
+    dids = ",".join(str(int(b["department_id"])) for b in batches.values()) or "-1"
+    dept = {}
+    for m in rows(c, f"SELECT id, department_id, name FROM department_modules WHERE department_id IN ({dids}) ORDER BY position, id"):
+        dept.setdefault(m["department_id"], []).append(m["name"].strip())
+    managers = {}
+    for r in rows(c, f"""SELECT dm.department_id, LOWER(TRIM(dm.name)) n, u.id, u.name FROM module_faculty mf
+                        JOIN department_modules dm ON dm.id = mf.module_id JOIN users u ON u.id = mf.faculty_id
+                        WHERE dm.department_id IN ({dids}) AND u.active = 1 ORDER BY u.name"""):
+        managers.setdefault((r["department_id"], r["n"]), []).append({"id": r["id"], "name": r["name"]})
+    teachers = {}
+    for r in rows(c, f"""SELECT fb.batch_id, fb.subject, u.id, u.name FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
+                        WHERE fb.batch_id IN ({ids}) AND u.active = 1 ORDER BY u.name"""):
+        teachers.setdefault((r["batch_id"], r["subject"].strip().lower()), []).append({"id": r["id"], "name": r["name"]})
+        teachers.setdefault((r["batch_id"], "__names__"), []).append(r["subject"].strip())
+    own = {}
+    for r in rows(c, f"SELECT batch_id, subject, position FROM batch_subjects WHERE batch_id IN ({ids})"):
+        if r["subject"] and r["subject"].strip():
+            own.setdefault(r["batch_id"], []).append((r["subject"].strip(), r["position"]))
+    out = {}
+    for bid, b in batches.items():
+        dl = dept.get(b["department_id"], [])
+        dpos = {n.lower(): i for i, n in enumerate(dl)}
+        if bid in own:
+            lst = sorted(own[bid], key=lambda x: (x[1] is None, x[1] if x[1] is not None else 0, dpos.get(x[0].lower(), 10 ** 6), x[0].lower()))
+            names = [n for n, _ in lst]
+        else:
+            names = list(dl)
+        seen = {n.lower() for n in names}
+        for n in sorted(set(teachers.get((bid, "__names__"), [])), key=str.lower):
+            if n.lower() not in seen:
+                names.append(n)
+                seen.add(n.lower())
+        out[bid] = [{"subject": n, "n": i,
+                     "faculty": teachers.get((bid, n.lower())) or managers.get((b["department_id"], n.lower()), [])}
+                    for i, n in enumerate(names, 1)]
+    return out
+
+
+def my_modules(c, user, bid, mods=None):
+    """The modules of a batch this person teaches (lower-case names), by the rules above."""
+    mods = mods if mods is not None else modules_of_batches(c, [bid]).get(bid, [])
+    return {m["subject"].lower() for m in mods if any(f["id"] == user["id"] for f in m["faculty"])}
+
+
 def sees_all_modules(c, user, b):
     """The batch's mentor, its department head and the academic head / admin / operations see every module's
     evaluation; anyone else (faculty) only the modules assigned to them."""

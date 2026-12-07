@@ -80,6 +80,7 @@ class TaskIn(Body):
 class TaskUpdateIn(Body):
     title: Text = None
     description: Text = None
+    category: Text = None  # the module the task belongs to
     criteria: Any = None
     group_wise: Any = None  # switch to / from group evaluation (only before anyone is graded)
 

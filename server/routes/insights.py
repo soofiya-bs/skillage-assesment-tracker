@@ -44,7 +44,24 @@ def meta(ctx: Ctx = Depends(signed_in)):
         "report_kinds": list(auth.REPORT_ACCESS.get(ctx.user["role"],
                                                     ("mentors", "faculty", "students", "batches", "departments"))),
         "ai_enabled": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        **_module_meta(ctx.conn, ctx.user, allowed),
     }
+
+
+def _module_meta(c, u, allowed):
+    """Each batch's modules in its order with their faculty, and which of them this person works with: every module
+    of a batch they mentor (or head), otherwise only the modules they teach. Reused by the staff form and tasks."""
+    if u["role"] not in auth.REPORT_ROLES:
+        return {"batch_modules": [], "module_scope": {}}
+    from .module_ratings import modules_of_batches, sees_all_modules
+    by = modules_of_batches(c, allowed)
+    out, scope = [], {}
+    for b in rows(c, "SELECT id, mentor_id, department_id FROM batches WHERE id IN (%s)" % (",".join(map(str, by)) or "-1")):
+        all_ = sees_all_modules(c, u, b)
+        scope[b["id"]] = "all" if all_ else "own"
+        for m in by.get(b["id"], []):
+            out.append(dict(m, batch_id=b["id"], mine=any(f["id"] == u["id"] for f in m["faculty"])))
+    return {"batch_modules": out, "module_scope": scope}
 
 
 # ================================================================ dashboard

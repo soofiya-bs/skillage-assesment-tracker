@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+from urllib.parse import quote
 import unittest
 import urllib.error
 import urllib.request
@@ -69,7 +70,7 @@ class ApiTest(unittest.TestCase):
     def test_assignment_flow_submit_evaluate_rank(self):
         s, me = call("GET", "/api/me", token=self.student)
         s, r = call("POST", "/api/tasks", {"title": "Test JS task", "kind": "assignment", "batch_id": me["batch_id"],
-                                           "category": "JavaScript", "max_score": 20,
+                                           "category": "SEO", "max_score": 20,
                                            "due_date": "2099-01-01T23:59"}, self.faculty)
         self.assertEqual(s, 200, r)
         tid = r["id"]
@@ -93,7 +94,7 @@ class ApiTest(unittest.TestCase):
     def test_class_activity_cannot_be_submitted_and_absent_counts_zero(self):
         s, me = call("GET", "/api/me", token=self.student)
         s, r = call("POST", "/api/tasks", {"title": "Live quiz", "kind": "class_activity", "batch_id": me["batch_id"],
-                                           "max_score": 10}, self.faculty)
+                                           "category": "SEO", "max_score": 10}, self.faculty)
         tid = r["id"]
         self.assertEqual(call("POST", f"/api/tasks/{tid}/submit", {"content": "x"}, self.student)[0], 400)
         s, t = call("GET", f"/api/tasks/{tid}", token=self.faculty)
@@ -116,29 +117,60 @@ class ApiTest(unittest.TestCase):
         s, r = call("POST", "/api/tasks", {"title": "x", "kind": "class_activity", "batch_id": dm["id"]}, self.faculty)
         self.assertEqual(s, 403)
 
-    def test_faculty_sees_batch_tasks_but_grades_own(self):
+    def test_faculty_see_and_give_tasks_only_for_their_modules(self):
         _, me = call("GET", "/api/me", token=self.faculty)
         _, mine = call("GET", "/api/tasks?mine=1", token=self.faculty)
         self.assertTrue(mine)
         self.assertTrue(all(t["created_by"] == me["id"] for t in mine))
-        # all faculty see every activity in the batches they teach (not only their own)
-        _, seen = call("GET", "/api/tasks", token=self.faculty)
-        taught = {x["batch_id"] for x in mine}
-        self.assertGreater(len({t["created_by"] for t in seen}), 1)
         _, meta = call("GET", "/api/meta", token=self.faculty)
+        mymods = {(m["batch_id"], m["subject"].lower()) for m in meta["batch_modules"] if m["mine"]}
+        self.assertTrue(mymods)
+        self.assertTrue(set(meta["module_scope"].values()) <= {"own"})
+        # faculty see only the tasks of the modules they teach (and the ones they gave)
+        _, seen = call("GET", "/api/tasks", token=self.faculty)
+        self.assertTrue(all(t["created_by"] == me["id"] or (t["batch_id"], (t["category"] or "").lower()) in mymods for t in seen))
         self.assertTrue({t["batch_id"] for t in seen} <= {b["id"] for b in meta["batches"]})
-        # mentor sees every teacher's tasks in their batches; head sees everything
-        _, ment = call("GET", "/api/tasks", token=self.mentor)
+        # the mentor sees every module's tasks in their batch, and gives tasks for any module (or General)
+        _, mm = call("GET", "/api/me", token=self.mentor)
+        mmeta = call("GET", "/api/meta", token=self.mentor)[1]
+        bid = next(b["id"] for b in mmeta["batches"] if b.get("mentor_id") == mm["id"])
+        self.assertEqual(mmeta["module_scope"][str(bid)] if str(bid) in mmeta["module_scope"] else mmeta["module_scope"][bid], "all")
+        mods = [m for m in mmeta["batch_modules"] if m["batch_id"] == bid]
+        ravi = next(m["subject"] for m in mods if any(f["id"] == me["id"] for f in m["faculty"]))
+        other = next(m["subject"] for m in mods if not any(f["id"] == me["id"] for f in m["faculty"]))
+        ids = {}
+        for subj in (ravi, other, "General"):
+            s, r = call("POST", "/api/tasks", {"title": f"Mentor task {subj}", "kind": "class_activity", "batch_id": bid, "category": subj}, self.mentor)
+            self.assertEqual(s, 200, r)
+            ids[subj] = r["id"]
+        self.assertEqual(call("GET", f"/api/tasks/{ids['General']}", token=self.mentor)[1]["category"], "General")
+        _, ment = call("GET", f"/api/tasks?batch_id={bid}", token=self.mentor)
         self.assertGreater(len({t["created_by"] for t in ment}), 1)
-        other = next(t for t in seen if t["created_by"] != me["id"] and t["batch_id"] in taught)
-        s, d = call("GET", f"/api/tasks/{other['id']}", token=self.faculty)
-        self.assertEqual(s, 200)
-        self.assertFalse(d["can_evaluate"])
+        self.assertTrue({ids[ravi], ids[other], ids["General"]} <= {t["id"] for t in ment})
+        _, fseen = call("GET", f"/api/tasks?batch_id={bid}", token=self.faculty)
+        self.assertIn(ids[ravi], {t["id"] for t in fseen})
+        self.assertFalse({ids[other], ids["General"]} & {t["id"] for t in fseen})
+        self.assertEqual(call("GET", f"/api/tasks/{ids[other]}", token=self.faculty)[0], 404)
+        self.assertEqual([t["id"] for t in call("GET", f"/api/tasks?batch_id={bid}&module={quote(other)}", token=self.mentor)[1]
+                          if t["id"] == ids[other]], [ids[other]])
+        # a task of their module given by someone else: they see it, but grade or delete only their own
+        s, d = call("GET", f"/api/tasks/{ids[ravi]}", token=self.faculty)
+        self.assertEqual((s, d["can_evaluate"]), (200, False))
         self.assertTrue(call("GET", f"/api/tasks/{mine[0]['id']}", token=self.faculty)[1]["can_evaluate"])
-        # ...but only grade or delete their own
-        s, _ = call("POST", f"/api/tasks/{other['id']}/evaluate", {"grades": []}, token=self.faculty)
-        self.assertEqual(s, 403)
-        self.assertEqual(call("DELETE", f"/api/tasks/{other['id']}", token=self.faculty)[0], 403)
+        self.assertEqual(call("POST", f"/api/tasks/{ids[ravi]}/evaluate", {"grades": []}, token=self.faculty)[0], 403)
+        self.assertEqual(call("DELETE", f"/api/tasks/{ids[ravi]}", token=self.faculty)[0], 403)
+        # faculty give tasks only for their own modules, always tied to a module
+        base = {"title": "x", "kind": "class_activity", "batch_id": bid}
+        self.assertEqual(call("POST", "/api/tasks", dict(base, category=other), self.faculty)[0], 403)
+        self.assertEqual(call("POST", "/api/tasks", dict(base, category="General"), self.faculty)[0], 400)
+        self.assertEqual(call("POST", "/api/tasks", base, self.faculty)[0], 400)
+        self.assertEqual(call("POST", "/api/tasks", dict(base, category="Astronomy"), self.mentor)[0], 400)
+        s, r = call("POST", "/api/tasks", dict(base, category=ravi.upper()), self.faculty)
+        self.assertEqual(s, 200, r)
+        self.assertEqual(call("GET", f"/api/tasks/{r['id']}", token=self.faculty)[1]["category"], ravi)
+        self.assertEqual(call("PUT", f"/api/tasks/{r['id']}", {"category": other}, self.faculty)[0], 403)
+        for t in list(ids.values()) + [r["id"]]:
+            call("DELETE", f"/api/tasks/{t}", token=self.head)
         _, d = call("GET", "/api/dashboard", token=self.faculty)
         for e in d["upcoming"]:
             self.assertTrue(me["id"] in (e["host_id"], e["created_by"]) or e["batch_id"] is None, e)
@@ -349,7 +381,7 @@ class ApiTest(unittest.TestCase):
         _, me = call("GET", "/api/me", token=self.student)
         crit = [{"name": "Research", "max": 5}, {"name": "Structure", "max": 5}, {"name": "Voice", "max": 10}]
         s, r = call("POST", "/api/tasks", {"title": "Talk with rubric", "kind": "class_activity", "batch_id": me["batch_id"],
-                                           "max_score": 99, "criteria": crit}, self.faculty)
+                                           "category": "SEO", "max_score": 99, "criteria": crit}, self.faculty)
         self.assertEqual(s, 200, r)
         t = call("GET", f"/api/tasks/{r['id']}", token=self.faculty)[1]
         self.assertEqual(t["max_score"], 20)  # the total of the criteria, not the 99 sent
@@ -371,7 +403,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(call("PUT", f"/api/tasks/{r['id']}", {"title": "Talk with rubric (renamed)"}, self.faculty)[0], 200)
         # criteria can be added to an activity that already has plain scores, if they add up to its maximum
         s, r2 = call("POST", "/api/tasks", {"title": "Plain talk", "kind": "class_activity", "batch_id": me["batch_id"],
-                                            "max_score": 25}, self.faculty)
+                                            "category": "SEO", "max_score": 25}, self.faculty)
         call("POST", f"/api/tasks/{r2['id']}/evaluate", {"grades": [{"student_id": me["id"], "score": 20}]}, self.faculty)
         five = [{"name": f"C{i}", "max": 5} for i in range(5)]
         self.assertEqual(call("PUT", f"/api/tasks/{r2['id']}", {"criteria": five[:4]}, self.faculty)[0], 400)  # 20 != 25

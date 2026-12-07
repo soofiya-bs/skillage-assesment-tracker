@@ -6,6 +6,20 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 17:03 · Modules reused for faculty profiles and tasks
+- **One list of modules everywhere.** Each batch's modules, in the batch's own order with their active
+  faculty, are now the same list in the faculty profile form, the new task form, the task filter and the module
+  evaluations, numbered the same way ("Module 3: SEO").
+- **Faculty profiles:** when giving a teacher their batches, the subjects are the batch's modules in its order
+  with who teaches each; the department's other modules follow (choosing one adds it to the batch).
+- **Tasks belong to a module.** The free-text "Subject / category" is replaced by a **Module** picker. Faculty
+  can only pick the modules they teach in that batch; the batch's mentor (and the heads) can pick any of its
+  modules or **General**. Task pages and the list show each task's module, and the list has a module filter.
+- **Who sees which tasks:** faculty see only the tasks of the modules they teach (and the ones they gave); the
+  mentor sees every module's tasks in the batches they mentor, and their own modules in other batches. The
+  department head and the academic head / admin see everything. Older tasks keep their category; ones not tied
+  to a faculty member's module stay visible to whoever gave them, the mentor and the heads.
+
 ### 16:34 · Deactivated staff no longer count as a module's faculty
 - The faculty shown for a module, who can evaluate it, and the teachers on the batch page and in the timetable's
   module picker now come only from **active** staff, exactly as **Manage → Faculty & staff** shows them. A

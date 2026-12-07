@@ -45,6 +45,20 @@ export interface FacultyBatch {
   subject: string;
 }
 
+export interface BatchModule {
+  batch_id: number;
+  subject: string;
+  n: number;
+  faculty: { id: number; name: string }[];
+  mine: boolean;
+}
+
+/** the modules of a batch someone can give tasks for: all of them for the mentor / heads, else only their own */
+export const taskModules = (meta: Meta, bid: unknown) => {
+  const all = (meta.batch_modules || []).filter((m) => String(m.batch_id) === String(bid));
+  return (meta.module_scope || {})[String(bid)] === "all" ? all : all.filter((m) => m.mine);
+};
+
 export interface Settings {
   institute_name?: string;
   min_closed_tasks: number;
@@ -58,6 +72,10 @@ export interface Meta {
   staff: StaffLite[];
   faculty_batches: FacultyBatch[];
   batch_subjects: { batch_id: number; subject: string }[];
+  /** each batch's modules in its own order, with their (active) faculty; mine = this person teaches it */
+  batch_modules: BatchModule[];
+  /** per batch: "all" (mentor / heads see and task every module) or "own" (only the modules they teach) */
+  module_scope: Record<string, "all" | "own">;
   settings: Settings;
   report_kinds?: string[];
   ai_enabled?: boolean;
