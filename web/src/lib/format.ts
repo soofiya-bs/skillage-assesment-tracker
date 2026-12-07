@@ -63,6 +63,3 @@ export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms = 300) {
 
 /** "2026-11" → "November 2026" */
 export const monthLabel = (ym: string) => new Date(ym + "-01T00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-
-/** a mark out of 10 as a colour class: 8+ good, 5–7 middling, below 5 weak */
-export const ratingCls = (n: number | null | undefined) => (n == null ? "" : n >= 8 ? "rate-hi" : n >= 5 ? "rate-mid" : "rate-lo");

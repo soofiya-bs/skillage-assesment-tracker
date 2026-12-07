@@ -23,7 +23,7 @@ TABLES = ["departments", "users", "batches", "batch_subjects", "enrollments", "f
           "submissions", "events", "announcements", "settings", "assistant_log", "referrals",
           "grievances", "grievance_messages", "suggestions", "suggestion_messages",
           "department_modules", "module_faculty", "user_departments",
-          "batch_groups", "group_members", "attendance", "leave_requests", "leave_documents", "notifications", "module_ratings"]
+          "batch_groups", "group_members", "attendance", "leave_requests", "leave_documents", "notifications", "module_ratings", "module_evals"]
 SERIAL_TABLES = [t for t in TABLES if t in db._ID_TABLES]
 
 

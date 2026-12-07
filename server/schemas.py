@@ -202,7 +202,9 @@ class LeaveIn(Body):
 
 class ModuleRating(Body):
     student_id: Id = None
-    score: Any = None  # 0-10; blank clears the rating
+    engagement: Any = None  # 1-5: engagement in class
+    activity: Any = None  # 1-5: activity submission (only when turned on for the module)
+    understanding: Any = None  # 1-5: overall understanding of the topic; all blank clears the evaluation
     note: Text = None
 
 
@@ -210,6 +212,12 @@ class ModuleRatingsIn(Body):
     month: Text = None  # "YYYY-MM"
     subject: Text = None
     ratings: List[ModuleRating] = []
+
+
+class ModuleActivityIn(Body):
+    month: Text = None
+    subject: Text = None
+    on: bool = False  # whether activity submission is one of this module's criteria
 
 
 class NotificationsReadIn(Body):

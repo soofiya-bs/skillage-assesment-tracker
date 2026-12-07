@@ -67,7 +67,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings", "module_evals"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -381,6 +381,17 @@ CREATE TABLE IF NOT EXISTS module_ratings (
     UNIQUE (batch_id, student_id, month, subject));
 CREATE INDEX IF NOT EXISTS ix_module_ratings_batch ON module_ratings(batch_id, month);
 CREATE INDEX IF NOT EXISTS ix_module_ratings_student ON module_ratings(student_id);
+-- each module's evaluation criteria (1-5 each): engagement in class, activity submission (only when the faculty
+-- turns it on for that module and month), overall understanding; score keeps the total scaled to 0-10
+ALTER TABLE module_ratings ADD COLUMN IF NOT EXISTS engagement BIGINT;
+ALTER TABLE module_ratings ADD COLUMN IF NOT EXISTS activity BIGINT;
+ALTER TABLE module_ratings ADD COLUMN IF NOT EXISTS understanding BIGINT;
+-- module_evals: per batch, month and module, whether activity submission is one of the criteria
+CREATE TABLE IF NOT EXISTS module_evals (
+    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    month TEXT NOT NULL, subject TEXT NOT NULL, activity_on BIGINT NOT NULL DEFAULT 0,
+    updated_by BIGINT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (__NOW__),
+    UNIQUE (batch_id, month, subject));
 CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
 CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
@@ -724,10 +735,19 @@ CREATE TABLE IF NOT EXISTS module_ratings (
     id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
     student_id INTEGER NOT NULL REFERENCES users(id), month TEXT NOT NULL, subject TEXT NOT NULL,
     score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 10), note TEXT,
+    engagement INTEGER, activity INTEGER, understanding INTEGER,
     rated_by INTEGER REFERENCES users(id), rated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     UNIQUE (batch_id, student_id, month, subject));
 CREATE INDEX IF NOT EXISTS ix_module_ratings_batch ON module_ratings(batch_id, month);
 CREATE INDEX IF NOT EXISTS ix_module_ratings_student ON module_ratings(student_id);
+-- each module's evaluation criteria (1-5 each): engagement in class, activity submission (only when the faculty
+-- turns it on for that module and month), overall understanding; score keeps the total scaled to 0-10
+-- module_evals: per batch, month and module, whether activity submission is one of the criteria
+CREATE TABLE IF NOT EXISTS module_evals (
+    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    month TEXT NOT NULL, subject TEXT NOT NULL, activity_on INTEGER NOT NULL DEFAULT 0,
+    updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE (batch_id, month, subject));
 
 CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
 CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);
@@ -951,6 +971,10 @@ def init_db(conn=None):
             tcols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
             if tcols and col not in tcols:  # (a table that doesn't exist yet is created below with the column)
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+        mcols = {r[1] for r in conn.execute("PRAGMA table_info(module_ratings)")}
+        for col in ("engagement", "activity", "understanding"):
+            if mcols and col not in mcols:
+                conn.execute(f"ALTER TABLE module_ratings ADD COLUMN {col} INTEGER")
         tcols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         if tcols and "group_wise" not in tcols:
             conn.execute("ALTER TABLE tasks ADD COLUMN group_wise INTEGER NOT NULL DEFAULT 0")

@@ -1,24 +1,32 @@
-"""Monthly module ratings.
+"""Monthly module evaluation.
 
-The modules a batch covered in a month come straight from its timetable: every class already held that month,
-by module. A class's module is the one picked when it was booked (the timetable generator always sets it);
-older classes count when their title matches one of the batch's subjects.
+Every module a batch covers in a month has an evaluation. The modules come straight from the timetable: every
+class already held that month, by module. A class's module is the one picked when it was booked (the timetable
+generator always sets it); older classes count when their title matches one of the batch's subjects.
 
-At the end of a month (or during it), the faculty who taught a module rates every student in the batch out of
-10. The batch mentor, the department head and the academic head / admin can rate too, e.g. when a teacher has
-left. Ratings show on the student's profile and in the batch report.
+The faculty assigned to the module (who taught its classes that month, or teaches it in the batch) evaluates every
+student on three criteria, 1-5 each: engagement in class, activity submission (only when the faculty turns it on
+for that module) and overall understanding of the topic. The deadline is the last day of the month; evaluations
+still missing after that are overdue, and ones entered after it are marked late. The academic head / admin can
+evaluate too, e.g. when a teacher has left. Results show on the student's profile and in the batch report.
 """
 import re
+
 from .. import auth
 from ..db import row, rows
-from ..schemas import ModuleRatingsIn
+from ..module_scores import CRITERIA, calc, due_at, month_end, score10
+from ..schemas import ModuleActivityIn, ModuleRatingsIn
 from .attendance import now_ist
 from .common import ApiError, Ctx, DbRouter, Depends, require, signed_in
 
-router = DbRouter(tags=["module ratings"])
+router = DbRouter(tags=["module evaluation"])
 
 MONTH_RX = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
-RATERS = auth.STAFF_ROLES  # who may rate at all (then per module, see can_rate)
+RATERS = auth.STAFF_ROLES  # who may evaluate at all (then per module, see can_rate)
+
+
+def _now():
+    return now_ist().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def this_month():
@@ -58,12 +66,11 @@ def batch_subjects(c, bid):
 
 def covered(c, bid, month):
     """The modules a batch covered in a month: classes already held, grouped by module, with who taught them."""
-    now = now_ist().strftime("%Y-%m-%d %H:%M:%S")
     subjects = batch_subjects(c, bid)
     evs = rows(c, """SELECT e.title, e.subject, e.start_at, e.host_id, u.name host_name FROM events e
                      LEFT JOIN users u ON u.id = e.host_id
                      WHERE e.batch_id = ? AND e.kind = 'class' AND e.start_at >= ? AND e.start_at < ? AND e.start_at <= ?
-                     ORDER BY e.start_at""", (bid, f"{month}-01", f"{_next_month(month)}-01", now))
+                     ORDER BY e.start_at""", (bid, f"{month}-01", f"{_next_month(month)}-01", _now()))
     out = {}
     for e in evs:
         name = (e["subject"] or "").strip() or subjects.get((e["title"] or "").strip().lower())
@@ -87,15 +94,11 @@ def _batch(c, bid):
 
 
 def can_rate(c, user, batch, module):
-    """The faculty who taught the module that month, its teachers in the batch, the mentor, the department head, heads."""
+    """The faculty assigned to the module (taught it that month, or teaches it in the batch); heads as a fallback."""
     role, uid = user["role"], user["id"]
     if role not in RATERS:
         return False
-    if role in auth.HEAD_ROLES or batch["mentor_id"] == uid:
-        return True
-    if role == "dept_head" and user.get("department_id") == batch["department_id"]:
-        return True
-    if any(f["id"] == uid for f in module["faculty"]):
+    if role in auth.HEAD_ROLES or any(f["id"] == uid for f in module["faculty"]):
         return True
     return bool(row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND LOWER(subject) = LOWER(?)",
                     (uid, batch["id"], module["subject"])))
@@ -114,28 +117,69 @@ def _students(c, bid):
 
 
 def _ratings(c, bid, month):
-    return rows(c, """SELECT r.student_id, r.subject, r.score, r.note, r.rated_at, u.name rated_by_name FROM module_ratings r
+    return rows(c, """SELECT r.student_id, r.subject, r.score, r.engagement, r.activity, r.understanding, r.note, r.rated_at,
+                             u.name rated_by_name FROM module_ratings r
                       LEFT JOIN users u ON u.id = r.rated_by WHERE r.batch_id = ? AND r.month = ?""", (bid, month))
 
 
+def activity_flags(c, bid, month):
+    """lower-case module -> whether activity submission is one of its criteria that month"""
+    return {r["subject"].lower(): bool(r["activity_on"])
+            for r in rows(c, "SELECT subject, activity_on FROM module_evals WHERE batch_id = ? AND month = ?", (bid, month))}
+
+
+def _status(month, done):
+    if done:
+        return "complete"
+    return "overdue" if _now() > due_at(month) else "open"
+
+
 def month_summary(c, bid, month, user=None, students=None):
-    """Each module covered that month with its sessions, teachers, how many students are rated and the average."""
+    """Each module evaluation of the month: sessions, teachers, criteria, deadline, how many are done, the average."""
     students = students if students is not None else _students(c, bid)
     ids = {s["id"] for s in students}
     recs = [r for r in _ratings(c, bid, month) if r["student_id"] in ids]
+    flags = activity_flags(c, bid, month)
     batch = _batch(c, bid) if user else None
+    due = due_at(month)
     out = []
     for m in covered(c, bid, month):
-        mine = [r["score"] for r in recs if r["subject"].lower() == m["subject"].lower()]
-        out.append(dict(m, rated=len(mine), students=len(students),
-                        avg=round(sum(mine) / len(mine), 1) if mine else None,
+        on = flags.get(m["subject"].lower(), False)
+        done = [(r, calc(r, on)) for r in recs if r["subject"].lower() == m["subject"].lower()]
+        done = [(r, x) for r, x in done if x["complete"]]
+        pcts = [x["pct"] for _, x in done]
+        out.append(dict(m, activity_on=on, due=month_end(month), rated=len(done), students=len(students),
+                        late=sum(1 for r, _ in done if r["rated_at"] > due),
+                        avg_pct=round(sum(pcts) / len(pcts)) if pcts else None,
+                        status=_status(month, len(done) >= len(students) > 0),
                         can_rate=can_rate(c, user, batch, m) if user else False))
     return out
 
 
+def student_avgs(c, bid):
+    """student id -> (average percentage over all their module evaluations in this batch, how many)"""
+    flags = {}
+    acc = {}
+    for r in rows(c, "SELECT * FROM module_ratings WHERE batch_id = ?", (bid,)):
+        if r["month"] not in flags:
+            flags[r["month"]] = activity_flags(c, bid, r["month"])
+        x = calc(r, flags[r["month"]].get(r["subject"].lower(), False))
+        if x["complete"]:
+            acc.setdefault(r["student_id"], []).append(x["pct"])
+    return {sid: (round(sum(v) / len(v)), len(v)) for sid, v in acc.items()}
+
+
+def _module(c, bid, month, subject):
+    name = (subject or "").strip().lower()
+    m = next((m for m in covered(c, bid, month) if m["subject"].lower() == name), None)
+    if not m:
+        raise ApiError(400, "That module has no classes held in this batch that month, so there's nothing to evaluate yet.")
+    return m
+
+
 @router.get("/api/batches/{bid:int}/module-ratings")
 def batch_module_ratings(bid: int, ctx: Ctx = Depends(signed_in)):
-    """?month=YYYY-MM (default this month): the modules covered, every student and their ratings."""
+    """?month=YYYY-MM (default this month): each module evaluation of the month, every student and their marks."""
     c, u = ctx.conn, ctx.user
     b = _batch(c, bid)
     if not _can_view(c, u, bid):
@@ -145,72 +189,120 @@ def batch_module_ratings(bid: int, ctx: Ctx = Depends(signed_in)):
     by = {}
     for r in _ratings(c, bid, month):
         by.setdefault(r["subject"].lower(), {})[r["student_id"]] = r
+    due = due_at(month)
     modules = month_summary(c, bid, month, u, students)
     for m in modules:
-        m["ratings"] = {sid: {"score": r["score"], "note": r["note"], "rated_by_name": r["rated_by_name"], "rated_at": r["rated_at"]}
-                        for sid, r in by.get(m["subject"].lower(), {}).items()}
+        m["ratings"] = {}
+        for sid, r in by.get(m["subject"].lower(), {}).items():
+            m["ratings"][sid] = dict(calc(r, m["activity_on"]), engagement=r["engagement"], activity=r["activity"],
+                                     understanding=r["understanding"], note=r["note"], rated_by_name=r["rated_by_name"],
+                                     rated_at=r["rated_at"], late=r["rated_at"] > due)
     return {"batch": {"id": b["id"], "name": b["name"]}, "month": month, "this_month": this_month(),
-            "months": _prev_months(12), "students": students, "modules": modules}
+            "months": _prev_months(12), "students": students, "modules": modules,
+            "criteria": [{"key": k, "label": l} for k, l in CRITERIA]}
+
+
+def _mark(v, label):
+    if v in (None, ""):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise ApiError(400, f"{label}: give a mark from 1 to 5.")
+    if f != int(f) or not 1 <= f <= 5:
+        raise ApiError(400, f"{label}: give a mark from 1 to 5.")
+    return int(f)
 
 
 @router.post("/api/batches/{bid:int}/module-ratings")
 def save_module_ratings(bid: int, body: ModuleRatingsIn, ctx: Ctx = Depends(signed_in)):
-    """Save ratings (0-10) for one module and month; a blank score clears that student's rating."""
+    """Save evaluations (1-5 per criterion) for one module and month; all marks blank clears that student's."""
     c, u = ctx.conn, ctx.user
     b = _batch(c, bid)
     month = _month(body.month)
-    name = (body.subject or "").strip().lower()
-    module = next((m for m in covered(c, bid, month) if m["subject"].lower() == name), None)
-    if not module:
-        raise ApiError(400, "That module has no classes held in this batch that month, so there's nothing to rate yet.")
-    require(can_rate(c, u, b, module), "Only the faculty who taught this module (or the mentor / a head) can rate it.")
+    module = _module(c, bid, month, body.subject)
+    require(can_rate(c, u, b, module), "Only the faculty assigned to this module can evaluate it.")
+    on = activity_flags(c, bid, month).get(module["subject"].lower(), False)
     roster = {s["id"] for s in _students(c, bid)}
-    stamp = now_ist().strftime("%Y-%m-%d %H:%M:%S")
+    stamp = _now()
+    labels = dict(CRITERIA)
     saved = cleared = 0
     for r in body.ratings:
         if r.student_id not in roster:
             continue
         key = (bid, r.student_id, month, module["subject"])
-        if r.score in (None, ""):
+        e, a, un = (_mark(r.engagement, labels["engagement"]), _mark(r.activity, labels["activity"]),
+                    _mark(r.understanding, labels["understanding"]))
+        if e is None and a is None and un is None:
             if row(c, "SELECT 1 x FROM module_ratings WHERE batch_id = ? AND student_id = ? AND month = ? AND subject = ?", key):
                 c.execute("DELETE FROM module_ratings WHERE batch_id = ? AND student_id = ? AND month = ? AND subject = ?", key)
                 cleared += 1
             continue
-        try:
-            score = float(r.score)
-        except (TypeError, ValueError):
-            raise ApiError(400, "Ratings are whole numbers from 0 to 10.")
-        if score != int(score) or not 0 <= score <= 10:
-            raise ApiError(400, "Ratings are whole numbers from 0 to 10.")
-        c.execute("""INSERT INTO module_ratings(batch_id, student_id, month, subject, score, note, rated_by, rated_at)
-                     VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(batch_id, student_id, month, subject) DO UPDATE SET
-                     score=excluded.score, note=excluded.note, rated_by=excluded.rated_by, rated_at=excluded.rated_at""",
-                  (*key, int(score), (r.note or "").strip()[:300] or None, u["id"], stamp))
+        if e is None or un is None or (on and a is None):
+            need = [labels[k] for k, v in (("engagement", e), ("activity", a), ("understanding", un))
+                    if v is None and (k != "activity" or on)]
+            raise ApiError(400, "Give every mark for each student you evaluate (missing: " + ", ".join(need) + ").")
+        x = calc({"engagement": e, "activity": a, "understanding": un}, on)
+        c.execute("""INSERT INTO module_ratings(batch_id, student_id, month, subject, score, engagement, activity, understanding,
+                                                 note, rated_by, rated_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(batch_id, student_id, month, subject) DO UPDATE SET
+                     score=excluded.score, engagement=excluded.engagement, activity=excluded.activity,
+                     understanding=excluded.understanding, note=excluded.note, rated_by=excluded.rated_by,
+                     rated_at=excluded.rated_at""",
+                  (*key, score10(x["total"], x["max"]), e, a, un, (r.note or "").strip()[:300] or None, u["id"], stamp))
         saved += 1
     c.commit()
     return {"ok": True, "saved": saved, "cleared": cleared}
 
 
+@router.post("/api/batches/{bid:int}/module-ratings/activity")
+def set_activity_criterion(bid: int, body: ModuleActivityIn, ctx: Ctx = Depends(signed_in)):
+    """Turn the activity-submission criterion on or off for one module and month (the assigned faculty)."""
+    c, u = ctx.conn, ctx.user
+    b = _batch(c, bid)
+    month = _month(body.month)
+    module = _module(c, bid, month, body.subject)
+    require(can_rate(c, u, b, module), "Only the faculty assigned to this module can change its criteria.")
+    on = 1 if body.on else 0
+    c.execute("""INSERT INTO module_evals(batch_id, month, subject, activity_on, updated_by, updated_at) VALUES (?,?,?,?,?,?)
+                 ON CONFLICT(batch_id, month, subject) DO UPDATE SET activity_on=excluded.activity_on,
+                 updated_by=excluded.updated_by, updated_at=excluded.updated_at""",
+              (bid, month, module["subject"], on, u["id"], _now()))
+    # keep the stored 0-10 score in step with the criteria that now count
+    for r in rows(c, "SELECT * FROM module_ratings WHERE batch_id = ? AND month = ? AND LOWER(subject) = LOWER(?)",
+                  (bid, month, module["subject"])):
+        x = calc(r, bool(on))
+        if x["complete"] and not x["legacy"]:
+            c.execute("UPDATE module_ratings SET score = ? WHERE id = ?", (score10(x["total"], x["max"]), r["id"]))
+    c.commit()
+    return {"ok": True, "activity_on": bool(on)}
+
+
 @router.get("/api/module-ratings/todo")
 def my_rating_todo(ctx: Ctx = Depends(signed_in)):
-    """The modules this person taught in the last three months, per batch, with how many students still need a rating."""
+    """The module evaluations assigned to this person in the last three months, with what is still to do."""
     c, u = ctx.conn, ctx.user
     if u["role"] not in RATERS:
         return []
     months = _prev_months(3)
-    bids = [r["batch_id"] for r in rows(c, """SELECT DISTINCT batch_id FROM events WHERE host_id = ? AND kind = 'class'
-                                              AND batch_id IS NOT NULL AND start_at >= ?""", (u["id"], f"{months[-1]}-01"))]
+    bids = {r["batch_id"] for r in rows(c, """SELECT DISTINCT batch_id FROM events WHERE host_id = ? AND kind = 'class'
+                                              AND batch_id IS NOT NULL AND start_at >= ?""", (u["id"], f"{months[-1]}-01"))}
+    taught = rows(c, "SELECT batch_id, LOWER(subject) s FROM faculty_batches WHERE faculty_id = ?", (u["id"],))
+    bids |= {t["batch_id"] for t in taught}
+    mine = {(t["batch_id"], t["s"]) for t in taught}
     out = []
-    for bid in bids:
+    for bid in sorted(bids):
         b = row(c, "SELECT id, name FROM batches WHERE id = ?", (bid,))
         if not b:
             continue
         students = _students(c, bid)
         for month in months:
             for m in month_summary(c, bid, month, None, students):
-                if any(f["id"] == u["id"] for f in m["faculty"]):
+                if any(f["id"] == u["id"] for f in m["faculty"]) or (bid, m["subject"].lower()) in mine:
                     out.append({"batch_id": bid, "batch_name": b["name"], "month": month, "subject": m["subject"],
-                                "sessions": m["sessions"], "rated": m["rated"], "students": m["students"], "avg": m["avg"],
+                                "sessions": m["sessions"], "rated": m["rated"], "students": m["students"],
+                                "avg_pct": m["avg_pct"], "due": m["due"], "status": m["status"], "activity_on": m["activity_on"],
                                 "pending": m["students"] - m["rated"]})
-    out.sort(key=lambda x: (x["pending"] == 0, -int(x["month"].replace("-", "")), x["batch_name"], x["subject"]))
+    order = {"overdue": 0, "open": 1, "complete": 2}
+    out.sort(key=lambda x: (order[x["status"]], x["due"], x["batch_name"], x["subject"]))
     return out

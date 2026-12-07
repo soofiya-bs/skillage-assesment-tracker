@@ -51,7 +51,7 @@ const NAV: NavItem[] = [
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
   ["attendance", "Attendance", "check", seesAttendance],
   ["leaves", "Leave requests", "calendar", seesLeaves],
-  ["ratings", "Module ratings", "cap", (a) => a.isStaff || a.isOps],
+  ["ratings", "Module evaluation", "cap", (a) => a.isStaff || a.isOps],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],

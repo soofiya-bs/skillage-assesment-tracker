@@ -97,8 +97,7 @@ def batch_overview(bid: int, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES)
     roster = [{"id": s["id"]} for s in students]
     covered = [{"month": m, "modules": mods} for m in module_ratings._prev_months(3)
                if (mods := module_ratings.month_summary(c, bid, m, None, roster))]
-    avgs = {r["student_id"]: (round(r["a"], 1), r["n"]) for r in rows(
-        c, "SELECT student_id, AVG(score) a, COUNT(*) n FROM module_ratings WHERE batch_id = ? GROUP BY student_id", (bid,))}
+    avgs = module_ratings.student_avgs(c, bid)
     for s in students:
         s["module_rating"], s["module_rated"] = avgs.get(s["id"], (None, 0))
     return {"modules_covered": covered, "batch": b, "mentor": mentor, "subjects": subjects, "teachers": teachers, "bands": bands,

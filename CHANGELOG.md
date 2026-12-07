@@ -6,6 +6,19 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 15:01 · Module evaluation with three criteria and a monthly deadline
+- Module ratings became **module evaluations**: each student gets 1–5 on engagement in class, activity
+  submission and overall understanding of the topic (total out of 15). Activity submission counts only when the
+  faculty turns it on for that module and month; without it the total is out of 10.
+- Every module a batch covered in a month has an evaluation, **due on the last day of that month**. Missing ones
+  show as overdue (first on the faculty's dashboard); ones entered after the deadline are marked late.
+- Only the faculty assigned to the module evaluates it (the academic head / admin as a fallback); mentors and
+  department heads can view.
+- Evaluations appear in the student's list of activities as well as on the profile and the student's dashboard;
+  the batch report shows each evaluation's status, how many are done, late entries and the average.
+- New table `module_evals` (activity criterion per module and month); new columns `module_ratings.engagement`,
+  `activity`, `understanding`. Ratings given out of 10 before this release are kept and shown as they were.
+
 ### 13:41 · Module ratings from the timetable
 - Each class booked for a batch records its **module**. The booking form has a Module picker (it fills in the title
   and the module's teacher), and the timetable generator sets it automatically. Older classes count when their

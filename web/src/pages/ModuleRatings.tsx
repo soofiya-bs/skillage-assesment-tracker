@@ -6,37 +6,64 @@ import { Icon } from "../components/Icon";
 import { useToast } from "../components/overlay";
 import { BusyButton, EmptyState, Loaded, StudentLink, useBusy } from "../components/ui";
 import { api, post } from "../lib/api";
-import { cls, fmtDate, monthLabel, ratingCls } from "../lib/format";
+import { cls, fmtDate, monthLabel } from "../lib/format";
 import { BatchOptions } from "./manageModals";
 
-// Monthly module ratings: the modules a batch covered in a month come from its timetable, and the faculty
-// who taught each one rates every student out of 10.
+// Monthly module evaluation: every module a batch covered in a month (from its timetable) is evaluated by its
+// assigned faculty before the end of that month, 1–5 on each criterion.
 
-type Todo = { batch_id: number; batch_name: string; month: string; subject: string; sessions: number; rated: number; students: number; avg: number | null; pending: number };
+type Status = "open" | "overdue" | "complete";
+type Todo = {
+  batch_id: number;
+  batch_name: string;
+  month: string;
+  subject: string;
+  sessions: number;
+  rated: number;
+  students: number;
+  avg_pct: number | null;
+  due: string;
+  status: Status;
+  activity_on: boolean;
+  pending: number;
+};
 
-const useTodo = (enabled = true) =>
-  useQuery({ queryKey: ["module-ratings-todo"], queryFn: () => api<Todo[]>("/api/module-ratings/todo"), enabled });
+const CRIT_SHORT: Record<string, string> = { engagement: "Engagement", activity: "Activity", understanding: "Understanding" };
 
-const ratingUrl = (t: { batch_id: number; month: string; subject: string }) =>
-  `/ratings/${t.batch_id}?month=${t.month}&module=${encodeURIComponent(t.subject)}`;
+/** a percentage as a colour class: 80+ good, 50–79 middling, below 50 weak */
+export const pctCls = (p: number | null | undefined) => (p == null ? "" : p >= 80 ? "rate-hi" : p >= 50 ? "rate-mid" : "rate-lo");
 
-/** Dashboard card for faculty: modules they taught that still have students without a rating. */
+const daysLeft = (due: string) => Math.ceil((new Date(due + "T23:59:59").getTime() - Date.now()) / 86400000);
+
+export function StatusBadge({ status, due }: { status: Status; due: string }) {
+  if (status === "complete") return <span className="badge b-evaluated">Complete</span>;
+  if (status === "overdue") return <span className="badge b-missed">Overdue · was due {fmtDate(due)}</span>;
+  const d = daysLeft(due);
+  return <span className={cls("badge", d <= 3 ? "b-pending" : "b-not_yet_held")}>Due {fmtDate(due)}{d <= 7 ? ` · ${d} day${d === 1 ? "" : "s"} left` : ""}</span>;
+}
+
+const useTodo = (enabled = true) => useQuery({ queryKey: ["module-ratings-todo"], queryFn: () => api<Todo[]>("/api/module-ratings/todo"), enabled });
+
+const evalUrl = (t: { batch_id: number; month: string; subject: string }) => `/ratings/${t.batch_id}?month=${t.month}&module=${encodeURIComponent(t.subject)}`;
+
+/** Dashboard card for faculty: module evaluations still to complete, overdue first. */
 export function ModuleRatingTodoCard() {
   const { isStaff } = useSession();
   const q = useTodo(isStaff);
-  const open = (q.data || []).filter((t) => t.pending > 0);
+  const open = (q.data || []).filter((t) => t.status !== "complete");
   if (!open.length) return null;
+  const overdue = open.filter((t) => t.status === "overdue").length;
   return (
     <div className="card mb">
       <div className="card-h">
         <h2>
           <Icon n="cap" />
-          Rate your students <span className="badge b-pending">{open.length}</span>
+          Module evaluations to complete <span className={cls("badge", overdue ? "b-missed" : "b-pending")}>{open.length}</span>
         </h2>
         <span className="spacer" />
-        <Link to="/ratings">Module ratings →</Link>
+        <Link to="/ratings">Module evaluation →</Link>
       </div>
-      <div className="small muted mb">Modules you taught, from the timetable. Give each student a mark out of 10 for how they did.</div>
+      <div className="small muted mb">Modules you teach, from the timetable. Evaluate every student before the end of the month.</div>
       <div className="tablewrap">
         <table>
           <tbody>
@@ -48,12 +75,15 @@ export function ModuleRatingTodoCard() {
                     {t.batch_name} · {monthLabel(t.month)} · {t.sessions} class{t.sessions === 1 ? "" : "es"}
                   </div>
                 </td>
+                <td>
+                  <StatusBadge status={t.status} due={t.due} />
+                </td>
                 <td className="num small">
-                  {t.rated}/{t.students} rated
+                  {t.rated}/{t.students} done
                 </td>
                 <td style={{ textAlign: "right" }}>
-                  <Link className="btn sm primary" to={ratingUrl(t)}>
-                    Rate
+                  <Link className="btn sm primary" to={evalUrl(t)}>
+                    Evaluate
                   </Link>
                 </td>
               </tr>
@@ -78,10 +108,10 @@ function RatingsHome() {
     <>
       <div className="head">
         <div>
-          <h1>Module ratings</h1>
+          <h1>Module evaluation</h1>
           <div className="muted">
-            Each month, the modules a batch covered are taken from its timetable. The faculty who taught a module rates every student out of 10;
-            the ratings show on the student's profile and in the batch report.
+            Every module a batch covers in a month, taken from its timetable, is evaluated by its faculty by the end of that month: engagement in class,
+            activity submission (when the faculty turns it on) and overall understanding, 1–5 each.
           </div>
         </div>
         <span className="spacer" />
@@ -94,7 +124,7 @@ function RatingsHome() {
         <div className="card">
           <h2>
             <Icon n="cap" />
-            Modules you taught
+            Your module evaluations
           </h2>
           <Loaded q={q}>
             {(list) =>
@@ -107,8 +137,9 @@ function RatingsHome() {
                         <th>Batch</th>
                         <th>Month</th>
                         <th className="num">Classes</th>
-                        <th className="num">Rated</th>
-                        <th className="num">Average /10</th>
+                        <th>Deadline</th>
+                        <th className="num">Done</th>
+                        <th className="num">Average</th>
                         <th />
                       </tr>
                     </thead>
@@ -121,13 +152,16 @@ function RatingsHome() {
                           <td>{t.batch_name}</td>
                           <td>{monthLabel(t.month)}</td>
                           <td className="num">{t.sessions}</td>
-                          <td className={cls("num", t.pending > 0 && "warn-text")}>
+                          <td>
+                            <StatusBadge status={t.status} due={t.due} />
+                          </td>
+                          <td className="num">
                             {t.rated}/{t.students}
                           </td>
-                          <td className={"num " + ratingCls(t.avg)}>{t.avg ?? "–"}</td>
+                          <td className={"num " + pctCls(t.avg_pct)}>{t.avg_pct == null ? "–" : t.avg_pct + "%"}</td>
                           <td style={{ textAlign: "right" }}>
-                            <Link className={cls("btn sm", t.pending > 0 && "primary")} to={ratingUrl(t)}>
-                              {t.pending > 0 ? "Rate" : "View"}
+                            <Link className={cls("btn sm", t.status !== "complete" && "primary")} to={evalUrl(t)}>
+                              {t.status !== "complete" ? "Evaluate" : "View"}
                             </Link>
                           </td>
                         </tr>
@@ -136,7 +170,7 @@ function RatingsHome() {
                   </table>
                 </div>
               ) : (
-                <EmptyState msg="No modules taught in the last three months. Classes count once they're held, when they're booked with a module." ic="cap" />
+                <EmptyState msg="No module evaluations in the last three months. A module appears once its classes are held, when they're booked with a module." ic="cap" />
               )
             }
           </Loaded>
@@ -146,7 +180,20 @@ function RatingsHome() {
   );
 }
 
-type Rating = { score: number; note: string | null; rated_by_name: string | null; rated_at: string };
+type Rating = {
+  engagement: number | null;
+  activity: number | null;
+  understanding: number | null;
+  total: number | null;
+  max: number;
+  pct: number | null;
+  complete: boolean;
+  legacy: boolean;
+  late: boolean;
+  note: string | null;
+  rated_by_name: string | null;
+  rated_at: string;
+};
 type Mod = {
   subject: string;
   sessions: number;
@@ -155,11 +202,23 @@ type Mod = {
   faculty: { id: number; name: string }[];
   rated: number;
   students: number;
-  avg: number | null;
+  avg_pct: number | null;
+  late: number;
+  due: string;
+  status: Status;
+  activity_on: boolean;
   can_rate: boolean;
   ratings: Record<string, Rating>;
 };
-type Data = { batch: { id: number; name: string }; month: string; this_month: string; months: string[]; students: { id: number; name: string; roll_no: string }[]; modules: Mod[] };
+type Data = {
+  batch: { id: number; name: string };
+  month: string;
+  this_month: string;
+  months: string[];
+  students: { id: number; name: string; roll_no: string }[];
+  modules: Mod[];
+  criteria: { key: string; label: string }[];
+};
 
 function BatchRatings({ bid }: { bid: string }) {
   const [qs, setQs] = useSearchParams();
@@ -172,17 +231,16 @@ function BatchRatings({ bid }: { bid: string }) {
     <Loaded q={q}>
       {(d) => {
         const mod = d.modules.find((m) => m.subject === qs.get("module")) || d.modules[0];
-        const go = (x: Record<string, string>) => setQs({ month: d.month, ...(mod ? { module: mod.subject } : {}), ...x }, { replace: true });
         return (
           <>
             <Link className="back" to="/ratings">
               <Icon n="left" />
-              Module ratings
+              Module evaluation
             </Link>
             <div className="head">
               <div>
-                <h1>{d.batch.name} · module ratings</h1>
-                <div className="muted">Modules covered in {monthLabel(d.month)}, from the classes held that month.</div>
+                <h1>{d.batch.name} · module evaluation</h1>
+                <div className="muted">Modules covered in {monthLabel(d.month)}, from the classes held that month. Each is due by the end of the month.</div>
               </div>
               <span className="spacer" />
               <select aria-label="Month" value={d.month} onChange={(e) => setQs({ month: e.target.value }, { replace: true })} style={{ maxWidth: 200 }}>
@@ -208,15 +266,15 @@ function BatchRatings({ bid }: { bid: string }) {
               <>
                 <div className="seg mb" role="tablist" aria-label="Module">
                   {d.modules.map((m) => (
-                    <button key={m.subject} role="tab" aria-selected={m === mod} className={cls(m === mod && "on")} onClick={() => go({ module: m.subject })}>
+                    <button key={m.subject} role="tab" aria-selected={m === mod} className={cls(m === mod && "on")} onClick={() => setQs({ month: d.month, module: m.subject }, { replace: true })}>
                       {m.subject}{" "}
-                      <span className={cls("small", m.rated < m.students ? "warn-text" : "muted")}>
+                      <span className={cls("small", m.status === "overdue" ? "att-low" : m.status === "complete" ? "muted" : "warn-text")}>
                         {m.rated}/{m.students}
                       </span>
                     </button>
                   ))}
                 </div>
-                {mod && <RatingSheet key={`${d.month}-${mod.subject}`} d={d} mod={mod} />}
+                {mod && <EvalSheet key={`${d.month}-${mod.subject}-${mod.activity_on}`} d={d} mod={mod} />}
               </>
             )}
           </>
@@ -226,33 +284,83 @@ function BatchRatings({ bid }: { bid: string }) {
   );
 }
 
-function RatingSheet({ d, mod }: { d: Data; mod: Mod }) {
+type Row = { engagement: number | null; activity: number | null; understanding: number | null; note: string };
+type Key = "engagement" | "activity" | "understanding";
+
+function Marks({ value, onChange, label, disabled }: { value: number | null; onChange: (v: number | null) => void; label: string; disabled?: boolean }) {
+  return (
+    <div className="marks" role="radiogroup" aria-label={label}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          type="button"
+          key={n}
+          role="radio"
+          aria-checked={value === n}
+          disabled={disabled}
+          className={cls(value === n && "on", value === n && `m${n}`)}
+          onClick={() => onChange(value === n ? null : n)}
+          title={value === n ? "Click again to clear" : `${n} of 5`}
+        >
+          {n}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function EvalSheet({ d, mod }: { d: Data; mod: Mod }) {
   const toast = useToast();
   const changed = useChanged();
   const [busy, run] = useBusy();
-  const initial = useMemo(
-    () => Object.fromEntries(d.students.map((s) => [s.id, { score: mod.ratings[s.id]?.score?.toString() ?? "", note: mod.ratings[s.id]?.note ?? "" }])),
+  const [actBusy, runAct] = useBusy();
+  const crit = d.criteria.filter((c) => c.key !== "activity" || mod.activity_on);
+  const keys = crit.map((c) => c.key as Key);
+  const initial = useMemo<Record<number, Row>>(
+    () =>
+      Object.fromEntries(
+        d.students.map((s) => {
+          const r = mod.ratings[s.id];
+          return [s.id, { engagement: r?.engagement ?? null, activity: r?.activity ?? null, understanding: r?.understanding ?? null, note: r?.note ?? "" }];
+        }),
+      ),
     [d, mod],
   );
   const [vals, setVals] = useState(initial);
   useEffect(() => setVals(initial), [initial]);
-  const edit = (sid: number, x: Partial<{ score: string; note: string }>) => setVals((v) => ({ ...v, [sid]: { ...v[sid], ...x } }));
-  const bad = (t: string) => t.trim() !== "" && !(/^\d{1,2}$/.test(t.trim()) && +t <= 10);
-  const dirty = d.students.filter((s) => vals[s.id].score.trim() !== initial[s.id].score || (vals[s.id].note || "") !== (initial[s.id].note || ""));
-  const anyBad = d.students.some((s) => bad(vals[s.id].score));
-  const scores = d.students.map((s) => vals[s.id].score.trim()).filter((t) => t !== "" && !bad(t)).map(Number);
-  const avg = scores.length ? Math.round((10 * scores.reduce((a, b) => a + b, 0)) / scores.length) / 10 : null;
+  const edit = (sid: number, x: Partial<Row>) => setVals((v) => ({ ...v, [sid]: { ...v[sid], ...x } }));
+  const filled = (r: Row) => keys.filter((k) => r[k] != null).length;
+  const same = (a: Row, b: Row) => keys.every((k) => a[k] === b[k]) && (a.note || "") === (b.note || "");
+  const dirty = d.students.filter((s) => !same(vals[s.id], initial[s.id]));
+  const partial = d.students.filter((s) => {
+    const n = filled(vals[s.id]);
+    return n > 0 && n < keys.length;
+  });
+  const max = 5 * keys.length;
+  const totals = d.students.map((s) => (filled(vals[s.id]) === keys.length ? keys.reduce((a, k) => a + (vals[s.id][k] || 0), 0) : null));
+  const done = totals.filter((t) => t != null) as number[];
+  const avgPct = done.length ? Math.round((100 * done.reduce((a, b) => a + b, 0)) / (done.length * max)) : null;
   const ro = !mod.can_rate;
   const save = () =>
     run(async () => {
-      if (anyBad) return toast("Ratings are whole numbers from 0 to 10.", "error");
+      if (partial.length) return toast(`Give every mark for ${partial[0].name}${partial.length > 1 ? ` and ${partial.length - 1} more` : ""}, or clear them.`, "error");
       try {
         const r = await post<{ saved: number; cleared: number }>(`/api/batches/${d.batch.id}/module-ratings`, {
           month: d.month,
           subject: mod.subject,
-          ratings: dirty.map((s) => ({ student_id: s.id, score: vals[s.id].score.trim(), note: vals[s.id].note })),
+          ratings: dirty.map((s) => ({ student_id: s.id, ...vals[s.id], activity: mod.activity_on ? vals[s.id].activity : null })),
         });
-        toast(`Saved ${r.saved} rating${r.saved === 1 ? "" : "s"}${r.cleared ? `, cleared ${r.cleared}` : ""}`);
+        toast(`Saved ${r.saved} evaluation${r.saved === 1 ? "" : "s"}${r.cleared ? `, cleared ${r.cleared}` : ""}`);
+        changed();
+      } catch (e: any) {
+        toast(e.message, "error");
+      }
+    });
+  const toggleActivity = (on: boolean) =>
+    runAct(async () => {
+      if (dirty.length && !window.confirm("You have unsaved marks. Changing the criteria reloads the sheet and discards them. Continue?")) return;
+      try {
+        await post(`/api/batches/${d.batch.id}/module-ratings/activity`, { month: d.month, subject: mod.subject, on });
+        toast(on ? "Activity submission is now a criterion" : "Activity submission removed from the criteria");
         changed();
       } catch (e: any) {
         toast(e.message, "error");
@@ -269,54 +377,72 @@ function RatingSheet({ d, mod }: { d: Data; mod: Mod }) {
           </div>
         </div>
         <span className="spacer" />
+        <StatusBadge status={mod.status} due={mod.due} />
         <span className="small">
-          Average <b className={ratingCls(avg)}>{avg ?? "–"}</b>/10 · {scores.length}/{d.students.length} rated
+          Average <b className={pctCls(avgPct)}>{avgPct == null ? "–" : avgPct + "%"}</b> · {done.length}/{d.students.length} done
         </span>
       </div>
-      {ro && <div className="rate-ro mb">Only the faculty who taught this module (or the mentor, the department head or the academic head) can rate it.</div>}
-      {!ro && <div className="small muted mb">Type a mark from 0 to 10 for each student (Enter moves to the next one). Leave it blank to clear a rating.</div>}
+      <div className="eval-crit mb">
+        <span className="small muted">Criteria, 1–5 each:</span>
+        {d.criteria.map((c) =>
+          c.key === "activity" ? (
+            <label key={c.key} className={cls("crit-chip", mod.activity_on && "on")}>
+              <input type="checkbox" checked={mod.activity_on} disabled={ro || actBusy} onChange={(e) => toggleActivity(e.target.checked)} />
+              {c.label}
+              {!mod.activity_on && <span className="muted"> (off · turn on if you gave an activity)</span>}
+            </label>
+          ) : (
+            <span key={c.key} className="crit-chip on">
+              {c.label}
+            </span>
+          ),
+        )}
+        <span className="small muted">Total out of {max}.</span>
+      </div>
+      {ro && <div className="rate-ro mb">Only the faculty assigned to this module (or the academic head) can evaluate it.</div>}
+      {mod.status === "overdue" && !ro && <div className="warnbox mb">The deadline ({fmtDate(mod.due)}) has passed. Evaluations entered now are marked late.</div>}
       {d.students.length ? (
         <div className="tablewrap">
           <table className="rate-table">
             <thead>
               <tr>
                 <th>Student</th>
-                <th className="num">Rating /10</th>
+                {crit.map((c) => (
+                  <th key={c.key} title={c.label}>
+                    {CRIT_SHORT[c.key] || c.label}
+                  </th>
+                ))}
+                <th className="num">Total</th>
                 <th>Remark (optional)</th>
-                <th className="small">Rated by</th>
+                <th className="small">Evaluated by</th>
               </tr>
             </thead>
             <tbody>
               {d.students.map((s, i) => {
                 const v = vals[s.id];
                 const r = mod.ratings[s.id];
+                const t = totals[i];
+                const half = filled(v) > 0 && t == null;
                 return (
                   <tr key={s.id}>
                     <td>
                       <StudentLink id={s.id}>{s.name}</StudentLink>
                       <div className="small muted">{s.roll_no}</div>
                     </td>
+                    {keys.map((k) => (
+                      <td key={k}>
+                        <Marks value={v[k]} onChange={(x) => edit(s.id, { [k]: x })} label={`${CRIT_SHORT[k]} for ${s.name}`} disabled={ro} />
+                      </td>
+                    ))}
                     <td className="num">
-                      {ro ? (
-                        <b className={ratingCls(r?.score)}>{r?.score ?? "–"}</b>
+                      {t != null ? (
+                        <b className={pctCls((100 * t) / max)}>
+                          {t}/{max}
+                        </b>
+                      ) : half ? (
+                        <span className="small att-low">incomplete</span>
                       ) : (
-                        <input
-                          id={`rate-${i}`}
-                          className={cls("rate-in", bad(v.score) && "bad", !bad(v.score) && v.score.trim() !== "" && ratingCls(+v.score))}
-                          inputMode="numeric"
-                          aria-label={`Rating for ${s.name}`}
-                          aria-invalid={bad(v.score) || undefined}
-                          placeholder="–"
-                          value={v.score}
-                          onChange={(e) => edit(s.id, { score: e.target.value.replace(/[^\d]/g, "").slice(0, 2) })}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
-                              e.preventDefault();
-                              document.getElementById(`rate-${i + (e.key === "ArrowUp" ? -1 : 1)}`)?.focus();
-                            }
-                          }}
-                          onFocus={(e) => e.target.select()}
-                        />
+                        <span className="muted">–</span>
                       )}
                     </td>
                     <td>
@@ -326,7 +452,21 @@ function RatingSheet({ d, mod }: { d: Data; mod: Mod }) {
                         <input aria-label={`Remark for ${s.name}`} maxLength={300} value={v.note || ""} onChange={(e) => edit(s.id, { note: e.target.value })} placeholder="e.g. strong in practicals" />
                       )}
                     </td>
-                    <td className="small muted">{r ? `${r.rated_by_name || ""} · ${fmtDate(r.rated_at)}` : ""}</td>
+                    <td className="small muted">
+                      {r ? (
+                        <>
+                          {r.rated_by_name} · {fmtDate(r.rated_at)}
+                          {r.late && (
+                            <>
+                              {" "}
+                              <span className="badge b-missed">late</span>
+                            </>
+                          )}
+                        </>
+                      ) : (
+                        ""
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -338,10 +478,13 @@ function RatingSheet({ d, mod }: { d: Data; mod: Mod }) {
       )}
       {!ro && d.students.length > 0 && (
         <div className="modal-actions sticky-actions">
-          <span className="small muted">{dirty.length ? `${dirty.length} unsaved change${dirty.length === 1 ? "" : "s"}` : "All saved"}</span>
-          <BusyButton busy={busy} className="primary" disabled={!dirty.length || anyBad} onClick={save}>
+          <span className="small muted">
+            {partial.length ? `${partial.length} student${partial.length === 1 ? "" : "s"} with missing marks · ` : ""}
+            {dirty.length ? `${dirty.length} unsaved change${dirty.length === 1 ? "" : "s"}` : "All saved"}
+          </span>
+          <BusyButton busy={busy} className="primary" disabled={!dirty.length} onClick={save}>
             <Icon n="check" />
-            Save ratings
+            Save evaluations
           </BusyButton>
         </div>
       )}
@@ -349,8 +492,26 @@ function RatingSheet({ d, mod }: { d: Data; mod: Mod }) {
   );
 }
 
-/** A student's module ratings, newest month first (student profile, and the student's own dashboard). */
-export function ModuleRatingsCard({ r }: { r?: { items: { month: string; subject: string; score: number; note: string | null; rated_by_name: string | null }[]; avg: number | null } }) {
+export type ModuleEval = {
+  month: string;
+  subject: string;
+  batch_name: string;
+  engagement: number | null;
+  activity: number | null;
+  understanding: number | null;
+  activity_on: boolean;
+  total: number;
+  max: number;
+  pct: number;
+  note: string | null;
+  rated_by_name: string | null;
+  rated_at: string;
+  due: string;
+  late: boolean;
+};
+
+/** A student's module evaluations, newest month first (student profile, and the student's own dashboard). */
+export function ModuleRatingsCard({ r }: { r?: { items: ModuleEval[]; avg_pct: number | null } }) {
   if (!r) return null;
   const months = [...new Set(r.items.map((x) => x.month))];
   return (
@@ -358,17 +519,17 @@ export function ModuleRatingsCard({ r }: { r?: { items: { month: string; subject
       <div className="card-h">
         <h2>
           <Icon n="cap" />
-          Module ratings
+          Module evaluation
         </h2>
         <span className="spacer" />
-        {r.avg != null && (
+        {r.avg_pct != null && (
           <span className="small">
-            Average <b className={ratingCls(r.avg)}>{r.avg}</b>/10
+            Average <b className={pctCls(r.avg_pct)}>{r.avg_pct}%</b>
           </span>
         )}
       </div>
       {!r.items.length ? (
-        <div className="small muted">No ratings yet. At the end of each module the faculty rates every student out of 10.</div>
+        <div className="small muted">No evaluations yet. By the end of each month the faculty evaluates every module the batch covered.</div>
       ) : (
         months.map((m) => (
           <div key={m} className="mb">
@@ -380,13 +541,24 @@ export function ModuleRatingsCard({ r }: { r?: { items: { month: string; subject
                   .map((x) => (
                     <tr key={x.subject}>
                       <td>
-                        {x.subject}
+                        <b>{x.subject}</b>
+                        <div className="small muted">
+                          {x.engagement != null ? (
+                            <>
+                              Engagement {x.engagement}
+                              {x.activity_on && <> · Activity {x.activity}</>} · Understanding {x.understanding}
+                            </>
+                          ) : (
+                            "Rated out of 10"
+                          )}
+                        </div>
                         {x.note && <div className="small muted">“{x.note}”</div>}
                         {x.rated_by_name && <div className="small muted">by {x.rated_by_name}</div>}
                       </td>
-                      <td className="num">
-                        <span className={"rating-pill " + ratingCls(x.score)}>{x.score}</span>
-                        <span className="small muted">/10</span>
+                      <td className="num" style={{ whiteSpace: "nowrap" }}>
+                        <span className={"rating-pill " + pctCls(x.pct)}>
+                          {x.total}/{x.max}
+                        </span>
                       </td>
                     </tr>
                   ))}

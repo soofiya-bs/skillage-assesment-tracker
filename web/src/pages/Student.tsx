@@ -4,8 +4,8 @@ import { Icon } from "../components/Icon";
 import { BackButton, Badge, Loaded, PrintButton } from "../components/ui";
 import { EventsList, ProfileCard } from "../components/widgets";
 import { api } from "../lib/api";
-import { fmtDate, num } from "../lib/format";
-import { ModuleRatingsCard } from "./ModuleRatings";
+import { fmtDate, monthLabel, num } from "../lib/format";
+import { ModuleEval, ModuleRatingsCard } from "./ModuleRatings";
 
 export function StudentPage() {
   const { id } = useParams();
@@ -35,7 +35,7 @@ export function StudentPage() {
                     <Icon n="activity" />
                     All activities
                   </h2>
-                  <span className="badge">{m.tasks.length}</span>
+                  <span className="badge">{m.tasks.length + (m.module_ratings?.items.length || 0)}</span>
                 </div>
                 <div className="tablewrap">
                   <table>
@@ -71,6 +71,32 @@ export function StudentPage() {
                             )}
                           </td>
                           <td className="num">{t.score !== null ? `${num(t.score)}/${num(t.max_score)}` : "–"}</td>
+                        </tr>
+                      ))}
+                      {(m.module_ratings?.items || []).map((x: ModuleEval) => (
+                        <tr key={`me-${x.month}-${x.subject}`}>
+                          <td>
+                            Module evaluation · {x.subject}
+                            <div className="small muted">{monthLabel(x.month)}</div>
+                            {x.note && <div className="small muted">“{x.note}”</div>}
+                          </td>
+                          <td>
+                            <span className="badge b-class">Module evaluation</span>
+                          </td>
+                          <td>{x.rated_by_name}</td>
+                          <td>{fmtDate(x.due)}</td>
+                          <td>
+                            <Badge s="evaluated" />
+                            {x.late && (
+                              <>
+                                {" "}
+                                <span className="badge b-missed">late</span>
+                              </>
+                            )}
+                          </td>
+                          <td className="num">
+                            {x.total}/{x.max}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

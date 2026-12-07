@@ -946,6 +946,8 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(call("GET", f"/api/leaves/{l3['id']}/document", token=stu)[0], 404)  # none attached
 
     def test_module_ratings_from_the_timetable(self):
+        import calendar
+        module_end = lambda m: f"{m}-{calendar.monthrange(int(m[:4]), int(m[5:]))[1]:02d}"
         meta = call("GET", "/api/meta", token=self.head)[1]
         fb = next(x for x in meta["faculty_batches"] if x["faculty_id"] == call("GET", "/api/me", token=self.faculty)[1]["id"])
         bid, subject, fid = fb["batch_id"], fb["subject"], fb["faculty_id"]
@@ -964,31 +966,53 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(mod["can_rate"])
         self.assertGreaterEqual(mod["sessions"], 2)
         self.assertIn(fid, [f["id"] for f in mod["faculty"]])
+        self.assertEqual((mod["status"], mod["due"], mod["activity_on"]), ("overdue", module_end(pm), False))  # last month, nothing done
+        self.assertEqual([c["key"] for c in mr["criteria"]], ["engagement", "activity", "understanding"])
         a, b = mr["students"][0]["id"], mr["students"][1]["id"]
         url = f"/api/batches/{bid}/module-ratings"
-        ok = {"month": pm, "subject": subject, "ratings": [{"student_id": a, "score": 8, "note": "Strong"}, {"student_id": b, "score": "6"}]}
-        # who and what can't be rated
+        ok = {"month": pm, "subject": subject, "ratings": [{"student_id": a, "engagement": 5, "understanding": 4, "note": "Strong"},
+                                                            {"student_id": b, "engagement": "2", "understanding": 3}]}
+        # who and what can't be evaluated
         self.assertEqual(call("GET", f"{url}?month={pm}", token=self.student)[0], 404)
         self.assertEqual(call("POST", url, ok, token=self.student)[0], 403)
-        self.assertEqual(call("POST", url, dict(ok, ratings=[{"student_id": a, "score": 11}]), token=self.faculty)[0], 400)
-        self.assertEqual(call("POST", url, dict(ok, ratings=[{"student_id": a, "score": 7.5}]), token=self.faculty)[0], 400)
+        self.assertEqual(call("POST", url, ok, token=self.mentor)[0], 403)  # only the assigned faculty (or a head)
+        for bad in ({"engagement": 6, "understanding": 3}, {"engagement": 0, "understanding": 3},
+                    {"engagement": 2.5, "understanding": 3}, {"engagement": 4}):
+            self.assertEqual(call("POST", url, dict(ok, ratings=[dict(bad, student_id=a)]), token=self.faculty)[0], 400, bad)
         self.assertEqual(call("POST", url, dict(ok, subject="Underwater basket weaving"), token=self.faculty)[0], 400)
         self.assertEqual(call("POST", url, dict(ok, month="2999-01"), token=self.faculty)[0], 400)
         s, r = call("POST", url, ok, token=self.faculty)
         self.assertEqual((s, r["saved"]), (200, 2), r)
-        mod = next(x for x in call("GET", f"{url}?month={pm}", token=self.faculty)[1]["modules"] if x["subject"].lower() == subject.lower())
-        self.assertEqual((mod["rated"], mod["avg"], mod["ratings"][str(a)]["score"], mod["ratings"][str(a)]["note"]), (2, 7.0, 8, "Strong"))
+        get = lambda: next(x for x in call("GET", f"{url}?month={pm}", token=self.faculty)[1]["modules"] if x["subject"].lower() == subject.lower())
+        mod = get()
+        ra = mod["ratings"][str(a)]
+        self.assertEqual((mod["rated"], mod["avg_pct"], mod["late"], mod["status"]), (2, 70, 2, "overdue"))  # (90 + 50) / 2; entered after the month
+        self.assertEqual((ra["total"], ra["max"], ra["pct"], ra["note"], ra["late"]), (9, 10, 90, "Strong", True))
+        # the faculty turns on activity submission: it then needs a mark, and counts out of 15
+        self.assertEqual(call("POST", url + "/activity", {"month": pm, "subject": subject, "on": True}, token=self.mentor)[0], 403)
+        self.assertEqual(call("POST", url + "/activity", {"month": pm, "subject": subject, "on": True}, token=self.faculty)[0], 200)
+        mod = get()
+        self.assertEqual((mod["activity_on"], mod["rated"]), (True, 0))  # both now miss the activity mark
+        self.assertEqual(call("POST", url, ok, token=self.faculty)[0], 400)
+        ok["ratings"][0]["activity"] = 3
+        ok["ratings"][1]["activity"] = 1
+        self.assertEqual(call("POST", url, ok, token=self.faculty)[1]["saved"], 2)
+        mod = get()
+        self.assertEqual((mod["rated"], mod["ratings"][str(a)]["total"], mod["ratings"][str(a)]["max"], mod["ratings"][str(a)]["pct"]), (2, 12, 15, 80))
         # it reaches the student's profile and the batch report
         prof = call("GET", f"/api/students/{a}", token=self.head)[1]["module_ratings"]
-        self.assertIn((pm, subject, 8), [(x["month"], x["subject"], x["score"]) for x in prof["items"]])
+        item = next(x for x in prof["items"] if (x["month"], x["subject"]) == (pm, subject))
+        self.assertEqual((item["engagement"], item["activity"], item["understanding"], item["total"], item["max"], item["late"]), (5, 3, 4, 12, 15, True))
         ov = call("GET", f"/api/batches/{bid}/overview", token=self.head)[1]
         month = next(x for x in ov["modules_covered"] if x["month"] == pm)
         self.assertEqual(next(x for x in month["modules"] if x["subject"].lower() == subject.lower())["rated"], 2)
-        self.assertEqual(next(x for x in ov["students"] if x["id"] == a)["module_rating"], 8)
+        self.assertEqual(next(x for x in ov["students"] if x["id"] == a)["module_rating"], 80)
         todo = call("GET", "/api/module-ratings/todo", token=self.faculty)[1]
-        self.assertIn((bid, pm), [(x["batch_id"], x["month"]) for x in todo if x["subject"].lower() == subject.lower()])
-        # a blank score clears it
-        s, r = call("POST", url, dict(ok, ratings=[{"student_id": b, "score": ""}]), token=self.faculty)
+        mine = next(x for x in todo if (x["batch_id"], x["month"], x["subject"].lower()) == (bid, pm, subject.lower()))
+        self.assertEqual((mine["status"], mine["pending"]), ("overdue", mine["students"] - 2))
+        self.assertEqual(todo[0]["status"], "overdue")  # overdue ones come first
+        # all marks blank clears a student
+        s, r = call("POST", url, dict(ok, ratings=[{"student_id": b}]), token=self.faculty)
         self.assertEqual((s, r["cleared"]), (200, 1), r)
 
     def test_attendance_with_times(self):

@@ -4,7 +4,8 @@ import { Link, useParams } from "react-router-dom";
 import { Icon } from "../components/Icon";
 import { BackButton, Badge, Bar, EmptyState, Kpi, Loaded, StudentLink, Trend } from "../components/ui";
 import { api } from "../lib/api";
-import { batchTypeText, fmtDate, fmtDT, monthLabel, num, pct, ratingCls } from "../lib/format";
+import { batchTypeText, fmtDate, fmtDT, monthLabel, num, pct } from "../lib/format";
+import { pctCls, StatusBadge } from "./ModuleRatings";
 
 // Department overview (mentors, faculty, batches) and the overview report of one batch.
 
@@ -277,10 +278,10 @@ export function BatchOverviewPage() {
               <div className="card-h">
                 <h2>
                   <Icon n="cap" />
-                  Modules covered
+                  Modules covered and their evaluation
                 </h2>
                 <span className="spacer" />
-                <Link to={`/ratings/${b.id}`}>Module ratings →</Link>
+                <Link to={`/ratings/${b.id}`}>Module evaluation →</Link>
               </div>
               {r.modules_covered.length ? (
                 r.modules_covered.map((m: any) => (
@@ -294,8 +295,9 @@ export function BatchOverviewPage() {
                             <th>Taught by</th>
                             <th className="num">Classes</th>
                             <th>Dates</th>
-                            <th className="num">Rated</th>
-                            <th className="num">Average /10</th>
+                            <th>Evaluation</th>
+                            <th className="num">Evaluated</th>
+                            <th className="num">Average</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -307,10 +309,15 @@ export function BatchOverviewPage() {
                               <td>{x.faculty.map((f: any) => f.name).join(", ") || "–"}</td>
                               <td className="num">{x.sessions}</td>
                               <td className="small">{x.first === x.last ? fmtDate(x.first) : `${fmtDate(x.first)} – ${fmtDate(x.last)}`}</td>
+                              <td>
+                                <StatusBadge status={x.status} due={x.due} />
+                                {x.activity_on && <div className="small muted">with activity submission</div>}
+                              </td>
                               <td className={x.rated < x.students ? "num warn-text" : "num"}>
                                 {x.rated}/{x.students}
+                                {x.late > 0 && <div className="small muted">{x.late} late</div>}
                               </td>
-                              <td className={"num " + ratingCls(x.avg)}>{x.avg ?? "–"}</td>
+                              <td className={"num " + pctCls(x.avg_pct)}>{x.avg_pct == null ? "–" : x.avg_pct + "%"}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -391,7 +398,7 @@ export function BatchOverviewPage() {
                       <th className="num">Completion</th>
                       <th className="num">Missed</th>
                       <th className="num">Trend</th>
-                      <th className="num" title="Average of the faculty's module ratings">Module rating</th>
+                      <th className="num" title="Average of the student's module evaluations">Module evaluation</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -416,8 +423,8 @@ export function BatchOverviewPage() {
                           <td className="num">
                             <Trend t={s.trend} />
                           </td>
-                          <td className={"num " + ratingCls(s.module_rating)} title={s.module_rated ? `${s.module_rated} rating(s)` : undefined}>
-                            {s.module_rating ?? "–"}
+                          <td className={"num " + pctCls(s.module_rating)} title={s.module_rated ? `${s.module_rated} evaluation(s)` : undefined}>
+                            {s.module_rating == null ? "–" : s.module_rating + "%"}
                           </td>
                         </tr>
                       ))

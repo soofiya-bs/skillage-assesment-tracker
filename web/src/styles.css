@@ -627,8 +627,23 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .rate-mid { color: var(--warn, #b7791f); }
 .rate-lo { color: var(--danger); }
 .rate-table td { vertical-align: middle; }
-.rate-table td input:not(.rate-in) { min-width: 200px; }
+.rate-table td input:not(.rate-in) { min-width: 150px; }
 .rate-ro { padding: 10px 12px; border-radius: 10px; background: var(--blue-soft); font-size: 13px; }
 .sticky-actions { position: sticky; bottom: 0; background: var(--panel); padding-top: 10px; align-items: center; }
 .sticky-actions .small { margin-right: auto; }
 .rating-pill { display: inline-block; min-width: 34px; text-align: center; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--bg, #f4f6f9); }
+.marks { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.marks button { min-width: 26px; height: 28px; padding: 0; border: 0; border-radius: 0; background: var(--panel); font-weight: 600; color: var(--muted, #6b7280); box-shadow: none; }
+.marks button + button { border-left: 1px solid var(--line); }
+.marks button:hover:not(:disabled) { background: var(--teal-soft); }
+.marks button.on { color: #fff; }
+.marks button.m1 { background: var(--danger); }
+.marks button.m2 { background: #e0782f; }
+.marks button.m3 { background: var(--warn); }
+.marks button.m4 { background: #3a9f6b; }
+.marks button.m5 { background: var(--ok); }
+.marks button:disabled:not(.on) { opacity: .5; }
+.eval-crit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.crit-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; }
+.crit-chip.on { background: var(--teal-soft); border-color: transparent; font-weight: 600; }
+.crit-chip .muted { font-weight: 400; }

@@ -5,6 +5,7 @@ import csv
 import io
 from datetime import datetime, timedelta
 
+from . import module_scores
 from .db import get_settings, row, rows
 from .scoring import compute_all, leaderboard
 
@@ -257,11 +258,20 @@ def student_detail(conn, student_id):
 
 
 def module_ratings_info(conn, student_id):
-    """The marks out of 10 the faculty gave this student for each module covered, newest month first."""
-    recs = rows(conn, """SELECT r.month, r.subject, r.score, r.note, u.name rated_by_name, b.name batch_name
+    """This student's module evaluations (1-5 per criterion), newest month first, with the average percentage."""
+    recs = rows(conn, """SELECT r.month, r.subject, r.score, r.engagement, r.activity, r.understanding, r.note, r.rated_at,
+               u.name rated_by_name, b.name batch_name, COALESCE(me.activity_on, 0) activity_on
         FROM module_ratings r LEFT JOIN users u ON u.id = r.rated_by JOIN batches b ON b.id = r.batch_id
+        LEFT JOIN module_evals me ON me.batch_id = r.batch_id AND me.month = r.month AND me.subject = r.subject
         WHERE r.student_id = ? ORDER BY r.month DESC, r.subject""", (student_id,))
-    return {"items": recs, "avg": round(sum(r["score"] for r in recs) / len(recs), 1) if recs else None}
+    items = []
+    for r in recs:
+        x = module_scores.calc(r, bool(r["activity_on"]))
+        if x["complete"]:
+            items.append(dict(r, **x, activity_on=bool(r["activity_on"]), due=module_scores.month_end(r["month"]),
+                              late=r["rated_at"] > module_scores.due_at(r["month"])))
+    pcts = [x["pct"] for x in items]
+    return {"items": items, "avg_pct": round(sum(pcts) / len(pcts)) if pcts else None}
 
 
 # ---------------------------------------------------------------- 4. batch
