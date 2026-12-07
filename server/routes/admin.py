@@ -23,7 +23,7 @@ router = DbRouter(tags=["admin"])
 # ================================================================ admin
 @router.put("/api/settings")
 def put_settings(b: SettingsIn, ctx: Ctx = Depends(require_roles("admin", "academic_head"))):
-    allowed_keys = {"w_assignment", "w_class_activity", "w_timeliness", "w_absolute", "w_percentile",
+    allowed_keys = {"w_activity_hour", "w_modules", "w_assignment", "w_class_activity", "w_timeliness", "w_absolute", "w_percentile",
                     "min_closed_tasks", "min_completion", "at_risk_below", "institute_name",
                     "referral_reward", "ai_daily_limit",
                     "slots_offline", "slots_online", "referral_message"}

@@ -10,7 +10,12 @@ Scoring model (all weights live in the settings table and can be tuned):
                     Once an activity is evaluated, an absent student = 0.
   timeliness %      share of submitted assignments handed in before the deadline.
 
-  composite = weighted mean of the components that have data.
+  Activity hour = weighted mean of the three above that have data.
+  Modules %         average of the student's monthly module evaluations (engagement,
+                    activity submission when turned on, understanding; 1-5 each).
+
+  composite = w_activity_hour * Activity hour + w_modules * Modules
+              (re-normalised when a student has no data in one category yet).
 
 Fair comparison across batches
   Batches get different tasks of different difficulty, so raw composite is
@@ -32,8 +37,11 @@ import threading
 from datetime import datetime, timedelta
 from threading import Lock
 
-from . import db
+from . import db, module_scores
 from .db import get_settings, rows
+
+# bumped whenever the metrics change shape, so scores saved by an older release are recalculated
+SCORING_VERSION = "2"
 
 # Scores are computed per batch and cached per batch. A batch is recomputed only when its
 # signature changes: its change counter (bumped by database triggers on tasks, submissions,
@@ -68,7 +76,7 @@ def _signatures(conn):
     due = {r["batch_id"]: r["n"] for r in rows(
         conn, "SELECT batch_id, COUNT(*) n FROM tasks WHERE due_date IS NOT NULL AND due_date < ? GROUP BY batch_id", (now,))}
     g = ver.get(0, 0)
-    return {r["id"]: f"{ver.get(r['id'], 0)}:{g}:{due.get(r['id'], 0)}:{now[:10]}"
+    return {r["id"]: f"v{SCORING_VERSION}:{ver.get(r['id'], 0)}:{g}:{due.get(r['id'], 0)}:{now[:10]}"
             for r in rows(conn, "SELECT id FROM batches")}
 
 
@@ -168,7 +176,7 @@ def _compute_batch(conn, batch_id, st):
 
     m = {}
     for s in students:
-        m[s["id"]] = dict(s, _a=[], _c=[], _recent=[], _older=[], _cat={},
+        m[s["id"]] = dict(s, _a=[], _c=[], _m=[], _recent=[], _older=[], _cat={},
                           assignments_due=0, submitted=0, on_time=0,
                           missed=0, awaiting_evaluation=0, open_tasks=0,
                           class_activities=0, absent=0)
@@ -207,19 +215,34 @@ def _compute_batch(conn, batch_id, st):
             cat = r["category"] or "General"
             s["_cat"].setdefault(cat, []).append((counted, r["weight"]))
 
+    # Modules: each complete module evaluation as a percentage
+    for r in rows(conn, """SELECT r.student_id, r.score, r.engagement, r.activity, r.understanding,
+                                  COALESCE(me.activity_on, 0) activity_on FROM module_ratings r
+                           LEFT JOIN module_evals me ON me.batch_id = r.batch_id AND me.month = r.month AND me.subject = r.subject
+                           WHERE r.batch_id = ?""", (batch_id,)):
+        s = m.get(r["student_id"])
+        x = module_scores.calc(r, bool(r["activity_on"])) if s is not None else None
+        if x and x["complete"]:
+            s["_m"].append(x["pct"])
+
     wa, wc, wt = st["w_assignment"], st["w_class_activity"], st["w_timeliness"]
+    wh, wm = st.get("w_activity_hour", 0.5), st.get("w_modules", 0.5)
     for s in m.values():
         a = _wavg(s["_a"])
         c = _wavg(s["_c"])
         t = (100.0 * s["on_time"] / s["submitted"]) if s["submitted"] else None
         comps = [(v, w) for v, w in ((a, wa), (c, wc), (t, wt)) if v is not None]
-        comp = _wavg(comps) if comps else None
+        hour = _wavg(comps) if comps else None
+        mods = (sum(s["_m"]) / len(s["_m"])) if s["_m"] else None
+        cat = [(v, w) for v, w in ((hour, wh), (mods, wm)) if v is not None]
+        comp = _wavg(cat) if cat else None
         completion = (s["submitted"] / s["assignments_due"]) if s["assignments_due"] else None
-        evaluated = len(s["_a"]) + len(s["_c"])
+        evaluated = len(s["_a"]) + len(s["_c"]) + len(s["_m"])
         recent, older = _wavg(s["_recent"]), _wavg(s["_older"])
         cats = {k: round(_wavg(v), 1) for k, v in s["_cat"].items()}
         s.update(
             assignment_pct=_r(a), class_activity_pct=_r(c), timeliness_pct=_r(t),
+            activity_hour_pct=_r(hour), module_pct=_r(mods), module_evals=len(s["_m"]),
             composite=_r(comp),
             completion_pct=_r(completion * 100 if completion is not None else None),
             evaluated_tasks=evaluated,
@@ -231,7 +254,7 @@ def _compute_batch(conn, batch_id, st):
             weaknesses=[k for k, v in sorted(cats.items(), key=lambda x: x[1])[:2] if v < 60],
             band=band(comp, st["at_risk_below"]),
         )
-        for k in ("_a", "_c", "_recent", "_older", "_cat"):
+        for k in ("_a", "_c", "_m", "_recent", "_older", "_cat"):
             s.pop(k)
 
     # Percentile inside batch, then normalized score for cross-batch ranking.
@@ -300,7 +323,7 @@ def leaderboard(conn, scope="skillage", scope_id=None, mode=None, limit=10,
     for i, s in enumerate(out[: int(limit)], 1):
         res.append(dict(position=i, score=s[by], **{k: s[k] for k in (
             "id", "name", "roll_no", "batch_id", "batch_name", "mode", "department_id",
-            "department_name", "composite", "normalized", "assignment_pct",
+            "department_name", "composite", "normalized", "activity_hour_pct", "module_pct", "assignment_pct",
             "class_activity_pct", "timeliness_pct", "evaluated_tasks", "trend")}))
     return res
 
@@ -334,6 +357,6 @@ def best_students(conn, allowed_batches=None):
 
 def _brief(s, by):
     out = {k: s[k] for k in ("id", "name", "roll_no", "batch_name", "department_name",
-                             "mode", "composite", "normalized")}
+                             "mode", "composite", "normalized", "activity_hour_pct", "module_pct")}
     out["score"] = s[by]
     return out

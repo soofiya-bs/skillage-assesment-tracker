@@ -174,7 +174,8 @@ def faculty_report(conn, allowed, dept_ids=()):
 
 # ---------------------------------------------------------------- 3. student
 STUDENT_COLS = ("id", "name", "roll_no", "batch_name", "mode", "department_name", "composite",
-                "normalized", "assignment_pct", "class_activity_pct", "timeliness_pct",
+                "normalized", "activity_hour_pct", "module_pct", "module_evals",
+                "assignment_pct", "class_activity_pct", "timeliness_pct",
                 "completion_pct", "evaluated_tasks", "missed", "awaiting_evaluation",
                 "open_tasks", "batch_rank", "department_rank", "overall_rank", "band",
                 "trend", "eligible")
@@ -296,6 +297,8 @@ def batch_report(conn, allowed):
         weeks = _weeks_since(b["start_date"])
         out.append(dict(
             b, students=len(ss), avg_score=_avg([s["composite"] for s in ss]),
+            avg_activity_hour=_avg([s["activity_hour_pct"] for s in ss]),
+            avg_modules=_avg([s["module_pct"] for s in ss]),
             avg_assignment=_avg([s["assignment_pct"] for s in ss]),
             avg_class_activity=_avg([s["class_activity_pct"] for s in ss]),
             activities_total=t.get("total", 0) or 0, assignments=t.get("assignments", 0) or 0,

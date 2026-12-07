@@ -1003,10 +1003,19 @@ class ApiTest(unittest.TestCase):
         prof = call("GET", f"/api/students/{a}", token=self.head)[1]["module_ratings"]
         item = next(x for x in prof["items"] if (x["month"], x["subject"]) == (pm, subject))
         self.assertEqual((item["engagement"], item["activity"], item["understanding"], item["total"], item["max"], item["late"]), (5, 3, 4, 12, 15, True))
+        # the overall score (and so the rank) blends Activity hour and Modules, 50/50 by default
+        d = call("GET", f"/api/students/{a}", token=self.head)[1]
+        self.assertEqual((d["module_pct"], d["module_evals"]), (80.0, 1))
+        self.assertIsNotNone(d["activity_hour_pct"])
+        self.assertAlmostEqual(d["composite"], (d["activity_hour_pct"] + 80) / 2, delta=0.11)
+        s, st = call("PUT", "/api/settings", {"w_activity_hour": 1, "w_modules": 0}, token=self.head)
+        self.assertEqual(s, 200, st)
+        self.assertAlmostEqual(call("GET", f"/api/students/{a}", token=self.head)[1]["composite"], d["activity_hour_pct"], delta=0.11)
+        call("PUT", "/api/settings", {"w_activity_hour": 0.5, "w_modules": 0.5}, token=self.head)
         ov = call("GET", f"/api/batches/{bid}/overview", token=self.head)[1]
         month = next(x for x in ov["modules_covered"] if x["month"] == pm)
         self.assertEqual(next(x for x in month["modules"] if x["subject"].lower() == subject.lower())["rated"], 2)
-        self.assertEqual(next(x for x in ov["students"] if x["id"] == a)["module_rating"], 80)
+        self.assertEqual(next(x for x in ov["students"] if x["id"] == a)["module_pct"], 80)
         todo = call("GET", "/api/module-ratings/todo", token=self.faculty)[1]
         mine = next(x for x in todo if (x["batch_id"], x["month"], x["subject"].lower()) == (bid, pm, subject.lower()))
         self.assertEqual((mine["status"], mine["pending"]), ("overdue", mine["students"] - 2))

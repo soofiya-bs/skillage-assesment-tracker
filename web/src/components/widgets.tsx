@@ -121,9 +121,8 @@ export function LbTable({ list, showDept = true, collapse = 0 }: { list: any[]; 
               <th>Batch</th>
               {showDept && <th>Department</th>}
               <th className="num">Score</th>
-              <th className="num">Assign.</th>
-              <th className="num">Class act.</th>
-              <th className="num">On time</th>
+              <th className="num" title="Assignments, class activities and timeliness">Activity hour</th>
+              <th className="num" title="Monthly module evaluations">Modules</th>
               <th className="num">Trend</th>
             </tr>
           </thead>
@@ -144,9 +143,8 @@ export function LbTable({ list, showDept = true, collapse = 0 }: { list: any[]; 
                 <td className="num">
                   <b>{num(s.score)}</b>
                 </td>
-                <td className="num">{pct(s.assignment_pct)}</td>
-                <td className="num">{pct(s.class_activity_pct)}</td>
-                <td className="num">{pct(s.timeliness_pct)}</td>
+                <td className="num">{pct(s.activity_hour_pct)}</td>
+                <td className="num">{pct(s.module_pct)}</td>
                 <td className="num">
                   <Trend t={s.trend} />
                 </td>
@@ -284,7 +282,25 @@ export function ProfileCard({ m }: { m: any }) {
       </div>
       <div className="grid g2" style={{ marginTop: 16 }}>
         <div>
-          <h3>Score components</h3>
+          <h3>Score by category</h3>
+          <div className="barrow">
+            <span>
+              <b>Activity hour</b>
+            </span>
+            <Bar v={m.activity_hour_pct} />
+            <b>{pct(m.activity_hour_pct)}</b>
+          </div>
+          <div className="barrow">
+            <span>
+              <b>Modules</b>
+            </span>
+            <Bar v={m.module_pct} c="green" />
+            <b>{pct(m.module_pct)}</b>
+          </div>
+          <div className="small muted mb">
+            The overall score blends both; modules evaluated: {m.module_evals ?? 0}.
+          </div>
+          <h3>Activity hour</h3>
           <div className="barrow">
             <span>Assignments</span>
             <Bar v={m.assignment_pct} />

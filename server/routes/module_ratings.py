@@ -156,19 +156,6 @@ def month_summary(c, bid, month, user=None, students=None):
     return out
 
 
-def student_avgs(c, bid):
-    """student id -> (average percentage over all their module evaluations in this batch, how many)"""
-    flags = {}
-    acc = {}
-    for r in rows(c, "SELECT * FROM module_ratings WHERE batch_id = ?", (bid,)):
-        if r["month"] not in flags:
-            flags[r["month"]] = activity_flags(c, bid, r["month"])
-        x = calc(r, flags[r["month"]].get(r["subject"].lower(), False))
-        if x["complete"]:
-            acc.setdefault(r["student_id"], []).append(x["pct"])
-    return {sid: (round(sum(v) / len(v)), len(v)) for sid, v in acc.items()}
-
-
 def _module(c, bid, month, subject):
     name = (subject or "").strip().lower()
     m = next((m for m in covered(c, bid, month) if m["subject"].lower() == name), None)

@@ -129,13 +129,22 @@ The scoring code is in `server/scoring.py`. All weights are editable in **Settin
 - **Referral share message:** the WhatsApp text; `{code}` and `{institute}` are filled in.
 - **Voice assistant examples:** built from each person's own batches, departments, faculty, mentors and best student.
 
+The evaluation has **two categories**, and every score and rank is calculated from both:
+
+| Category | Default weight | What it is |
+|---|---|---|
+| **Activity hour** | 0.5 | The day-to-day work: assignments, class activities and timeliness (below). |
+| **Modules** | 0.5 | The average of the student's monthly module evaluations (engagement, activity submission when turned on, understanding; see [Module evaluation](#6-timetable-meetings-and-announcements)). Only complete evaluations count. |
+
+Inside **Activity hour**:
+
 | Component | Default weight | Rule |
 |---|---|---|
 | Assignments % | 0.45 | Weighted average of evaluated assignments. A missed deadline counts as 0. **Work that is submitted but not yet evaluated is not counted**, so a student is never penalised for a faculty member's delay. |
 | Class activities % | 0.40 | Weighted average of in-class evaluations. Absent counts as 0. |
 | Timeliness % | 0.15 | Share of submissions handed in before the deadline. |
 
-**Composite score** is the weighted mean of these components. It ranks students **within a batch**.
+**Composite score** = 0.5 × Activity hour + 0.5 × Modules. If a student has no module evaluations yet (or no activity-hour work), the other category counts on its own. It ranks students **within a batch**. The profile, the batch report, the student report and Best students show both categories.
 
 **Fairness across batches.** Batches get different tasks of different difficulty, so for department and Skillage rankings the app uses:
 
@@ -145,7 +154,7 @@ normalized = 0.70 × composite + 0.30 × percentile inside own batch
 
 This way, topping a tough batch isn't buried under an easy one.
 
-**Eligibility.** A student needs at least 3 evaluated activities and at least 60% assignment completion before they can hold a title. This stops one 10/10 from winning.
+**Eligibility.** A student needs at least 3 evaluated activities (module evaluations count too) and at least 60% assignment completion before they can hold a title. This stops one 10/10 from winning.
 
 **Tie-breakers** are applied in this order: class activity %, then timeliness, then name.
 

@@ -430,6 +430,8 @@ CREATE OR REPLACE TRIGGER bs_users AFTER UPDATE ON users FOR EACH ROW EXECUTE FU
 CREATE OR REPLACE TRIGGER bs_batches AFTER UPDATE ON batches FOR EACH ROW EXECUTE FUNCTION sk_tr_batches();
 CREATE OR REPLACE TRIGGER bs_departments AFTER UPDATE ON departments FOR EACH ROW EXECUTE FUNCTION sk_tr_departments();
 CREATE OR REPLACE TRIGGER bs_settings AFTER INSERT OR UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION sk_tr_settings();
+CREATE OR REPLACE TRIGGER bs_module_ratings AFTER INSERT OR UPDATE OR DELETE ON module_ratings FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
+CREATE OR REPLACE TRIGGER bs_module_evals AFTER INSERT OR UPDATE OR DELETE ON module_evals FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
 CREATE INDEX IF NOT EXISTS ix_users_email_lower ON users(lower(email));
 
 -- a shared "data changed" counter, so the score cache refreshes on every server instance
@@ -795,6 +797,18 @@ CREATE TRIGGER IF NOT EXISTS bs_settings_i AFTER INSERT ON settings BEGIN
   INSERT INTO batch_state(batch_id, version) VALUES (0, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
 CREATE TRIGGER IF NOT EXISTS bs_settings_u AFTER UPDATE ON settings BEGIN
   INSERT INTO batch_state(batch_id, version) VALUES (0, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_mr_i AFTER INSERT ON module_ratings BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_mr_u AFTER UPDATE ON module_ratings BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_mr_d AFTER DELETE ON module_ratings BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_me_i AFTER INSERT ON module_evals BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_me_u AFTER UPDATE ON module_evals BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
+CREATE TRIGGER IF NOT EXISTS bs_me_d AFTER DELETE ON module_evals BEGIN
+  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
 
 -- ---------------------------------------------------------------------
 -- Live view: one row per (task x enrolled student). All reports read from
@@ -838,7 +852,11 @@ LEFT JOIN submissions s ON s.task_id = t.id AND s.student_id = e.student_id;
 """
 
 DEFAULT_SETTINGS = {
-    # Composite score weights (re-normalised if a component has no data).
+    # The overall score blends two categories (re-normalised if a student has no data in one):
+    # Activity hour (assignments, class activities, timeliness) and Modules (monthly module evaluations).
+    "w_activity_hour": "0.5",
+    "w_modules": "0.5",
+    # Weights inside Activity hour (re-normalised if a component has no data).
     "w_assignment": "0.45",
     "w_class_activity": "0.40",
     "w_timeliness": "0.15",

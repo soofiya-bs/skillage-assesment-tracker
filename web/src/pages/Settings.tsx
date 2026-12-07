@@ -65,6 +65,18 @@ export function SettingsPage() {
               });
             }}
           >
+            <h3>Categories (the overall score and every rank)</h3>
+            <div className="form-grid">
+              <div className="field">
+                <label>Activity hour</label>
+                <input name="w_activity_hour" type="number" step="0.05" min="0" defaultValue={s.w_activity_hour ?? 0.5} />
+              </div>
+              <div className="field">
+                <label>Modules (monthly module evaluation)</label>
+                <input name="w_modules" type="number" step="0.05" min="0" defaultValue={s.w_modules ?? 0.5} />
+              </div>
+            </div>
+            <h3>Inside Activity hour</h3>
             <div className="form-grid">
               <div className="field">
                 <label>Assignments</label>

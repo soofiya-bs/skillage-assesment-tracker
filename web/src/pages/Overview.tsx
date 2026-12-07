@@ -223,6 +223,8 @@ export function BatchOverviewPage() {
                   </div>
                 ))}
                 <div className="small muted" style={{ marginTop: 6 }}>
+                  Activity hour avg {pct(b.avg_activity_hour)} · modules avg {pct(b.avg_modules)}
+                  <br />
                   Assignments avg {pct(b.avg_assignment)} · class activities avg {pct(b.avg_class_activity)}
                 </div>
               </div>
@@ -393,12 +395,13 @@ export function BatchOverviewPage() {
                       <th>Student</th>
                       <th className="num">Score</th>
                       <th>Band</th>
+                      <th className="num" title="Assignments, class activities and timeliness">Activity hour</th>
+                      <th className="num" title="Average of the student's module evaluations">Modules</th>
                       <th className="num">Assignments</th>
                       <th className="num">Class activities</th>
                       <th className="num">Completion</th>
                       <th className="num">Missed</th>
                       <th className="num">Trend</th>
-                      <th className="num" title="Average of the student's module evaluations">Module evaluation</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -416,6 +419,10 @@ export function BatchOverviewPage() {
                           <td>
                             <Badge s={s.band} txt={(BANDS.find(([k]) => k === s.band) || [])[1]} />
                           </td>
+                          <td className="num">{pct(s.activity_hour_pct)}</td>
+                          <td className={"num " + pctCls(s.module_pct)} title={s.module_evals ? `${s.module_evals} module evaluation(s)` : undefined}>
+                            {pct(s.module_pct)}
+                          </td>
                           <td className="num">{pct(s.assignment_pct)}</td>
                           <td className="num">{pct(s.class_activity_pct)}</td>
                           <td className="num">{pct(s.completion_pct)}</td>
@@ -423,14 +430,11 @@ export function BatchOverviewPage() {
                           <td className="num">
                             <Trend t={s.trend} />
                           </td>
-                          <td className={"num " + pctCls(s.module_rating)} title={s.module_rated ? `${s.module_rated} evaluation(s)` : undefined}>
-                            {s.module_rating == null ? "–" : s.module_rating + "%"}
-                          </td>
                         </tr>
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={10}>
+                        <td colSpan={11}>
                           <EmptyState msg={r.students.length ? "Nothing matches." : "No students in this batch yet."} ic="users" />
                         </td>
                       </tr>

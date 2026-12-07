@@ -97,9 +97,6 @@ def batch_overview(bid: int, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES)
     roster = [{"id": s["id"]} for s in students]
     covered = [{"month": m, "modules": mods} for m in module_ratings._prev_months(3)
                if (mods := module_ratings.month_summary(c, bid, m, None, roster))]
-    avgs = module_ratings.student_avgs(c, bid)
-    for s in students:
-        s["module_rating"], s["module_rated"] = avgs.get(s["id"], (None, 0))
     return {"modules_covered": covered, "batch": b, "mentor": mentor, "subjects": subjects, "teachers": teachers, "bands": bands,
             "students": students, "tasks": tasks, "upcoming": upcoming[:30],
             "can_see_department": u["role"] in auth.VIEW_ALL_ROLES or (u["role"] == "dept_head" and u["department_id"] == b["department_id"])}

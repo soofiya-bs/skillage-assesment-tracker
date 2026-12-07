@@ -6,6 +6,16 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 15:12 · Evaluation in two categories: Activity hour and Modules
+- Scores and every rank (batch, department, institute, online / offline, best students) are now calculated from
+  two categories: **Activity hour** (assignments, class activities and timeliness, as before) and **Modules**
+  (the student's average monthly module evaluation). By default they count equally; the weights are in
+  **Settings**. A student with no module evaluations yet is scored on Activity hour alone.
+- The student profile, batch report, student report, batch report list and Best students show both categories.
+- Module evaluations count towards the minimum number of evaluated activities for a title.
+- New settings `w_activity_hour` and `w_modules`. Saved scores from the previous release are recalculated
+  automatically.
+
 ### 15:01 · Module evaluation with three criteria and a monthly deadline
 - Module ratings became **module evaluations**: each student gets 1–5 on engagement in class, activity
   submission and overall understanding of the topic (total out of 15). Activity submission counts only when the

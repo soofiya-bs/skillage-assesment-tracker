@@ -258,6 +258,8 @@ class AskIn(Body):
 
 
 class SettingsIn(Body):
+    w_activity_hour: Any = None
+    w_modules: Any = None
     w_assignment: Any = None
     w_class_activity: Any = None
     w_timeliness: Any = None
