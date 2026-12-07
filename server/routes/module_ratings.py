@@ -17,7 +17,7 @@ from ..db import row, rows
 from ..module_scores import CRITERIA, calc, due_at, month_end, score10
 from ..schemas import ModuleActivityIn, ModuleRatingsIn
 from .attendance import now_ist
-from .common import ApiError, Ctx, DbRouter, Depends, require, signed_in
+from .common import ApiError, Ctx, DbRouter, Depends, _int, require, signed_in
 
 router = DbRouter(tags=["module evaluation"])
 
@@ -263,6 +263,49 @@ def set_activity_criterion(bid: int, body: ModuleActivityIn, ctx: Ctx = Depends(
             c.execute("UPDATE module_ratings SET score = ? WHERE id = ?", (score10(x["total"], x["max"]), r["id"]))
     c.commit()
     return {"ok": True, "activity_on": bool(on)}
+
+
+def _assigned(user, module, taught):
+    """Whether this person is the faculty assigned to the module (taught it, or teaches it in the batch)."""
+    return any(f["id"] == user["id"] for f in module["faculty"]) or (module["batch_id"], module["subject"].lower()) in taught
+
+
+@router.get("/api/module-evaluations")
+def list_module_evaluations(ctx: Ctx = Depends(signed_in)):
+    """Module evaluations across the batches this person can see, for the Tasks & Evaluation page.
+    ?batch_id= &month=YYYY-MM (default: the last three months) &status=open|overdue|complete|todo &mine=1"""
+    c, u = ctx.conn, ctx.user
+    if u["role"] not in auth.REPORT_ROLES:
+        return []
+    bids = set(auth.visible_batch_ids(c, u))
+    if u["role"] in RATERS:  # plus the batches they taught a class in
+        bids |= {r["batch_id"] for r in rows(c, """SELECT DISTINCT batch_id FROM events WHERE host_id = ? AND kind = 'class'
+                                                   AND batch_id IS NOT NULL""", (u["id"],))}
+    want = _int(ctx.q("batch_id"))
+    if want:
+        bids &= {want}
+    months = [_month(ctx.q("month"))] if ctx.q("month") else _prev_months(3)
+    status, mine = ctx.q("status") or "", ctx.q("mine") == "1"
+    taught = {(r["batch_id"], r["s"]) for r in rows(c, "SELECT batch_id, LOWER(subject) s FROM faculty_batches WHERE faculty_id = ?",
+                                                    (u["id"],))}
+    out = []
+    for bid in sorted(bids):
+        b = row(c, "SELECT id, name FROM batches WHERE id = ?", (bid,))
+        if not b:
+            continue
+        students = _students(c, bid)
+        for month in months:
+            for m in month_summary(c, bid, month, u, students):
+                m = dict(m, batch_id=bid, batch_name=b["name"], month=month)
+                m["mine"] = _assigned(u, m, taught)
+                if mine and not m["mine"]:
+                    continue
+                if status == "todo" and m["status"] == "complete" or status in ("open", "overdue", "complete") and m["status"] != status:
+                    continue
+                out.append(m)
+    order = {"overdue": 0, "open": 1, "complete": 2}
+    out.sort(key=lambda x: (order[x["status"]], -int(x["month"].replace("-", "")), x["batch_name"], x["subject"]))
+    return out
 
 
 @router.get("/api/module-ratings/todo")

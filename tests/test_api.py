@@ -1020,6 +1020,14 @@ class ApiTest(unittest.TestCase):
         mine = next(x for x in todo if (x["batch_id"], x["month"], x["subject"].lower()) == (bid, pm, subject.lower()))
         self.assertEqual((mine["status"], mine["pending"]), ("overdue", mine["students"] - 2))
         self.assertEqual(todo[0]["status"], "overdue")  # overdue ones come first
+        # the Modules view of Tasks & Evaluation lists it, with filters
+        lst = call("GET", f"/api/module-evaluations?batch_id={bid}&month={pm}", token=self.faculty)[1]
+        it = next(x for x in lst if x["subject"].lower() == subject.lower())
+        self.assertEqual((it["mine"], it["can_rate"], it["rated"], it["status"]), (True, True, 2, "overdue"))
+        self.assertIn(it["subject"], [x["subject"] for x in call("GET", "/api/module-evaluations?status=overdue&mine=1", token=self.faculty)[1]])
+        self.assertNotIn(it["subject"], [x["subject"] for x in call("GET", f"/api/module-evaluations?batch_id={bid}&month={pm}&status=complete",
+                                                                     token=self.faculty)[1]])
+        self.assertEqual(call("GET", "/api/module-evaluations", token=self.student)[1], [])
         # all marks blank clears a student
         s, r = call("POST", url, dict(ok, ratings=[{"student_id": b}]), token=self.faculty)
         self.assertEqual((s, r["cleared"]), (200, 1), r)

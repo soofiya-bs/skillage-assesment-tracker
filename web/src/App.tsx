@@ -51,7 +51,6 @@ const NAV: NavItem[] = [
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
   ["attendance", "Attendance", "check", seesAttendance],
   ["leaves", "Leave requests", "calendar", seesLeaves],
-  ["ratings", "Module evaluation", "cap", (a) => a.isStaff || a.isOps],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
   ["schedule", "Timetable & Meetings", "calendar", (a) => !a.isSales],
   ["announcements", "Announcements", "megaphone", () => true],
@@ -94,7 +93,7 @@ function Shell() {
   const extra = { myModules: myMods.data?.length || 0 };
   // a batch report sits under the page each role reaches it from
   const batchHome = s.user.role === "dept_head" ? "my-department" : s.user.role === "mentor" ? "my-batches" : s.isOps ? "departments" : "reports";
-  const active = page === "batch" ? batchHome : page === "department" && s.user.role === "dept_head" ? "my-department" : page === "task" ? "tasks" : page === "student" ? (s.isStaff || s.isOps ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
+  const active = page === "batch" ? batchHome : page === "department" && s.user.role === "dept_head" ? "my-department" : page === "task" || page === "ratings" ? "tasks" : page === "student" ? (s.isStaff || s.isOps ? "reports" : "dashboard") : page === "refer" && !s.isSales ? "dashboard" : page;
   useEffect(() => {
     const n = NAV.find((x) => x[0] === active);
     document.title = (n ? n[1] + " · " : "") + s.institute;

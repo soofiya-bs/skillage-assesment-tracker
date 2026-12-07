@@ -6,6 +6,13 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 15:27 · Module evaluation moved into Tasks & Evaluation
+- The separate **Module evaluation** menu item is gone. **Tasks & Evaluation** now has two categories at the
+  top: **Activity hour** (tasks and class activities, as before) and **Modules**, with a count of evaluations
+  still to complete.
+- The Modules view lists every module evaluation you can see, filtered by batch, month, status (to complete,
+  overdue, due this month, complete) and "Only mine". Old links to the module evaluation page open it.
+
 ### 15:12 · Evaluation in two categories: Activity hour and Modules
 - Scores and every rank (batch, department, institute, online / offline, best students) are now calculated from
   two categories: **Activity hour** (assignments, class activities and timeliness, as before) and **Modules**

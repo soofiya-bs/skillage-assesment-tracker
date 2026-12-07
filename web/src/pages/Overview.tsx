@@ -283,7 +283,7 @@ export function BatchOverviewPage() {
                   Modules covered and their evaluation
                 </h2>
                 <span className="spacer" />
-                <Link to={`/ratings/${b.id}`}>Module evaluation →</Link>
+                <Link to={`/tasks?category=modules&batch_id=${b.id}`}>Module evaluations →</Link>
               </div>
               {r.modules_covered.length ? (
                 r.modules_covered.map((m: any) => (

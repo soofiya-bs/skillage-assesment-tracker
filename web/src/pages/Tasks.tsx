@@ -8,6 +8,7 @@ import { Badge, BusyButton, EmptyState, Loaded, ScrollBox, StudentLink, useBusy 
 import { api, del, formData, post, put } from "../lib/api";
 import { cls, fmtDate, fmtDT, num } from "../lib/format";
 import { BatchOptions } from "./manageModals";
+import { ModuleEvaluationsPanel } from "./ModuleRatings";
 
 export function Tasks() {
   const { user } = useSession();
@@ -73,6 +74,10 @@ function StaffTasks() {
     setQs(n);
   };
   const fac = user.role === "faculty";
+  const modules = qs.get("category") === "modules";
+  const todo = useQuery({ queryKey: ["module-ratings-todo"], queryFn: () => api<any[]>("/api/module-ratings/todo"), enabled: user.role !== "operations" });
+  const modsWaiting = (todo.data || []).filter((t) => t.status !== "complete").length;
+  const keepBatch: Record<string, string> = qs.get("batch_id") ? { batch_id: qs.get("batch_id")! } : {};
   const list = q.data ? q.data.pages.flatMap((p) => p.slice(0, 100)) : [];
   const pages = q.data?.pages.length || 0;
   return (
@@ -91,14 +96,26 @@ function StaffTasks() {
             Assignments are submitted by students; class activities are scored in class. Either can be evaluated per student or per group.
           </div>
         </div>
-        {user.role !== "operations" && (
+        {user.role !== "operations" && !modules && (
           <button className="primary" onClick={() => open((close) => <NewTaskModal close={close} />)}>
             <Icon n="plus" />
             New task / activity
           </button>
         )}
       </div>
-      <div className="card mb">
+      <div className="seg mb" role="tablist" aria-label="Category">
+        <button role="tab" aria-selected={!modules} className={cls(!modules && "on")} onClick={() => setQs(keepBatch)}>
+          <Icon n="tasks" />
+          Activity hour
+        </button>
+        <button role="tab" aria-selected={modules} className={cls(modules && "on")} onClick={() => setQs({ category: "modules", ...keepBatch })}>
+          <Icon n="cap" />
+          Modules
+          {modsWaiting > 0 && <b className="nav-badge">{modsWaiting}</b>}
+        </button>
+      </div>
+      {modules && <ModuleEvaluationsPanel />}
+      <div className="card mb" hidden={modules}>
         <div className="filters">
           <select value={qs.get("batch_id") || ""} onChange={(e) => apply("batch_id", e.target.value)}>
             <BatchOptions meta={meta} all />
@@ -118,7 +135,7 @@ function StaffTasks() {
           </span>
         </div>
       </div>
-      <Loaded q={q}>
+      {!modules && <Loaded q={q}>
         {() => (
           <div className="card">
             <ScrollBox
@@ -164,7 +181,7 @@ function StaffTasks() {
             </ScrollBox>
           </div>
         )}
-      </Loaded>
+      </Loaded>}
     </>
   );
 }
