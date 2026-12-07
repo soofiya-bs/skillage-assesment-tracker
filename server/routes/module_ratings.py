@@ -64,7 +64,8 @@ def _prev_months(n):
 def batch_subjects(c, bid):
     """The batch's subjects (lower-case name -> name): its subject list and what its teachers teach."""
     names = [r["subject"] for r in rows(c, "SELECT subject FROM batch_subjects WHERE batch_id = ?", (bid,))]
-    names += [r["subject"] for r in rows(c, "SELECT DISTINCT subject FROM faculty_batches WHERE batch_id = ?", (bid,))]
+    names += [r["subject"] for r in rows(c, """SELECT DISTINCT fb.subject FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
+                                               WHERE fb.batch_id = ? AND u.active = 1""", (bid,))]
     return {n.strip().lower(): n.strip() for n in names if n and n.strip()}
 
 
@@ -107,7 +108,7 @@ def can_manage_modules(c, user, b):
 def covered(c, bid, month):
     """The modules a batch covered in a month: classes already held, grouped by module, with who taught them."""
     subjects = batch_subjects(c, bid)
-    evs = rows(c, """SELECT e.title, e.subject, e.start_at, e.host_id, u.name host_name FROM events e
+    evs = rows(c, """SELECT e.title, e.subject, e.start_at, e.host_id, u.name host_name, u.active host_active FROM events e
                      LEFT JOIN users u ON u.id = e.host_id
                      WHERE e.batch_id = ? AND e.kind = 'class' AND e.start_at >= ? AND e.start_at < ? AND e.start_at <= ?
                      ORDER BY e.start_at""", (bid, f"{month}-01", f"{_next_month(month)}-01", _now()))
@@ -119,7 +120,7 @@ def covered(c, bid, month):
         m = out.setdefault(name.lower(), {"subject": name, "sessions": 0, "first": e["start_at"][:10], "last": None, "faculty": {}})
         m["sessions"] += 1
         m["last"] = e["start_at"][:10]
-        if e["host_id"]:
+        if e["host_id"] and e["host_active"]:  # a deactivated account no longer counts as the module's faculty
             m["faculty"][e["host_id"]] = e["host_name"]
     for m in out.values():
         m["faculty"] = [{"id": k, "name": v} for k, v in m["faculty"].items()]
@@ -342,12 +343,12 @@ def _visible_bids(c, u):
 def module_teachers(c, b, subject):
     """The faculty assigned to a module in a batch: its teachers there, else whoever manages it in the department."""
     t = rows(c, """SELECT u.id, u.name FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
-                   WHERE fb.batch_id = ? AND LOWER(fb.subject) = LOWER(?) ORDER BY u.name""", (b["id"], subject))
+                   WHERE fb.batch_id = ? AND LOWER(fb.subject) = LOWER(?) AND u.active = 1 ORDER BY u.name""", (b["id"], subject))
     if t:
         return t
     return rows(c, """SELECT u.id, u.name FROM department_modules dm JOIN module_faculty mf ON mf.module_id = dm.id
                       JOIN users u ON u.id = mf.faculty_id
-                      WHERE dm.department_id = ? AND LOWER(TRIM(dm.name)) = LOWER(?) ORDER BY u.name""",
+                      WHERE dm.department_id = ? AND LOWER(TRIM(dm.name)) = LOWER(?) AND u.active = 1 ORDER BY u.name""",
                 (b["department_id"], subject))
 
 
@@ -418,7 +419,8 @@ def set_batch_modules(bid: int, body: BatchModulesIn, ctx: Ctx = Depends(signed_
     old = {r["subject"].lower(): r["subject"] for r in rows(c, "SELECT subject FROM batch_subjects WHERE batch_id = ?", (bid,))}
     want = {x.lower() for x in new}
     gone = [v for k, v in old.items() if k not in want]
-    busy = [x for x in gone if row(c, "SELECT 1 x FROM faculty_batches WHERE batch_id = ? AND LOWER(subject) = LOWER(?)", (bid, x))]
+    busy = [x for x in gone if row(c, """SELECT 1 x FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
+                                         WHERE fb.batch_id = ? AND LOWER(fb.subject) = LOWER(?) AND u.active = 1""", (bid, x))]
     if busy:
         raise ApiError(400, f"Remove the teacher from {', '.join(busy)} before taking it off this batch.")
     for x in gone:
@@ -457,7 +459,7 @@ def module_catalog(ctx: Ctx = Depends(signed_in)):
         evals = {m["subject"].lower(): m for m in month_summary(c, bid, month, u, students)}
         teachers = {}
         for r in rows(c, """SELECT fb.subject, u.id, u.name FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
-                            WHERE fb.batch_id = ? ORDER BY u.name""", (bid,)):
+                            WHERE fb.batch_id = ? AND u.active = 1 ORDER BY u.name""", (bid,)):
             teachers.setdefault(r["subject"].strip().lower(), []).append({"id": r["id"], "name": r["name"]})
         names = batch_modules(c, b)
         names += sorted({e["subject"] for k, e in evals.items() if k not in {n.lower() for n in names}}, key=str.lower)

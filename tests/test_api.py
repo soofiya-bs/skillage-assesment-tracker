@@ -1013,6 +1013,28 @@ class ApiTest(unittest.TestCase):
         # put the order back for the other tests
         self.assertEqual(call("PUT", url, {"modules": names}, token=self.head)[0], 200)
 
+    def test_deactivated_teacher_is_not_a_modules_faculty(self):
+        admin = login("admin@skillage.in", "admin123")
+        meta = call("GET", "/api/meta", token=admin)[1]
+        fb = next(x for x in meta["faculty_batches"] if x["faculty_name"] == "Ravi Shankar")
+        bid, subject = fb["batch_id"], fb["subject"]
+        s, r = call("POST", "/api/users", {"role": "faculty", "name": "Old Duplicate", "email": "old.duplicate@skillage.in",
+                                           "password": "Teach2026x", "batch_id": bid, "subject": subject}, token=admin)
+        self.assertEqual(s, 200, r)
+        uid = r["id"]
+        fac = lambda: next(m for m in call("GET", f"/api/module-catalog?batch_id={bid}", token=admin)[1][0]["modules"]
+                           if m["subject"] == subject)["faculty"]
+        self.assertIn("Old Duplicate", [f["name"] for f in fac()])
+        self.assertEqual(call("PUT", f"/api/users/{uid}", {"active": False}, token=admin)[0], 200)
+        # like the Staff page, a deactivated account no longer counts: not the module's faculty, not a teacher anywhere
+        self.assertEqual([f["name"] for f in fac()], ["Ravi Shankar"])
+        meta = call("GET", "/api/meta", token=admin)[1]
+        self.assertNotIn("Old Duplicate", [x["faculty_name"] for x in meta["faculty_batches"]])
+        ov = call("GET", f"/api/batches/{bid}/overview", token=admin)[1]
+        self.assertNotIn("Old Duplicate", [t["name"] for t in ov["teachers"]])
+        mods = call("GET", f"/api/batches/{bid}/modules", token=admin)[1]["modules"]
+        self.assertEqual([f["name"] for f in next(m for m in mods if m["subject"] == subject)["faculty"]], ["Ravi Shankar"])
+
     def test_attendance_counts_in_the_overall_score(self):
         meta = call("GET", "/api/meta", token=self.head)[1]
         me_m = call("GET", "/api/me", token=self.mentor)[1]

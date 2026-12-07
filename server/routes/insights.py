@@ -39,7 +39,7 @@ def meta(ctx: Ctx = Depends(signed_in)):
         "batch_subjects": rows(ctx.conn, f"""SELECT batch_id, subject FROM batch_subjects
                                WHERE batch_id IN ({ids}) ORDER BY subject"""),
         "faculty_batches": rows(ctx.conn, f"""SELECT fb.*, u.name faculty_name FROM faculty_batches fb
-                                JOIN users u ON u.id=fb.faculty_id WHERE fb.batch_id IN ({ids})"""),
+                                JOIN users u ON u.id=fb.faculty_id WHERE fb.batch_id IN ({ids}) AND u.active = 1"""),
         "settings": get_settings(ctx.conn),
         "report_kinds": list(auth.REPORT_ACCESS.get(ctx.user["role"],
                                                     ("mentors", "faculty", "students", "batches", "departments"))),
@@ -171,7 +171,7 @@ def my_batches(ctx: Ctx = Depends(require_roles("mentor"))):
                         FROM users u JOIN enrollments e ON e.student_id = u.id
                         WHERE e.batch_id IN ({ids}) ORDER BY e.roll_no""")
     teach = rows(c, f"""SELECT fb.batch_id, fb.subject, u.name FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
-                        WHERE fb.batch_id IN ({ids}) ORDER BY fb.subject""")
+                        WHERE fb.batch_id IN ({ids}) AND u.active = 1 ORDER BY fb.subject""")
     metrics = scoring.compute_all(c)
     for s in studs:
         m = metrics.get(s["id"]) or {}

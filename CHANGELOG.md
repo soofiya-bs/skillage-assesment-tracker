@@ -6,6 +6,13 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 16:34 · Deactivated staff no longer count as a module's faculty
+- The faculty shown for a module, who can evaluate it, and the teachers on the batch page and in the timetable's
+  module picker now come only from **active** staff, exactly as **Manage → Faculty & staff** shows them. A
+  deactivated account (for example a duplicate login for the same person) no longer appears next to a module,
+  even though its old teaching assignments are kept.
+- A module whose only remaining teacher is deactivated can now be taken off the batch's module list.
+
 ### 16:26 · Overall performance: Modules, Activity hour and Attendance
 - **Attendance is now a score category.** Every score and rank blends **Modules**, **Activity hour** and
   **Attendance** (days present or late out of the days marked; leave doesn't count against the student), equally

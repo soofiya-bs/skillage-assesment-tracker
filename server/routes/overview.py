@@ -78,7 +78,7 @@ def batch_overview(bid: int, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES)
     students = reports.student_report(c, {bid}, bid)
     bands = {k: sum(1 for s in students if s["band"] == k) for k in ("excellent", "good", "average", "at_risk", "no_data")}
     teachers = rows(c, """SELECT fb.subject, u.id, u.name, u.email FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
-                          WHERE fb.batch_id = ? ORDER BY fb.subject, u.name""", (bid,))
+                          WHERE fb.batch_id = ? AND u.active = 1 ORDER BY fb.subject, u.name""", (bid,))
     mentor = row(c, """SELECT u.id, u.name, u.email, u.phone FROM batches b JOIN users u ON u.id = b.mentor_id
                        WHERE b.id = ?""", (bid,))
     tasks = rows(c, """SELECT t.id, t.title, t.kind, t.category, t.max_score, t.assigned_on, t.due_date, u.name created_by_name,
