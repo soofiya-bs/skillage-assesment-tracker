@@ -647,3 +647,5 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .crit-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; }
 .crit-chip.on { background: var(--teal-soft); border-color: transparent; font-weight: 600; }
 .crit-chip .muted { font-weight: 400; }
+.sub-seg { display: flex; width: fit-content; }
+.sub-seg button { font-size: 13px; }

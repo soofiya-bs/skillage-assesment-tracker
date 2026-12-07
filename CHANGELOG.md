@@ -6,6 +6,13 @@ can be rolled back without losing data.
 
 ## 2026-12-07
 
+### 15:46 · All modules and their faculty under Modules
+- **Tasks & Evaluation → Modules** opens on **All modules & faculty**: one card per batch listing every module
+  (the department's syllabus in order, then the batch's other subjects) with its assigned faculty, the classes
+  held that month and how its evaluation stands. Modules with no teacher in the batch are flagged; when the
+  department names who manages a module, they are shown instead.
+- The previous list is now **Evaluations & deadlines**. Both views share the batch, month and "Only mine" filters.
+
 ### 15:27 · Module evaluation moved into Tasks & Evaluation
 - The separate **Module evaluation** menu item is gone. **Tasks & Evaluation** now has two categories at the
   top: **Activity hour** (tasks and class activities, as before) and **Modules**, with a count of evaluations

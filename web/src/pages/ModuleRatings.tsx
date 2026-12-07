@@ -4,7 +4,7 @@ import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { useChanged, useSession } from "../auth";
 import { Icon } from "../components/Icon";
 import { useToast } from "../components/overlay";
-import { BusyButton, EmptyState, Loaded, StudentLink, useBusy } from "../components/ui";
+import { Badge, BusyButton, EmptyState, Loaded, StudentLink, useBusy } from "../components/ui";
 import { api, post } from "../lib/api";
 import { cls, fmtDate, monthLabel } from "../lib/format";
 import { BatchOptions } from "./manageModals";
@@ -110,13 +110,138 @@ const lastMonths = (n: number) => {
   });
 };
 
+type CatMod = {
+  subject: string;
+  number: number | null;
+  faculty: { id: number; name: string }[];
+  managers: { id: number; name: string }[];
+  from_department: boolean;
+  taught_by: { id: number; name: string }[];
+  sessions: number;
+  status: Status | "not_taught";
+  rated: number;
+  students: number;
+  avg_pct: number | null;
+  due: string;
+  can_rate: boolean;
+  activity_on: boolean;
+  mine: boolean;
+};
+type CatBatch = { batch_id: number; batch_name: string; mode: string; department_name: string; students: number; month: string; modules: CatMod[] };
+
+/** Every module of each batch with its assigned faculty, and how its evaluation stands for the month. */
+function ModuleCatalog() {
+  const [qs] = useSearchParams();
+  const params = new URLSearchParams();
+  ["batch_id", "month", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
+  const q = useQuery({ queryKey: ["module-catalog", params.toString()], queryFn: () => api<CatBatch[]>("/api/module-catalog?" + params) });
+  const names = (l: { name: string }[]) => l.map((f) => f.name).join(", ");
+  return (
+    <Loaded q={q}>
+      {(list) =>
+        !list.length ? (
+          <div className="card">
+            <EmptyState msg="No modules match. Modules come from each department's syllabus and each batch's subjects." ic="cap" />
+          </div>
+        ) : (
+          <>
+            {list.map((b) => {
+              const unassigned = b.modules.filter((m) => !m.faculty.length).length;
+              return (
+                <div className="card mb" key={b.batch_id}>
+                  <div className="card-h">
+                    <h2>
+                      <Link to={`/batch/${b.batch_id}`}>{b.batch_name}</Link> <Badge s={b.mode} />
+                    </h2>
+                    <span className="small muted">
+                      {b.department_name} · {b.students} students · {b.modules.length} module{b.modules.length === 1 ? "" : "s"}
+                    </span>
+                    <span className="spacer" />
+                    {unassigned > 0 && <span className="badge b-missed">{unassigned} without a teacher in this batch</span>}
+                  </div>
+                  <div className="tablewrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th className="num">#</th>
+                          <th>Module</th>
+                          <th>Assigned faculty</th>
+                          <th className="num">Classes in {monthLabel(b.month).split(" ")[0]}</th>
+                          <th>Evaluation</th>
+                          <th className="num">Evaluated</th>
+                          <th className="num">Average</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {b.modules.map((m) => {
+                          const others = m.taught_by.filter((t) => !m.faculty.some((f) => f.id === t.id));
+                          return (
+                            <tr key={m.subject}>
+                              <td className="num muted">{m.number ?? "–"}</td>
+                              <td>
+                                <b>{m.subject}</b>
+                                {m.activity_on && <div className="small muted">with activity submission</div>}
+                              </td>
+                              <td>
+                                {m.faculty.length ? (
+                                  names(m.faculty)
+                                ) : m.from_department ? (
+                                  <>
+                                    {names(m.managers)}
+                                    <div className="small muted">manages the module; not assigned to this batch</div>
+                                  </>
+                                ) : (
+                                  <span className="att-low">No faculty assigned</span>
+                                )}
+                                {others.length > 0 && <div className="small muted">also taught by {names(others)}</div>}
+                              </td>
+                              <td className="num">{m.sessions || <span className="muted">0</span>}</td>
+                              <td>
+                                {m.status === "not_taught" ? <span className="small muted">No classes this month</span> : <StatusBadge status={m.status} due={m.due} />}
+                              </td>
+                              <td className={cls("num", m.status !== "not_taught" && m.rated < m.students && "warn-text")}>
+                                {m.status === "not_taught" ? "–" : `${m.rated}/${m.students}`}
+                              </td>
+                              <td className={"num " + pctCls(m.avg_pct)}>{m.avg_pct == null ? "–" : m.avg_pct + "%"}</td>
+                              <td style={{ textAlign: "right" }}>
+                                {m.status !== "not_taught" && (
+                                  <Link
+                                    className={cls("btn sm", m.can_rate && m.status !== "complete" && "primary")}
+                                    to={evalUrl({ batch_id: b.batch_id, month: b.month, subject: m.subject })}
+                                  >
+                                    {m.can_rate && m.status !== "complete" ? "Evaluate" : "View"}
+                                  </Link>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )
+      }
+    </Loaded>
+  );
+}
+
 /** The Modules view of Tasks & Evaluation: every module evaluation the person can see, with filters. */
 export function ModuleEvaluationsPanel() {
   const { meta, user } = useSession();
   const [qs, setQs] = useSearchParams();
+  const view = qs.get("view") === "evaluations" ? "evaluations" : "all";
   const params = new URLSearchParams();
   ["batch_id", "month", "status", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
-  const q = useQuery({ queryKey: ["module-evaluations", params.toString()], queryFn: () => api<EvalItem[]>("/api/module-evaluations?" + params) });
+  const q = useQuery({
+    queryKey: ["module-evaluations", params.toString()],
+    queryFn: () => api<EvalItem[]>("/api/module-evaluations?" + params),
+    enabled: view === "evaluations",
+  });
   const apply = (k: string, v: string) => {
     const n = new URLSearchParams(qs);
     if (v) n.set(k, v);
@@ -127,38 +252,51 @@ export function ModuleEvaluationsPanel() {
   const overdue = list.filter((t) => t.status === "overdue").length;
   return (
     <>
+      <div className="seg mb sub-seg" role="tablist" aria-label="Modules view">
+        <button role="tab" aria-selected={view === "all"} className={cls(view === "all" && "on")} onClick={() => apply("view", "")}>
+          All modules &amp; faculty
+        </button>
+        <button role="tab" aria-selected={view === "evaluations"} className={cls(view === "evaluations" && "on")} onClick={() => apply("view", "evaluations")}>
+          Evaluations &amp; deadlines
+        </button>
+      </div>
       <div className="card mb">
         <div className="filters">
           <select aria-label="Batch" value={qs.get("batch_id") || ""} onChange={(e) => apply("batch_id", e.target.value)}>
             <BatchOptions meta={meta} all />
           </select>
           <select aria-label="Month" value={qs.get("month") || ""} onChange={(e) => apply("month", e.target.value)}>
-            <option value="">Last 3 months</option>
+            <option value="">{view === "all" ? "This month" : "Last 3 months"}</option>
             {lastMonths(12).map((m) => (
               <option key={m} value={m}>
                 {monthLabel(m)}
               </option>
             ))}
           </select>
-          <select aria-label="Status" value={qs.get("status") || ""} onChange={(e) => apply("status", e.target.value)}>
-            <option value="">Any status</option>
-            <option value="todo">To complete</option>
-            <option value="overdue">Overdue</option>
-            <option value="open">Due this month</option>
-            <option value="complete">Complete</option>
-          </select>
+          {view === "evaluations" && (
+            <select aria-label="Status" value={qs.get("status") || ""} onChange={(e) => apply("status", e.target.value)}>
+              <option value="">Any status</option>
+              <option value="todo">To complete</option>
+              <option value="overdue">Overdue</option>
+              <option value="open">Due this month</option>
+              <option value="complete">Complete</option>
+            </select>
+          )}
           {user.role !== "operations" && (
             <label className="check">
               <input type="checkbox" checked={!!qs.get("mine")} onChange={(e) => apply("mine", e.target.checked ? "1" : "")} /> Only mine
             </label>
           )}
           <span className="spacer" />
-          <span className="small muted">
-            {list.length} evaluation{list.length === 1 ? "" : "s"}
-            {overdue > 0 && <span className="att-low"> · {overdue} overdue</span>}
-          </span>
+          {view === "evaluations" && (
+            <span className="small muted">
+              {list.length} evaluation{list.length === 1 ? "" : "s"}
+              {overdue > 0 && <span className="att-low"> · {overdue} overdue</span>}
+            </span>
+          )}
         </div>
       </div>
+      {view === "all" ? <ModuleCatalog /> : <>
       <div className="small muted mb">
         Each module a batch covered in a month (from the timetable) is evaluated by its faculty by the end of that month: engagement in class, activity
         submission (when turned on) and overall understanding, 1–5 each.
@@ -219,6 +357,7 @@ export function ModuleEvaluationsPanel() {
           )
         }
       </Loaded>
+      </>}
     </>
   );
 }

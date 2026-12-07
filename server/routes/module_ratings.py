@@ -270,6 +270,77 @@ def _assigned(user, module, taught):
     return any(f["id"] == user["id"] for f in module["faculty"]) or (module["batch_id"], module["subject"].lower()) in taught
 
 
+def _visible_bids(c, u):
+    bids = set(auth.visible_batch_ids(c, u))
+    if u["role"] in RATERS:  # plus the batches they taught a class in
+        bids |= {r["batch_id"] for r in rows(c, """SELECT DISTINCT batch_id FROM events WHERE host_id = ? AND kind = 'class'
+                                                   AND batch_id IS NOT NULL""", (u["id"],))}
+    return bids
+
+
+@router.get("/api/module-catalog")
+def module_catalog(ctx: Ctx = Depends(signed_in)):
+    """Every module of each batch with its assigned faculty, and its evaluation for one month.
+    ?batch_id= &month=YYYY-MM (default this month) &mine=1. Modules are the department's syllabus (in order), then
+    any other subject of the batch; the assigned faculty are the batch's teachers of that module, or, when the
+    batch has none, the faculty who manage the module in the department."""
+    c, u = ctx.conn, ctx.user
+    if u["role"] not in auth.REPORT_ROLES:
+        return []
+    bids = _visible_bids(c, u)
+    want = _int(ctx.q("batch_id"))
+    if want:
+        bids &= {want}
+    month = _month(ctx.q("month"))
+    mine = ctx.q("mine") == "1"
+    out = []
+    for bid in sorted(bids):
+        b = row(c, """SELECT b.id, b.name, b.mode, b.department_id, d.name department_name FROM batches b
+                      JOIN departments d ON d.id = b.department_id WHERE b.id = ?""", (bid,))
+        if not b:
+            continue
+        students = _students(c, bid)
+        evals = {m["subject"].lower(): m for m in month_summary(c, bid, month, u, students)}
+        teachers = {}
+        for r in rows(c, """SELECT fb.subject, u.id, u.name FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
+                            WHERE fb.batch_id = ? ORDER BY u.name""", (bid,)):
+            teachers.setdefault(r["subject"].strip().lower(), []).append({"id": r["id"], "name": r["name"]})
+        dept = rows(c, "SELECT id, name, position FROM department_modules WHERE department_id = ? ORDER BY position, id",
+                    (b["department_id"],))
+        managers = {}
+        if dept:
+            ids = ",".join(str(int(m["id"])) for m in dept)
+            for r in rows(c, f"""SELECT mf.module_id, u.id, u.name FROM module_faculty mf JOIN users u ON u.id = mf.faculty_id
+                                 WHERE mf.module_id IN ({ids}) ORDER BY u.name"""):
+                managers.setdefault(r["module_id"], []).append({"id": r["id"], "name": r["name"]})
+        names, seen = [], set()
+        for i, m in enumerate(dept, 1):
+            names.append((m["name"].strip(), i, managers.get(m["id"], [])))
+            seen.add(m["name"].strip().lower())
+        extra = sorted({n for n in batch_subjects(c, bid).values() if n.lower() not in seen} |
+                       {e["subject"] for e in evals.values() if e["subject"].lower() not in seen}, key=str.lower)
+        names += [(n, None, []) for n in extra]
+        mods = []
+        for name, number, mgr in names:
+            key = name.lower()
+            fac = teachers.get(key, [])
+            ev = evals.get(key)
+            taught = ev["faculty"] if ev else []
+            item = {"subject": name, "number": number, "faculty": fac, "from_department": not fac and bool(mgr),
+                    "managers": mgr, "taught_by": taught, "sessions": ev["sessions"] if ev else 0,
+                    "status": ev["status"] if ev else "not_taught", "rated": ev["rated"] if ev else 0,
+                    "students": len(students), "avg_pct": ev["avg_pct"] if ev else None, "due": month_end(month),
+                    "can_rate": ev["can_rate"] if ev else False, "activity_on": ev["activity_on"] if ev else False}
+            item["mine"] = any(f["id"] == u["id"] for f in fac + taught + (mgr if not fac else []))
+            if mine and not item["mine"]:
+                continue
+            mods.append(item)
+        if mods:
+            out.append({"batch_id": bid, "batch_name": b["name"], "mode": b["mode"], "department_name": b["department_name"],
+                        "students": len(students), "month": month, "modules": mods})
+    return out
+
+
 @router.get("/api/module-evaluations")
 def list_module_evaluations(ctx: Ctx = Depends(signed_in)):
     """Module evaluations across the batches this person can see, for the Tasks & Evaluation page.
@@ -277,10 +348,7 @@ def list_module_evaluations(ctx: Ctx = Depends(signed_in)):
     c, u = ctx.conn, ctx.user
     if u["role"] not in auth.REPORT_ROLES:
         return []
-    bids = set(auth.visible_batch_ids(c, u))
-    if u["role"] in RATERS:  # plus the batches they taught a class in
-        bids |= {r["batch_id"] for r in rows(c, """SELECT DISTINCT batch_id FROM events WHERE host_id = ? AND kind = 'class'
-                                                   AND batch_id IS NOT NULL""", (u["id"],))}
+    bids = _visible_bids(c, u)
     want = _int(ctx.q("batch_id"))
     if want:
         bids &= {want}

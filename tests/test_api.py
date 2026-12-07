@@ -1028,6 +1028,17 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn(it["subject"], [x["subject"] for x in call("GET", f"/api/module-evaluations?batch_id={bid}&month={pm}&status=complete",
                                                                      token=self.faculty)[1]])
         self.assertEqual(call("GET", "/api/module-evaluations", token=self.student)[1], [])
+        # every module of the batch with its assigned faculty, and that month's evaluation
+        cat = call("GET", f"/api/module-catalog?batch_id={bid}&month={pm}", token=self.faculty)[1]
+        self.assertEqual([b["batch_id"] for b in cat], [bid])
+        cm = next(x for x in cat[0]["modules"] if x["subject"].lower() == subject.lower())
+        self.assertIn(fid, [f["id"] for f in cm["faculty"]])
+        self.assertEqual((cm["status"], cm["rated"], cm["mine"]), ("overdue", 2, True))
+        others = [x for x in cat[0]["modules"] if x["status"] == "not_taught"]
+        self.assertTrue(all(x["sessions"] == 0 for x in others))
+        mine_only = call("GET", f"/api/module-catalog?batch_id={bid}&month={pm}&mine=1", token=self.faculty)[1]
+        self.assertTrue(all(m["mine"] for b in mine_only for m in b["modules"]))
+        self.assertEqual(call("GET", "/api/module-catalog", token=self.student)[1], [])
         # all marks blank clears a student
         s, r = call("POST", url, dict(ok, ratings=[{"student_id": b}]), token=self.faculty)
         self.assertEqual((s, r["cleared"]), (200, 1), r)
