@@ -1748,6 +1748,13 @@ class ApiTest(unittest.TestCase):
     # staff may take attendance in any batch, e.g. when covering a class).
     OPEN_TO_ALL_STAFF = {"day_sheet", "save_sheet", "batch_report"}
 
+    @staticmethod
+    def _api_routes():
+        """Every API route, read from the routers themselves (newer FastAPI versions no longer list
+        included routes one by one in app.routes)."""
+        from server.routes import ROUTERS
+        return [r for router in ROUTERS for r in router.routes if getattr(r, "path", "").startswith("/api/")]
+
     def _scoped_users(self):
         from server import auth, db as dbm
         c = dbm.connect()
@@ -1770,8 +1777,8 @@ class ApiTest(unittest.TestCase):
             batch_of = {r["student_id"]: r["batch_id"] for r in rows(c, "SELECT student_id, batch_id FROM enrollments")}
         finally:
             c.close()
-        paths = sorted({r.path for r in app.app.routes if "GET" in getattr(r, "methods", set())
-                        and r.path.startswith("/api/") and "{" not in r.path and r.path != "/api/cron/cleanup"})
+        paths = sorted({r.path for r in self._api_routes() if "GET" in r.methods
+                        and "{" not in r.path and r.path != "/api/cron/cleanup"})
         self.assertGreater(len(paths), 20)
         for name, tok, u, batches, _ in users:
             for path in paths:
@@ -1814,9 +1821,9 @@ class ApiTest(unittest.TestCase):
                 ids = {k: v["id"] for k, v in ids.items() if v}
                 self.assertIn("bid", ids)
                 tried = 0
-                for r in app.app.routes:
+                for r in self._api_routes():
                     path = r.path
-                    if not path.startswith("/api/") or "{" not in path:
+                    if "{" not in path:
                         continue
                     for k, v in ids.items():
                         path = path.replace("{%s:int}" % k, str(v))

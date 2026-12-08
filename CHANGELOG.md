@@ -26,6 +26,8 @@ can be rolled back without losing data.
   match, tests backup and restore, transactions and migrations, and calls every endpoint as faculty, mentor, student
   and department head to make sure nobody reaches another batch's data. GitHub runs it on every push
   (`.github/workflows/tests.yml`).
+- **Exact package versions** in `requirements.txt` (FastAPI 0.165.2 and friends). The loose `>=` ranges let each
+  deploy pick up whatever was newest, so the live site could run versions nobody had tested.
 
 ## 2026-12-08
 

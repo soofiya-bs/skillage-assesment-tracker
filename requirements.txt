@@ -1,6 +1,9 @@
-# Web framework (needed everywhere): pip install -r requirements.txt
-fastapi>=0.115,<1
-pydantic>=2.7,<3
-uvicorn>=0.30,<1      # local server (python run.py); Vercel runs the ASGI app itself
+# Exact versions, so your machine, the GitHub tests and Vercel all run the same code.
+# To upgrade: change a version here, run the tests (README → Tests), then deploy.
+# Install with:  pip install -r requirements.txt
+fastapi==0.165.2
+starlette==1.10.0
+pydantic==2.14.4
+uvicorn==0.56.0       # local server (python run.py); Vercel runs the ASGI app itself
 # Only needed for the deployed (Postgres) version.
-psycopg[binary]>=3.2,<4
+psycopg[binary]==3.3.9
