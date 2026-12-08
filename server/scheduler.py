@@ -7,13 +7,69 @@
   faculty member's existing bookings across ALL batches (so a faculty member
   teaching an online and an offline batch is never double-booked), spreads a
   subject across different days, and uses backtracking when greedy placement
-  gets stuck.
+  gets stuck. A batch whose timing has a day plan (Settings) uses that day's
+  class times, and gets the plan's activity hours too.
+- Day plans: "Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class".
 """
+import re
 from datetime import datetime, timedelta
 
 from .db import bump_version, row, rows
 
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+KINDS = ("class", "activity", "meeting", "exam", "event")
+ACTIVITY_TITLE = "Activity hour"
+
+
+def _hhmm(t):
+    m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", t.strip())
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
+def _days(text):
+    out = set()
+    for part in text.split(","):
+        ends = [x.strip()[:3].title() for x in part.split("-")]
+        if not all(e in DAY_NAMES for e in ends) or len(ends) > 2:
+            return None
+        a, b = DAY_NAMES.index(ends[0]), DAY_NAMES.index(ends[-1])
+        out |= set(range(a, b + 1)) if a <= b else {a, b}
+    return out
+
+
+def parse_day_plan(text):
+    """"Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class" ->
+    {0: [{"start": "13:30", "end": "16:00", "kind": "class"}, ...], ..., 4: [...]}.
+    A part without days applies to every day; unreadable pieces are skipped."""
+    plan = {}
+    for part in str(text or "").split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        head, _, rest = part.partition(" ")
+        days = _days(head) if re.match(r"[A-Za-z]", head) else None
+        if days is None:
+            days, rest = set(range(7)), part
+        for item in rest.split(","):
+            m = re.fullmatch(r"\s*([\d:.]+)\s*-\s*([\d:.]+)\s*([A-Za-z ]*)", item)
+            if not m:
+                continue
+            a, b = _hhmm(m.group(1)), _hhmm(m.group(2))
+            kind = "activity" if m.group(3).strip().lower().startswith("activ") else "class"
+            if a and b and b > a:
+                for d in days:
+                    plan.setdefault(d, []).append({"start": a, "end": b, "kind": kind})
+    for d in plan:
+        plan[d].sort(key=lambda x: x["start"])
+    return plan
+
+
+def day_plan_for(conn, batch):
+    """The batch timing's day plan from Settings ({} when it has none)."""
+    r = row(conn, "SELECT value FROM settings WHERE key = ?", (f"day_plan_{batch.get('timing') or 'full_day'}",))
+    return parse_day_plan(r["value"] if r else "")
 
 
 def _overlaps(a_start, a_end, b_start, b_end):
@@ -55,6 +111,8 @@ def create_event(conn, data, user, force=False):
     missing = [k for k in required if not data.get(k)]
     if missing:
         raise ValueError("Missing: " + ", ".join(missing))
+    if data["kind"] not in KINDS:
+        raise ValueError("Choose a type: class, activity hour, meeting, exam or event.")
     start, end = _norm(data["start_at"]), _norm(data["end_at"])
     if end <= start:
         raise ValueError("End time must be after start time.")
@@ -67,12 +125,13 @@ def create_event(conn, data, user, force=False):
     if not mode and batch_id:
         mode = row(conn, "SELECT mode FROM batches WHERE id = ?", (batch_id,))["mode"]
     subject = (str(data.get("subject") or "").strip() or None) if batch_id and data["kind"] == "class" else None
+    extra = 1 if data.get("extra") and batch_id and data["kind"] in ("class", "activity") else 0
     cur = conn.execute("""INSERT INTO events(title, kind, start_at, end_at, batch_id, department_id,
-                          host_id, mode, location, notes, created_by, subject)
-                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                          host_id, mode, location, notes, created_by, subject, extra)
+                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (data["title"], data["kind"], start, end, batch_id,
                         data.get("department_id") or None, host_id, mode,
-                        data.get("location"), data.get("notes"), user["id"], subject))
+                        data.get("location"), data.get("notes"), user["id"], subject, extra))
     conn.commit()
     bump_version()
     return {"created": True, "id": cur.lastrowid, "conflicts": conflicts}
@@ -104,26 +163,38 @@ def list_events(conn, start, end, batch_ids=None, user=None):
     return rows(conn, q + " ORDER BY e.start_at", params)
 
 
-def generate_timetable(conn, batch_id, week_start, days, slots, requirements, commit=False, user=None):
+def generate_timetable(conn, batch_id, week_start, days, slots, requirements, commit=False, user=None,
+                       use_day_plan=False, activity_hours=True):
     """
     week_start   'YYYY-MM-DD' (any date; snapped to that week's Monday)
     days         list of weekday ints, Mon=0 ... Sat=5
-    slots        ["09:30-11:00", "11:15-12:45", ...]
+    slots        ["09:30-11:00", "11:15-12:45", ...] (every day; ignored when the day plan is used)
     requirements [{"subject": "Python", "faculty_id": 7, "sessions": 3}, ...]
+    use_day_plan take each day's class times from the batch timing's day plan, and add its activity hours
+                 (hosted by that day's class teacher) when activity_hours is on
     """
     batch = row(conn, "SELECT * FROM batches WHERE id = ?", (batch_id,))
     if not batch:
         raise ValueError("Unknown batch")
     ws = datetime.strptime(week_start[:10], "%Y-%m-%d")
     ws -= timedelta(days=ws.weekday())
-    cells = []
+    plan_days = day_plan_for(conn, batch) if use_day_plan else {}
+    if use_day_plan and not plan_days:
+        raise ValueError("This batch's timing has no day plan. Set one in Settings, or type the time slots.")
+    cells, activities = [], []
     for d in sorted(set(int(x) for x in days)):
         date = (ws + timedelta(days=d)).strftime("%Y-%m-%d")
-        for s in slots:
-            a, b = [x.strip() for x in s.split("-")]
-            cells.append(dict(day=d, date=date, slot=s, start=f"{date} {a}:00", end=f"{date} {b}:00"))
+        if use_day_plan:
+            day_slots = [(x["start"], x["end"]) for x in plan_days.get(d, []) if x["kind"] == "class"]
+            activities += [dict(day=d, date=date, start=f"{date} {x['start']}:00", end=f"{date} {x['end']}:00",
+                                slot=f"{x['start']}-{x['end']}")
+                           for x in plan_days.get(d, []) if x["kind"] == "activity"] if activity_hours else []
+        else:
+            day_slots = [tuple(x.strip() for x in s.split("-")) for s in slots]
+        for a, b in day_slots:
+            cells.append(dict(day=d, date=date, slot=f"{a}-{b}", start=f"{date} {a}:00", end=f"{date} {b}:00"))
     if not cells:
-        raise ValueError("No days/slots given.")
+        raise ValueError("No days/slots given." if not use_day_plan else "The day plan has no classes on the chosen days.")
 
     week_end = (ws + timedelta(days=7)).strftime("%Y-%m-%d")
     existing = rows(conn, """SELECT start_at, end_at, host_id, batch_id FROM events
@@ -202,15 +273,29 @@ def generate_timetable(conn, batch_id, week_start, days, slots, requirements, co
                         end_at=p["cell"]["end"], subject=p["subject"],
                         faculty_id=p["faculty_id"], faculty_name=names[p["faculty_id"]])
                    for p in placed], key=lambda x: x["start_at"])
+    for a in activities:  # each activity hour goes with that day's class (its teacher hosts it), else the mentor
+        if any(_overlaps(a["start"], a["end"], e["start_at"], e["end_at"]) and e["batch_id"] == batch_id for e in existing):
+            continue
+        before = [p for p in plan if p["date"] == a["date"] and p["end_at"] <= a["start"]]
+        host = before[-1]["faculty_id"] if before else batch["mentor_id"]
+        if not host:
+            continue
+        if host not in names:
+            names[host] = (row(conn, "SELECT name FROM users WHERE id = ?", (host,)) or {"name": ""})["name"]
+        plan.append(dict(day=DAY_NAMES[a["day"]], date=a["date"], slot=a["slot"], start_at=a["start"],
+                         end_at=a["end"], subject=ACTIVITY_TITLE, kind="activity", faculty_id=host,
+                         faculty_name=names[host]))
+    plan.sort(key=lambda x: x["start_at"])
     created = 0
     if commit:
         loc = "Online - link shared on portal" if batch["mode"] == "online" else "Classroom"
         for p in plan:
+            kind = p.get("kind", "class")
             conn.execute("""INSERT INTO events(title, kind, start_at, end_at, batch_id, department_id,
                             host_id, mode, location, created_by, subject) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                         (p["subject"], "class", p["start_at"], p["end_at"], batch_id,
+                         (p["subject"], kind, p["start_at"], p["end_at"], batch_id,
                           batch["department_id"], p["faculty_id"], batch["mode"], loc,
-                          user["id"] if user else None, p["subject"]))
+                          user["id"] if user else None, p["subject"] if kind == "class" else None))
             created += 1
         conn.commit()
         bump_version()

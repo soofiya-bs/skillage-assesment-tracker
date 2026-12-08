@@ -1650,6 +1650,49 @@ class ApiTest(unittest.TestCase):
         for p in r2["plan"]:
             self.assertNotIn((p["faculty_id"], p["start_at"]), seen)
 
+    def test_day_plan_activity_hours_and_extra_sessions(self):
+        admin = login("admin@skillage.in", "admin123")
+        meta = call("GET", "/api/meta", token=admin)[1]
+        self.assertIn("Fri 14:00-16:30 class", meta["settings"]["day_plan_afternoon"])
+        did = next(b["department_id"] for b in meta["batches"] if b["name"].startswith("DM"))
+        s, nb = call("POST", "/api/batches", {"name": "DM Plan Batch", "department_id": did, "mode": "offline",
+                                              "class_days": [0, 1, 2, 3, 4], "timing": "afternoon", "subjects": ["Plan Subject"]}, token=admin)
+        self.assertEqual(s, 200, nb)
+        fac = next(x for x in meta["staff"] if x["role"] == "faculty")
+        body = {"batch_id": nb["id"], "week_start": "2099-03-04", "days": [0, 1, 2, 3, 4], "use_day_plan": True,
+                "requirements": [{"subject": "Plan Subject", "faculty_id": fac["id"], "sessions": 5}]}
+        s, r = call("POST", "/api/timetable/generate", {**body, "commit": True}, token=admin)
+        self.assertEqual(s, 200, r)
+        got = sorted((p["start_at"], p["end_at"], p.get("kind", "class")) for p in r["plan"])
+        days = ["2099-03-02", "2099-03-03", "2099-03-04", "2099-03-05"]  # Mon-Thu: class 13:30-16:00, then the activity hour
+        want = [x for d in days for x in ((f"{d} 13:30:00", f"{d} 16:00:00", "class"),
+                                          (f"{d} 16:00:00", f"{d} 16:30:00", "activity"))]
+        want.append(("2099-03-06 14:00:00", "2099-03-06 16:30:00", "class"))  # Friday: 14:00-16:30, no activity hour
+        self.assertEqual(got, want)
+        self.assertTrue(all(p["faculty_id"] == fac["id"] for p in r["plan"]))
+        evs = call("GET", f"/api/events?from=2099-03-02&to=2099-03-09&batch_id={nb['id']}", token=admin)[1]
+        self.assertEqual(sorted(e["kind"] for e in evs), ["activity"] * 4 + ["class"] * 5)
+        self.assertTrue(all(e["subject"] is None for e in evs if e["kind"] == "activity"))
+        # without activity hours: only the classes
+        s, r = call("POST", "/api/timetable/generate", {**body, "week_start": "2099-03-11", "activity_hours": False}, token=admin)
+        self.assertEqual([p.get("kind", "class") for p in r["plan"]], ["class"] * 5)
+        # an extra activity hour (and an extra class) on a Saturday
+        s, r = call("POST", "/api/events", {"title": "Activity hour", "kind": "activity", "batch_id": nb["id"], "extra": True,
+                                            "start_at": "2099-03-07 10:00", "end_at": "2099-03-07 10:30"}, token=admin)
+        self.assertTrue(r["created"], r)
+        s, r = call("POST", "/api/events", {"title": "Extra SEO", "kind": "class", "batch_id": nb["id"], "extra": True,
+                                            "start_at": "2099-03-07 11:00", "end_at": "2099-03-07 13:30"}, token=admin)
+        self.assertTrue(r["created"], r)
+        sat = [e for e in call("GET", f"/api/events?from=2099-03-07&to=2099-03-08&batch_id={nb['id']}", token=admin)[1]]
+        self.assertEqual(sorted((e["kind"], e["extra"]) for e in sat), [("activity", 1), ("class", 1)])
+        self.assertEqual(call("POST", "/api/events", {"title": "x", "kind": "party", "start_at": "2099-03-07 10:00",
+                                                      "end_at": "2099-03-07 11:00"}, token=admin)[0], 400)
+        # Settings: the day plan is checked, and can be changed
+        self.assertEqual(call("PUT", "/api/settings", {"day_plan_morning": "whenever"}, token=admin)[0], 400)
+        s, st = call("PUT", "/api/settings", {"day_plan_morning": "Mon-Fri 09:30-12:00 class, 12:00-12:30 activity"}, token=admin)
+        self.assertEqual(s, 200)
+        self.assertEqual(call("PUT", "/api/settings", {"day_plan_morning": ""}, token=admin)[0], 200)
+
     def test_announcement_scoping(self):
         admin = login("admin@skillage.in", "admin123")
         s, meta = call("GET", "/api/meta", token=self.head)

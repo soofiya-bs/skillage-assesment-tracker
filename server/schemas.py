@@ -116,6 +116,7 @@ class EventIn(Body):
     location: Any = None
     notes: Any = None
     subject: Any = None  # the module / subject a class covers
+    extra: Any = None  # an extra class / activity hour beyond the regular day plan
     force: Any = None
 
 
@@ -126,6 +127,8 @@ class TimetableIn(Body):
     slots: Any = None
     requirements: Any = None
     commit: Any = None
+    use_day_plan: Any = None  # take each day's classes (and activity hours) from the batch timing's day plan
+    activity_hours: Any = None  # with the day plan: add its activity hours too (default on)
 
 
 class AnnouncementIn(Body):
@@ -285,6 +288,9 @@ class SettingsIn(Body):
     ai_daily_limit: Any = None
     slots_offline: Any = None
     slots_online: Any = None
+    day_plan_morning: Any = None
+    day_plan_afternoon: Any = None
+    day_plan_full_day: Any = None
     referral_message: Any = None
 
 

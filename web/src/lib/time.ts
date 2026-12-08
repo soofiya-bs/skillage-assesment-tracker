@@ -59,3 +59,54 @@ export function parseSlots(text: unknown): Slot[] {
 }
 
 export const slotsText = (slots: Slot[]) => slots.map((s) => `${s.start}-${s.end}`).join(", ");
+
+export type PlanItem = Slot & { kind: "class" | "activity" };
+const DAY3 = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/**
+ * A batch timing's regular day (Settings → day plan), the same reading as the server's:
+ * "Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class" → weekday (Mon = 0) → sessions.
+ */
+export function parseDayPlan(text: unknown): Record<number, PlanItem[]> {
+  const plan: Record<number, PlanItem[]> = {};
+  for (const raw of String(text || "").split(";")) {
+    const part = raw.trim();
+    if (!part) continue;
+    const sp = part.indexOf(" ");
+    const head = sp > 0 ? part.slice(0, sp) : part;
+    let days: number[] | null = null;
+    let rest = part;
+    if (/^[a-z]/i.test(head)) {
+      const out = new Set<number>();
+      for (const piece of head.split(",")) {
+        const ends = piece.split("-").map((x) => DAY3.indexOf(x.trim().slice(0, 3).toLowerCase()));
+        if (ends.length > 2 || ends.some((e) => e < 0)) {
+          out.clear();
+          break;
+        }
+        const [a, b] = [ends[0], ends[ends.length - 1]];
+        if (a <= b) for (let i = a; i <= b; i++) out.add(i);
+        else [a, b].forEach((x) => out.add(x));
+      }
+      if (out.size) {
+        days = [...out];
+        rest = part.slice(sp + 1);
+      }
+    }
+    for (const item of rest.split(",")) {
+      const m = item.match(/^\s*([\d:.]+)\s*-\s*([\d:.]+)\s*([a-z ]*)$/i);
+      if (!m) continue;
+      const a = /^\d{1,2}[:.]\d{2}$/.test(m[1]) ? parseTime(m[1].replace(".", ":").padStart(5, "0")) : null;
+      const b = /^\d{1,2}[:.]\d{2}$/.test(m[2]) ? parseTime(m[2].replace(".", ":").padStart(5, "0")) : null;
+      if (!a || !b || b <= a) continue;
+      const kind = m[3].trim().toLowerCase().startsWith("activ") ? "activity" : "class";
+      for (const d of days ?? [0, 1, 2, 3, 4, 5, 6]) (plan[d] ||= []).push({ start: a, end: b, kind });
+    }
+  }
+  Object.values(plan).forEach((l) => l.sort((x, y) => x.start.localeCompare(y.start)));
+  return plan;
+}
+
+/** The day plan of a batch's timing ({} when Settings has none for it). */
+export const dayPlanFor = (b: { timing?: string | null } | undefined, settings: Record<string, unknown>) =>
+  b ? parseDayPlan(settings[`day_plan_${b.timing || "full_day"}`]) : {};

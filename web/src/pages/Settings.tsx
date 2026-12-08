@@ -148,7 +148,19 @@ export function SettingsPage() {
               </div>
               <div className="field" style={{ gridColumn: "1/-1" }}>
                 <div className="small muted" style={{ marginTop: -6 }}>
-                  Suggested when scheduling a class and by "Auto-generate timetable". Type times like 9:30 or 2 pm.
+                  Suggested when scheduling a class and by "Auto-generate timetable" for batches whose timing has no day plan. Type times like 9:30 or 2 pm.
+                </div>
+              </div>
+              {(["morning", "afternoon", "full_day"] as const).map((t) => (
+                <div className="field" style={{ gridColumn: "1/-1" }} key={t}>
+                  <label>{{ morning: "Morning", afternoon: "Afternoon", full_day: "Full-day" }[t]} batches: day plan</label>
+                  <input name={`day_plan_${t}`} defaultValue={String(s[`day_plan_${t}`] ?? "")} placeholder="e.g. Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class" />
+                </div>
+              ))}
+              <div className="field" style={{ gridColumn: "1/-1" }}>
+                <div className="small muted" style={{ marginTop: -6 }}>
+                  Each day's regular classes and activity hours (24-hour times; "activity" marks an activity hour; days like Mon-Thu or Fri; parts separated by ";"). Batches with a day plan get these times when
+                  scheduling and in "Auto-generate timetable". Leave empty to use the slots above.
                 </div>
               </div>
               <div className="field" style={{ gridColumn: "1/-1" }}>

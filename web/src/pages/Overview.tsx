@@ -457,7 +457,7 @@ export function BatchOverviewPage() {
               {r.upcoming.length ? (
                 r.upcoming.map((e: any) => (
                   <div className="list-row" key={e.id}>
-                    <Badge s={e.kind} />
+                    <Badge s={e.kind} txt={e.kind === "activity" ? "activity hour" : undefined} />
                     <div className="grow">
                       <b>{e.title}</b>
                       <div className="small muted">

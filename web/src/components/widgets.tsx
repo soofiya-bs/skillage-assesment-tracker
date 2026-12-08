@@ -201,7 +201,7 @@ export function EventsList({ evs }: { evs: any[] }) {
                   {time(e.start_at)}–{time(e.end_at)}
                 </div>
                 <div>
-                  <b>{e.title}</b> <Badge s={e.kind} />
+                  <b>{e.title}</b> <Badge s={e.kind} txt={e.kind === "activity" ? "activity hour" : undefined} />
                   <div className="muted">{[e.batch_name, e.host_name, e.location].filter(Boolean).join(" · ")}</div>
                 </div>
               </div>

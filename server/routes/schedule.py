@@ -53,7 +53,9 @@ def gen_timetable(b: TimetableIn, ctx: Ctx = Depends(require_roles("admin", "aca
     try:
         return scheduler.generate_timetable(ctx.conn, bid, b.week_start or datetime.now().strftime("%Y-%m-%d"),
                                             b.days or [0, 1, 2, 3, 4], b.slots or [],
-                                            b.requirements or [], bool(b.commit), ctx.user)
+                                            b.requirements or [], bool(b.commit), ctx.user,
+                                            use_day_plan=bool(b.use_day_plan),
+                                            activity_hours=b.activity_hours is None or bool(b.activity_hours))
     except (ValueError, KeyError) as e:
         raise ApiError(400, str(e))
 

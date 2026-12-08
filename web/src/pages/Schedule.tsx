@@ -9,7 +9,7 @@ import { api, del, post } from "../lib/api";
 import { cls, fmtDate, time, ymd } from "../lib/format";
 import { BatchOptions } from "./manageModals";
 import { SlotEditor, TimeInput } from "../components/TimeInput";
-import { addMinutes, fmt12, fmtDuration, fromMinutes, parseSlots, Slot, slotsText, toMinutes } from "../lib/time";
+import { addMinutes, dayPlanFor, fmt12, fmtDuration, fromMinutes, parseSlots, PlanItem, Slot, slotsText, toMinutes } from "../lib/time";
 
 // suggested slots come from Settings (one list for online batches, one for offline), narrowed to the
 // batch's timing: morning batches get slots starting before 1 pm, afternoon batches the ones from noon
@@ -140,6 +140,7 @@ export function Schedule() {
                           )}
                           <b>
                             {time(e.start_at)}–{time(e.end_at)} {e.title}
+                            {!!e.extra && <span className="ev-tag">Extra</span>}
                           </b>
                           {e.batch_name || e.department_name || "All"}
                           {e.host_name ? " · " + e.host_name : ""}
@@ -162,11 +163,13 @@ export function Schedule() {
 
 const KINDS: [string, string][] = [
   ["class", "Class"],
+  ["activity", "Activity hour"],
   ["meeting", "Meeting"],
   ["exam", "Exam"],
   ["event", "Event"],
 ];
-const DURATIONS = [30, 45, 60, 90, 120];
+const DURATIONS = [30, 45, 60, 90, 120, 150];
+const KIND_LABEL: Record<string, string> = { class: "Class", activity: "Activity hour" };
 
 /** The next quarter hour from now, e.g. 10:07 → 10:15 (between 8 am and 7 pm, otherwise 9:30 am). */
 function nextQuarter() {
@@ -175,7 +178,7 @@ function nextQuarter() {
   return m >= 8 * 60 && m <= 19 * 60 ? fromMinutes(m) : "09:30";
 }
 
-function EventModal({ close, day, batchId }: { close: () => void; day?: string; batchId?: string }) {
+function EventModal({ close, day, batchId, kind, extra }: { close: () => void; day?: string; batchId?: string; kind?: string; extra?: boolean }) {
   const { user, meta } = useSession();
   const toast = useToast();
   const changed = useChanged();
@@ -183,7 +186,7 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
   const [conflicts, setConflicts] = useState<any[] | null>(null);
   const [f, setF] = useState(() => {
     const start = nextQuarter();
-    return { title: "", kind: "class", batch_id: batchId || "", host_id: String(user.id), department_id: "", date: day || ymd(new Date()), start, end: addMinutes(start, 60), location: "", subject: "" };
+    return { title: kind === "activity" ? "Activity hour" : "", kind: kind || "class", batch_id: batchId || "", host_id: String(user.id), department_id: "", date: day || ymd(new Date()), start, end: addMinutes(start, 60), location: "", subject: "", extra: !!extra };
   });
   const set = (x: Partial<typeof f>) => {
     setF((o) => ({ ...o, ...x }));
@@ -191,13 +194,29 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
   };
   const len = f.start && f.end ? toMinutes(f.end) - toMinutes(f.start) : 0;
   const batch = meta.batches.find((b) => String(b.id) === f.batch_id);
-  const slots = parseSlots(slotsFor(batch, meta.settings));
+  // the batch timing's regular day (Settings → day plan) for the chosen date, else the usual slots
+  const plan = dayPlanFor(batch, meta.settings);
+  const hasPlan = Object.keys(plan).length > 0;
+  const weekday = f.date ? (new Date(f.date + "T00:00").getDay() + 6) % 7 : -1;
+  const planToday: PlanItem[] = plan[weekday] || [];
+  const slots = hasPlan ? [] : parseSlots(slotsFor(batch, meta.settings));
+  const sessionKind = f.kind === "class" || f.kind === "activity";
+  const inPlan = planToday.some((x) => x.kind === f.kind && x.start === f.start && x.end === f.end);
+  const pickPlan = (x: PlanItem) =>
+    set({
+      kind: x.kind,
+      start: x.start,
+      end: x.end,
+      extra: false,
+      title: x.kind === "activity" && (!f.title || f.title === f.subject) ? "Activity hour" : x.kind === "class" && f.title === "Activity hour" ? f.subject : f.title,
+    });
   const teaching = meta.faculty_batches.filter((x) => String(x.batch_id) === f.batch_id);
   const modules = [...new Set([...meta.batch_subjects.filter((x) => String(x.batch_id) === f.batch_id).map((x) => x.subject), ...teaching.map((x) => x.subject)])].sort();
   const pickModule = (subject: string) => {
     const who = teaching.filter((x) => x.subject === subject);
     // the module's teacher hosts it, when there is exactly one
-    set(who.length === 1 ? { subject, host_id: String(who[0].faculty_id), title: f.title || subject } : { subject, title: f.title || subject });
+    const title = !f.title || f.title === f.subject ? subject : f.title;
+    set(who.length === 1 ? { subject, host_id: String(who[0].faculty_id), title } : { subject, title });
   };
   const dayLabel = f.date ? new Date(f.date + "T00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" }) : "";
   const tomorrow = (() => {
@@ -226,8 +245,8 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
           if (len <= 0) return toast("End time must be after the start time.", "error");
           run(async () => {
             try {
-              const { date, start, end, subject, ...rest } = f;
-              const r = await post("/api/events", { ...rest, subject: rest.kind === "class" ? subject : "", start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
+              const { date, start, end, subject, extra, ...rest } = f;
+              const r = await post("/api/events", { ...rest, subject: rest.kind === "class" ? subject : "", extra: sessionKind && !!f.batch_id && extra, start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
               if (!r.created) return setConflicts(r.conflicts);
               close();
               toast("Scheduled");
@@ -246,7 +265,12 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
           <label>Type</label>
           <div className="seg">
             {KINDS.map(([k, l]) => (
-              <button type="button" key={k} className={cls(f.kind === k && "on")} onClick={() => set({ kind: k })}>
+              <button
+                type="button"
+                key={k}
+                className={cls(f.kind === k && "on")}
+                onClick={() => set(k === "activity" && !f.title ? { kind: k, title: "Activity hour" } : k !== "activity" && f.title === "Activity hour" ? { kind: k, title: "" } : { kind: k })}
+              >
                 {l}
               </button>
             ))}
@@ -337,6 +361,22 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
               </button>
             ))}
           </div>
+          {hasPlan && (
+            <div className="chips quick">
+              <span className="small muted">
+                {batch!.name} on {f.date ? new Date(f.date + "T00:00").toLocaleDateString("en-IN", { weekday: "long" }) : "this day"}
+              </span>
+              {planToday.length ? (
+                planToday.map((x) => (
+                  <button type="button" key={x.kind + x.start} className={cls("chip", f.kind === x.kind && f.start === x.start && f.end === x.end && "on")} onClick={() => pickPlan(x)}>
+                    {KIND_LABEL[x.kind]} {fmt12(x.start)} – {fmt12(x.end)}
+                  </button>
+                ))
+              ) : (
+                <span className="small muted">no regular sessions (anything booked is extra)</span>
+              )}
+            </div>
+          )}
           {slots.length > 0 && (
             <div className="chips quick">
               <span className="small muted">{batch ? `${batch.name} slots` : "Usual slots"}</span>
@@ -358,6 +398,15 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
             <span>{f.start && f.end ? "The end time is before the start time." : "Type a start and end time, e.g. 9:30 or 2 pm."}</span>
           )}
         </div>
+        {sessionKind && !!f.batch_id && (
+          <label className="check mb">
+            <input type="checkbox" checked={f.extra} onChange={(e) => set({ extra: e.target.checked })} />
+            Extra {f.kind === "activity" ? "activity hour" : "class"}{" "}
+            <span className="small muted">
+              (beyond the batch's regular day{hasPlan && !inPlan && !f.extra ? "; this time isn't one of its regular sessions" : ""})
+            </span>
+          </label>
+        )}
         <div className="field">
           <label htmlFor="ev-loc">Location / meeting link</label>
           <input id="ev-loc" value={f.location} onChange={(e) => set({ location: e.target.value })} placeholder="Room 3 or https://meet…" />
@@ -377,6 +426,7 @@ function EventModal({ close, day, batchId }: { close: () => void; day?: string; 
 }
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const TIMING_WORD: Record<string, string> = { morning: "morning", afternoon: "afternoon", full_day: "full-day" };
 
 function TimetableModal({ week, close }: { week: string; close: () => void }) {
   const { meta } = useSession();
@@ -394,6 +444,9 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
       days: d,
       fb,
       sessions: fb.map(() => 2),
+      // a batch whose timing has a day plan (Settings) follows it: each day's class times and activity hours
+      usePlan: Object.keys(dayPlanFor(b, meta.settings)).length > 0,
+      activity: true,
     };
   };
   const [batch, setBatch] = useState(String(meta.batches[0]?.id ?? ""));
@@ -412,7 +465,12 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
     days: [0, 1, 2, 3, 4, 5, 6].filter((i) => st.days.includes(i)),
     slots: slotsText(st.slots.filter((s) => s.start && s.end && s.end > s.start)).split(", ").filter(Boolean),
     requirements: st.fb.map((x, i) => ({ subject: x.subject, faculty_id: x.faculty_id, sessions: st.sessions[i] })).filter((r) => r.sessions > 0),
+    use_day_plan: st.usePlan,
+    activity_hours: st.activity,
   });
+  const curBatch = meta.batches.find((x) => String(x.id) === batch);
+  const dayPlan = dayPlanFor(curBatch, meta.settings);
+  const hasPlan = Object.keys(dayPlan).length > 0;
   return (
     <>
       <h2>Auto-generate weekly timetable</h2>
@@ -450,12 +508,39 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
             ))}
           </div>
         </div>
-        <div className="field">
-          <label>
-            Time slots <span className="muted">(type times like 9:30 or 2 pm)</span>
-          </label>
-          <SlotEditor slots={st.slots} onChange={(slots) => setSt({ ...st, slots })} />
-        </div>
+        {hasPlan && (
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={st.usePlan} onChange={(e) => setSt({ ...st, usePlan: e.target.checked })} />
+              Follow the {TIMING_WORD[curBatch?.timing || "full_day"]} day plan <span className="muted">(Settings)</span>
+            </label>
+            {st.usePlan && (
+              <>
+                <div className="small muted" style={{ margin: "4px 0 6px" }}>
+                  {WEEKDAYS.map((d, i) =>
+                    st.days.includes(i) ? (
+                      <div key={d}>
+                        <b>{d}</b>: {(dayPlan[i] || []).map((x) => `${x.kind === "activity" ? "Activity hour" : "Class"} ${fmt12(x.start)}–${fmt12(x.end)}`).join(", ") || "no regular sessions"}
+                      </div>
+                    ) : null,
+                  )}
+                </div>
+                <label className="check">
+                  <input type="checkbox" checked={st.activity} onChange={(e) => setSt({ ...st, activity: e.target.checked })} />
+                  Add the activity hours too <span className="muted">(hosted by that day's class teacher)</span>
+                </label>
+              </>
+            )}
+          </div>
+        )}
+        {!(hasPlan && st.usePlan) && (
+          <div className="field">
+            <label>
+              Time slots <span className="muted">(type times like 9:30 or 2 pm)</span>
+            </label>
+            <SlotEditor slots={st.slots} onChange={(slots) => setSt({ ...st, slots })} />
+          </div>
+        )}
         <div className="field">
           <label>Subjects &amp; sessions per week</label>
           <div>
@@ -497,7 +582,10 @@ function TimetableModal({ week, close }: { week: string; close: () => void }) {
                         {p.day} {fmtDate(p.date)}
                       </td>
                       <td>{p.slot}</td>
-                      <td>{p.subject}</td>
+                      <td>
+                        {p.subject}
+                        {p.kind === "activity" && <span className="ev-tag">activity</span>}
+                      </td>
                       <td>{p.faculty_name}</td>
                     </tr>
                   ))}

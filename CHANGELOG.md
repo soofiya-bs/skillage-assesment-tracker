@@ -6,6 +6,16 @@ can be rolled back without losing data.
 
 ## 2026-12-08
 
+### 11:15 · Day plans, activity hours and extra classes
+- **Activity hour** is now a type of its own when scheduling, next to Class, Meeting, Exam and Event, with its own
+  colour on the timetable.
+- **Day plans** (Settings): each batch timing's regular day. Afternoon batches: Monday to Thursday a 2½-hour class
+  1:30–4:00 pm and a 30-minute activity hour 4:00–4:30 pm; Friday a class 2:00–4:30 pm with no activity hour.
+- Scheduling for such a batch offers that day's sessions as one-click times, and **Auto-generate timetable** follows
+  the plan: each day's class, plus the activity hour (hosted by that day's class teacher; can be turned off).
+- **Extra class / Extra activity hour:** a tick box books one beyond the regular day (for example on a Saturday); it
+  shows an "Extra" tag on the timetable. The length buttons gain 2 h 30 min.
+
 ### 11:05 · My batches without the teacher list
 - **My batches** no longer prints the long line of every subject and its teacher under each batch; it shows
   just the department and timing. Who teaches each module is on the batch report and the Modules page.

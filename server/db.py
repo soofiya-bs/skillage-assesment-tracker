@@ -252,13 +252,22 @@ CREATE TABLE IF NOT EXISTS submissions (
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS criteria_scores TEXT;
 CREATE TABLE IF NOT EXISTS events (
     id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('class','meeting','exam','event')),
+    kind TEXT NOT NULL CHECK (kind IN ('class','activity','meeting','exam','event')),
     start_at TEXT NOT NULL, end_at TEXT NOT NULL, batch_id BIGINT REFERENCES batches(id),
     department_id BIGINT REFERENCES departments(id), host_id BIGINT REFERENCES users(id), mode TEXT,
     location TEXT, notes TEXT, created_by BIGINT REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (__NOW__), CHECK (end_at > start_at));
 -- the module / subject a class covers (added later; older classes fall back to a title matching a batch subject)
 ALTER TABLE events ADD COLUMN IF NOT EXISTS subject TEXT;
+-- activity hours (added later): a session kind of their own, and "extra" for sessions beyond the regular day plan
+ALTER TABLE events ADD COLUMN IF NOT EXISTS extra INTEGER NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'events'::regclass AND conname = 'events_kind_check'
+                 AND position('activity' in pg_get_constraintdef(oid)) > 0) THEN
+    ALTER TABLE events DROP CONSTRAINT IF EXISTS events_kind_check;
+    ALTER TABLE events ADD CONSTRAINT events_kind_check CHECK (kind IN ('class','activity','meeting','exam','event'));
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS announcements (
     id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
     scope TEXT NOT NULL CHECK (scope IN ('all','department','batch','role')), scope_value TEXT,
@@ -573,13 +582,14 @@ CREATE TABLE IF NOT EXISTS submissions (
 CREATE TABLE IF NOT EXISTS events (
     id            INTEGER PRIMARY KEY,
     title         TEXT NOT NULL,
-    kind          TEXT NOT NULL CHECK (kind IN ('class','meeting','exam','event')),
+    kind          TEXT NOT NULL CHECK (kind IN ('class','activity','meeting','exam','event')),
     start_at      TEXT NOT NULL,
     end_at        TEXT NOT NULL,
     batch_id      INTEGER REFERENCES batches(id),
     department_id INTEGER REFERENCES departments(id),
     host_id       INTEGER REFERENCES users(id),
     subject       TEXT,           -- the module / subject a class covers
+    extra         INTEGER NOT NULL DEFAULT 0,  -- 1: an extra class / activity hour beyond the regular day plan
     mode          TEXT,
     location      TEXT,
     notes         TEXT,
@@ -900,6 +910,11 @@ DEFAULT_SETTINGS = {
     # Time slots suggested by "Auto-generate timetable" (comma separated, HH:MM-HH:MM).
     "slots_offline": "09:30-11:00, 11:15-12:45, 14:00-15:30",
     "slots_online": "18:00-19:30, 19:45-21:00",
+    # Each batch timing's regular day: per weekday, its classes and activity hours ("activity"). Batches with a
+    # day plan use it for the timetable and the quick times when scheduling; an empty plan uses the slots above.
+    "day_plan_morning": "",
+    "day_plan_afternoon": "Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class",
+    "day_plan_full_day": "",
     # Refer & Earn share message; {institute} and {code} are filled in.
     "referral_message": "Hi! I'm with {institute}. Use my referral code {code} when you join a {institute} course "
                         "(AI integrated, job-ready training). Ask me for details!",
@@ -1032,7 +1047,11 @@ def init_db(conn=None):
         ucols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
         if "must_change_password" not in ucols:
             conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        ecols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
+        if ecols and "extra" not in ecols:
+            conn.execute("ALTER TABLE events ADD COLUMN extra INTEGER NOT NULL DEFAULT 0")
         _widen_sqlite_role_check(conn)
+        _widen_sqlite_check(conn, "events", "'activity'", r"\('class','meeting'", "('class','activity','meeting'")
     conn.executescript(SCHEMA)
     for k, v in DEFAULT_SETTINGS.items():
         conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
@@ -1043,24 +1062,30 @@ def init_db(conn=None):
 
 
 def _widen_sqlite_role_check(conn):
-    """Databases created before the sales_head / operations roles: allow them in users.role.
+    """Databases created before the sales_head / operations roles: allow them in users.role."""
+    _widen_sqlite_check(conn, "users", "'operations'", r"'faculty','student'(,'sales_head')?\)",
+                        "'faculty','student','sales_head','operations')")
+
+
+def _widen_sqlite_check(conn, table, marker, pattern, repl):
+    """Allow a new value in a CHECK constraint of an older database (users.role, events.kind).
     SQLite can't ALTER a CHECK constraint, so this edits the stored table definition, as the SQLite
     docs describe for constraint changes that don't affect stored rows (sqlite.org/lang_altertable.html)."""
-    sql = (conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone() or [""])[0]
-    if not sql or "'operations'" in sql:
+    sql = (conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() or [""])[0]
+    if not sql or marker in sql:
         return
-    new = re.sub(r"'faculty','student'(,'sales_head')?\)", "'faculty','student','sales_head','operations')", sql, count=1)
+    new = re.sub(pattern, repl, sql, count=1)
     if new == sql:
         return  # unexpected definition: leave it alone
     conn.commit()
     version = conn.execute("PRAGMA schema_version").fetchone()[0]
     conn.execute("PRAGMA writable_schema = ON")
-    conn.execute("UPDATE sqlite_master SET sql = ? WHERE type='table' AND name='users'", (new,))
+    conn.execute("UPDATE sqlite_master SET sql = ? WHERE type='table' AND name=?", (new, table))
     conn.execute(f"PRAGMA schema_version = {version + 1}")
     conn.execute("PRAGMA writable_schema = OFF")
     conn.commit()
     if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-        raise RuntimeError("database integrity check failed after widening the role check")
+        raise RuntimeError(f"database integrity check failed after widening the {table} check")
 
 
 def _view_sql():
