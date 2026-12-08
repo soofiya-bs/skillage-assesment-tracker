@@ -3,6 +3,11 @@
 The department head manages their department's modules (add, rename, reorder, remove, assign faculty);
 the admin and academic head can too. Everyone on staff who can see the department can read them, and
 each faculty member sees the modules they manage. New batches in a department start with its modules.
+
+The modules page is the source for who teaches what: giving a module to a faculty member makes them its teacher in
+every batch of the department (and puts the module on those batches' lists); taking it away removes that. The
+batch assignments then show on their profile, the batch, tasks and evaluations. Modules nobody is given stay
+unassigned.
 """
 from .. import auth
 from ..db import bump_version, row, rows
@@ -59,9 +64,87 @@ def _faculty_ids(c, v):
     return out
 
 
+def _dept_batch_ids(c, dept_id):
+    return [r["id"] for r in rows(c, "SELECT id FROM batches WHERE department_id = ? ORDER BY id", (dept_id,))]
+
+
+def _batch_subject(c, bid, name):
+    """The module on the batch's list (its stored spelling), adding it at the end when it isn't there yet."""
+    have = row(c, "SELECT subject FROM batch_subjects WHERE batch_id = ? AND LOWER(subject) = LOWER(?)", (bid, name))
+    if have:
+        return have["subject"]
+    c.execute("INSERT INTO batch_subjects(batch_id, subject, position) VALUES (?, ?, (SELECT MAX(position) + 1 FROM batch_subjects WHERE batch_id = ?))",
+              (bid, name, bid))
+    return name
+
+
+def teach_in_batches(c, dept_id, name, add=(), remove=(), bids=None):
+    """Make faculty teach (or stop teaching) a department module in its batches. Returns the changes made."""
+    changes = []
+    for bid in (bids if bids is not None else _dept_batch_ids(c, dept_id)):
+        if add:
+            subj = _batch_subject(c, bid, name)
+            for fid in add:
+                if not row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND LOWER(subject) = LOWER(?)",
+                           (fid, bid, subj)):
+                    c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)", (fid, bid, subj))
+                    changes.append(("teach", fid, bid, subj))
+        for fid in remove:
+            args = (fid, bid, name)
+            if row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND LOWER(subject) = LOWER(?)", args):
+                c.execute("DELETE FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND LOWER(subject) = LOWER(?)", args)
+                changes.append(("stop", fid, bid, name))
+    return changes
+
+
+def module_faculty_ids(c, mid):
+    return [r["faculty_id"] for r in rows(c, "SELECT faculty_id FROM module_faculty WHERE module_id = ?", (mid,))]
+
+
 def _set_faculty(c, mid, ids):
+    old = set(module_faculty_ids(c, mid))
     c.execute("DELETE FROM module_faculty WHERE module_id = ?", (mid,))
     c.executemany("INSERT INTO module_faculty(module_id, faculty_id) VALUES (?,?)", [(mid, i) for i in ids])
+    m = row(c, "SELECT department_id, name FROM department_modules WHERE id = ?", (mid,))
+    if m:
+        teach_in_batches(c, m["department_id"], m["name"], add=[i for i in ids if i not in old], remove=[i for i in old if i not in ids])
+
+
+def module_teachers_for_new_subjects(c, batch_id, subjects):
+    """A batch got these subjects: the department's faculty for each one that is a module start teaching it there."""
+    b = row(c, "SELECT department_id FROM batches WHERE id = ?", (batch_id,))
+    if not b:
+        return
+    for s in subjects:
+        m = row(c, "SELECT id, name FROM department_modules WHERE department_id = ? AND LOWER(name) = LOWER(?)", (b["department_id"], s))
+        if m:
+            fac = [r["id"] for r in rows(c, """SELECT u.id FROM module_faculty mf JOIN users u ON u.id = mf.faculty_id
+                                              WHERE mf.module_id = ? AND u.active = 1""", (m["id"],))]
+            teach_in_batches(c, b["department_id"], s, add=fac, bids=[batch_id])
+
+
+def sync_department_teaching(c, dept_id):
+    """Bring a department's batches in line with its modules page: every batch lists every module, the module's
+    (active) faculty teach it in every batch, and anyone teaching a module in a batch is one of its faculty.
+    Modules with no faculty stay unassigned. Returns the changes made."""
+    changes = []
+    bids = _dept_batch_ids(c, dept_id)
+    mods = rows(c, "SELECT id, name FROM department_modules WHERE department_id = ? ORDER BY position, id", (dept_id,))
+    for m in mods:
+        for bid in bids:
+            if not row(c, "SELECT 1 x FROM batch_subjects WHERE batch_id = ? AND LOWER(subject) = LOWER(?)", (bid, m["name"])):
+                _batch_subject(c, bid, m["name"])
+                changes.append(("list", None, bid, m["name"]))
+        for bid in bids:  # someone teaching it in a batch is one of the module's faculty
+            for r in rows(c, """SELECT fb.faculty_id FROM faculty_batches fb JOIN users u ON u.id = fb.faculty_id
+                                WHERE fb.batch_id = ? AND LOWER(fb.subject) = LOWER(?) AND u.active = 1""", (bid, m["name"])):
+                if r["faculty_id"] not in module_faculty_ids(c, m["id"]):
+                    c.execute("INSERT INTO module_faculty(module_id, faculty_id) VALUES (?,?)", (m["id"], r["faculty_id"]))
+                    changes.append(("module", r["faculty_id"], None, m["name"]))
+        fac = [r["id"] for r in rows(c, """SELECT u.id FROM module_faculty mf JOIN users u ON u.id = mf.faculty_id
+                                          WHERE mf.module_id = ? AND u.active = 1""", (m["id"],))]
+        changes += teach_in_batches(c, dept_id, m["name"], add=fac, bids=bids)
+    return changes
 
 
 def _taken(c, dept_id, name, not_id=None):
@@ -77,6 +160,8 @@ def add_module(c, dept_id, name, faculty=()):
         raise ApiError(400, f"A department can have at most {MAX_MODULES} modules.")
     pos = row(c, "SELECT COALESCE(MAX(position), 0) + 1 n FROM department_modules WHERE department_id = ?", (dept_id,))["n"]
     mid = c.execute("INSERT INTO department_modules(department_id, name, position) VALUES (?,?,?)", (dept_id, name, pos)).lastrowid
+    for bid in _dept_batch_ids(c, dept_id):  # a new module goes on every batch of the department
+        _batch_subject(c, bid, name)
     _set_faculty(c, mid, list(faculty))
     return mid
 
@@ -160,6 +245,9 @@ def update_module(mid: int, b: ModuleUpdateIn, ctx: Ctx = Depends(signed_in)):
         if _taken(ctx.conn, m["department_id"], name, mid):
             raise ApiError(400, f"{name} is already a module of this department.")
         ctx.conn.execute("UPDATE department_modules SET name = ? WHERE id = ?", (name, mid))
+        for bid in _dept_batch_ids(ctx.conn, m["department_id"]):  # the batches' lists and teachers follow the new name
+            for t in ("batch_subjects", "faculty_batches"):
+                ctx.conn.execute(f"UPDATE {t} SET subject = ? WHERE batch_id = ? AND LOWER(subject) = LOWER(?)", (name, bid, m["name"]))
     if given(b, "faculty_ids"):
         _set_faculty(ctx.conn, mid, _faculty_ids(ctx.conn, b.faculty_ids))
     ctx.conn.commit()

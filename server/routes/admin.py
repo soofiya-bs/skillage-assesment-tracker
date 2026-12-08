@@ -15,7 +15,7 @@ from ..db import bump_version, get_settings, row, rows
 from ..schemas import (AdminPasswordIn, BatchIn, DepartmentIn, FacultyAssignIn, ImportIn, NewUserIn,
                        SettingsIn, UserUpdateIn, given)
 from .common import ApiError, Ctx, DbRouter, Depends, _int, require_roles
-from .modules import sync_modules
+from .modules import module_teachers_for_new_subjects, sync_modules, teach_in_batches
 
 router = DbRouter(tags=["admin"])
 
@@ -588,15 +588,26 @@ def _apply_teaching(c, uid, b, creating):
             if (bid, subject) not in have:
                 c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)", (uid, bid, subject))
     if given(b, "module_ids") or (creating and b.module_ids):
+        old_mods = {r["module_id"] for r in rows(c, "SELECT module_id FROM module_faculty WHERE faculty_id = ?", (uid,))}
         mids = set()
         for x in (b.module_ids if isinstance(b.module_ids, list) else []):
             i = _int(x)
             if i is None or not row(c, "SELECT 1 x FROM department_modules WHERE id = ?", (i,)):
                 raise ApiError(400, "One of the chosen modules doesn't exist.")
             mids.add(i)
+        chosen = set(mids)
         mids |= linked
         c.execute("DELETE FROM module_faculty WHERE faculty_id = ?", (uid,))
         c.executemany("INSERT INTO module_faculty(module_id, faculty_id) VALUES (?,?)", [(i, uid) for i in sorted(mids)])
+        # a module given (or taken away) here: they teach it in every batch of its department (or stop)
+        active = row(c, "SELECT active FROM users WHERE id = ?", (uid,))
+        for i in sorted((chosen - old_mods - linked) if active and active["active"] else set()):
+            m = row(c, "SELECT department_id, name FROM department_modules WHERE id = ?", (i,))
+            teach_in_batches(c, m["department_id"], m["name"], add=[uid])
+        for i in sorted(old_mods - mids):
+            m = row(c, "SELECT department_id, name FROM department_modules WHERE id = ?", (i,))
+            if m:
+                teach_in_batches(c, m["department_id"], m["name"], remove=[uid])
     else:
         for i in linked:
             c.execute("INSERT OR IGNORE INTO module_faculty(module_id, faculty_id) VALUES (?,?)", (i, uid))
@@ -651,6 +662,7 @@ def create_batch(b: BatchIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
     cur = c.execute("INSERT INTO batches(" + ", ".join(f) + ") VALUES (" + ",".join("?" * len(f)) + ")",
                     tuple(f.values()))
     c.executemany("INSERT INTO batch_subjects(batch_id, subject) VALUES (?,?)", [(cur.lastrowid, x) for x in subjects])
+    module_teachers_for_new_subjects(c, cur.lastrowid, subjects)  # each module's faculty teach it here too
     c.commit()
     bump_version()
     return {"id": cur.lastrowid}
@@ -673,6 +685,7 @@ def update_batch(bid: int, b: BatchIn, ctx: Ctx = Depends(require_roles(MANAGERS
             raise ApiError(400, f"Remove the teacher from {', '.join(busy_)} before taking it off this batch.")
         c.executemany("DELETE FROM batch_subjects WHERE batch_id = ? AND subject = ?", [(bid, x) for x in gone])
         c.executemany("INSERT OR IGNORE INTO batch_subjects(batch_id, subject) VALUES (?,?)", [(bid, x) for x in new])
+        module_teachers_for_new_subjects(c, bid, [x for x in new if x not in old])
     if f:
         c.execute("UPDATE batches SET " + ", ".join(f"{k} = ?" for k in f) + " WHERE id = ?", (*f.values(), bid))
         if "department_id" in f:
@@ -712,7 +725,7 @@ def assign_faculty(bid: int, b: FacultyAssignIn, ctx: Ctx = Depends(require_role
     subject = _teach_subject(c, batch, subject)
     if row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id=? AND batch_id=? AND subject=?",
            (f["id"], batch["id"], subject)):
-        raise ApiError(400, "This teacher already teaches that subject in this batch.")
+        return {"ok": True, "already": True}  # e.g. assigned already through the module
     c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)",
               (f["id"], batch["id"], subject))
     _link_module(c, batch, subject, f["id"])

@@ -483,6 +483,8 @@ def set_batch_modules(bid: int, body: BatchModulesIn, ctx: Ctx = Depends(signed_
             c.execute("UPDATE batch_subjects SET position = ? WHERE batch_id = ? AND subject = ?", (i, bid, old[x.lower()]))
         else:
             c.execute("INSERT INTO batch_subjects(batch_id, subject, position) VALUES (?,?,?)", (bid, x, i))
+    from .modules import module_teachers_for_new_subjects
+    module_teachers_for_new_subjects(c, bid, [x for x in new if x.lower() not in old])  # the module's faculty teach it here
     c.commit()
     bump_version()
     return {"ok": True, "modules": batch_modules(c, b)}

@@ -759,7 +759,9 @@ class ApiTest(unittest.TestCase):
         staff = lambda: next(x for x in call("GET", "/api/admin/users?kind=staff", token=admin)[1] if x["id"] == u["id"])
         st = staff()
         self.assertEqual((st["department_id"], st["department_ids"]), (d1["id"], [d1["id"], d2["id"]]))
-        self.assertEqual({(t["batch_id"], t["subject"]) for t in st["teaches"]}, {(b1["id"], s1), (b2["id"], s2), (b2["id"], "Multi Mod C")})
+        # the modules given to them (A, B) are taught in every batch of their department, like the batch assignments
+        auto = {(b["id"], "Multi Mod A") for b in meta["batches"] if b["department_id"] == d1["id"]} |                {(b["id"], "Multi Mod B") for b in meta["batches"] if b["department_id"] == d2["id"]}
+        self.assertEqual({(t["batch_id"], t["subject"]) for t in st["teaches"]}, {(b1["id"], s1), (b2["id"], s2), (b2["id"], "Multi Mod C")} | auto)
         self.assertEqual({m["id"] for m in st["modules"]}, {m1["id"], m2["id"], m3["id"]})  # C came with its batch subject
         # each department's head sees them (in their staff list and department page)
         tok = login("many.hats@skillage.in", "Hats2026xx")
@@ -1066,6 +1068,52 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn("Old Duplicate", [t["name"] for t in ov["teachers"]])
         mods = call("GET", f"/api/batches/{bid}/modules", token=admin)[1]["modules"]
         self.assertEqual([f["name"] for f in next(m for m in mods if m["subject"] == subject)["faculty"]], ["Ravi Shankar"])
+
+    def test_module_assignment_flows_to_batches_and_profiles(self):
+        admin = login("admin@skillage.in", "admin123")
+        meta = call("GET", "/api/meta", token=admin)[1]
+        did = next(b["department_id"] for b in meta["batches"] if b["name"].startswith("DM"))
+        bids = sorted(b["id"] for b in meta["batches"] if b["department_id"] == did)
+        s, u = call("POST", "/api/users", {"role": "faculty", "name": "Module Flow", "email": "module.flow@skillage.in",
+                                           "password": "Flow2026xx", "department_ids": [did]}, token=admin)
+        self.assertEqual(s, 200, u)
+        fid = u["id"]
+        teaches = lambda: sorted((t["batch_id"], t["subject"]) for t in
+                                 next(x for x in call("GET", "/api/admin/users?kind=staff", token=admin)[1] if x["id"] == fid)["teaches"])
+        # a new module goes on every batch of the department; given to nobody, it stays unassigned
+        _, m = call("POST", f"/api/departments/{did}/modules", {"name": "Flow Module"}, token=admin)
+        bm = lambda name: [x for x in call("GET", "/api/meta", token=admin)[1]["batch_modules"] if x["subject"] == name]
+        self.assertEqual(sorted(x["batch_id"] for x in bm("Flow Module")), bids)
+        self.assertTrue(all(not x["faculty"] for x in bm("Flow Module")))
+        self.assertEqual(teaches(), [])
+        # the admin gives the module to them: it shows on their profile as taught in every batch, and on the batches
+        self.assertEqual(call("PUT", f"/api/modules/{m['id']}", {"faculty_ids": [fid]}, token=admin)[0], 200)
+        self.assertEqual(teaches(), [(b, "Flow Module") for b in bids])
+        self.assertTrue(all([f["id"] for f in x["faculty"]] == [fid] for x in bm("Flow Module")))
+        ftok = login("module.flow@skillage.in", "Flow2026xx")
+        fmeta = call("GET", "/api/meta", token=ftok)[1]
+        self.assertTrue(set(bids) <= {b["id"] for b in fmeta["batches"]})
+        self.assertEqual(sorted(x["batch_id"] for x in fmeta["batch_modules"] if x["mine"]), bids)
+        # renaming the module carries over to the batches
+        self.assertEqual(call("PUT", f"/api/modules/{m['id']}", {"name": "Flow Module 2"}, token=admin)[0], 200)
+        self.assertEqual(teaches(), [(b, "Flow Module 2") for b in bids])
+        # a new batch of the department starts with the module and its teacher
+        s, nb = call("POST", "/api/batches", {"name": "DM Flow Batch", "department_id": did, "mode": "offline",
+                                              "class_days": [0, 1], "subjects": ["Flow Module 2"]}, token=admin)
+        self.assertEqual(s, 200, nb)
+        self.assertIn((nb["id"], "Flow Module 2"), teaches())
+        # taking the module away removes the teaching
+        self.assertEqual(call("PUT", f"/api/modules/{m['id']}", {"faculty_ids": []}, token=admin)[0], 200)
+        self.assertEqual(teaches(), [])
+        # giving it on their profile does the same
+        self.assertEqual(call("PUT", f"/api/users/{fid}", {"module_ids": [m["id"]]}, token=admin)[0], 200)
+        self.assertEqual(sorted(teaches()), sorted([(b, "Flow Module 2") for b in bids] + [(nb["id"], "Flow Module 2")]))
+        self.assertEqual(call("PUT", f"/api/users/{fid}", {"module_ids": []}, token=admin)[0], 200)
+        self.assertEqual(teaches(), [])
+        # tidy up
+        call("DELETE", f"/api/modules/{m['id']}", token=admin)
+        call("DELETE", f"/api/batches/{nb['id']}", token=admin)
+        call("PUT", f"/api/users/{fid}", {"active": False}, token=admin)
 
     def test_attendance_counts_in_the_overall_score(self):
         meta = call("GET", "/api/meta", token=self.head)[1]
@@ -1426,7 +1474,9 @@ class ApiTest(unittest.TestCase):
         s, f = call("POST", "/api/users", {"role": "faculty", "name": "Kiran Rao", "email": "kiran.rao.new@skillage.in",
                                            "password": "kiran123", "batch_id": bid, "subject": "AWS"}, token=admin)
         self.assertEqual(s, 200, f)
-        self.assertEqual(call("POST", f"/api/batches/{bid}/faculty", {"faculty_id": f["id"], "subject": "AWS"}, token=admin)[0], 400)
+        # assigning them again (e.g. already assigned through the module) is accepted and adds nothing
+        s, r = call("POST", f"/api/batches/{bid}/faculty", {"faculty_id": f["id"], "subject": "AWS"}, token=admin)
+        self.assertEqual((s, r.get("already")), (200, True))
         # teachers can only be given one of the batch's own subjects
         self.assertEqual(call("POST", f"/api/batches/{bid}/faculty", {"faculty_id": f["id"], "subject": "GCP"}, token=admin)[0], 400)
         self.assertEqual(call("POST", f"/api/batches/{bid}/faculty", {"faculty_id": f["id"], "subject": "Azure"}, token=admin)[0], 200)

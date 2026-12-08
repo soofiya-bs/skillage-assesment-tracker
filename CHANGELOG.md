@@ -4,6 +4,21 @@ Every release of the Skillage AI Assessment Tracker, newest first. Times are whe
 (India Standard Time). Each release keeps the database compatible with the one before it, so any release
 can be rolled back without losing data.
 
+## 2026-12-08
+
+### 10:57 · Module assignments flow to batches and profiles
+- **The Modules page is the source of who teaches what.** Giving a module to a faculty member (on the
+  **Modules** page or in the **Modules** checklist of their profile) makes them its teacher in every batch of
+  the department; it appears at once on their profile's batches and subjects, in the batch's module list, in
+  their tasks and in their module evaluations. Taking the module away removes that teaching.
+- Every department module is on each of the department's batch lists (in the batch's own order); a new module
+  is added to all of them. Modules nobody is given stay unassigned and show as having no teacher.
+- Renaming a module renames it in every batch and teaching assignment. A new batch, or a module newly added to
+  a batch, gets the module's faculty as its teachers.
+- Assigning a teacher who already teaches that subject in the batch is no longer an error.
+- The live data was brought in line once: each batch now lists all of its department's modules, and each
+  module's faculty teach it in all of the department's batches.
+
 ## 2026-12-07
 
 ### 17:03 · Modules reused for faculty profiles and tasks
