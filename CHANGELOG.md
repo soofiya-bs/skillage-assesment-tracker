@@ -6,6 +6,10 @@ can be rolled back without losing data.
 
 ## 2026-12-08
 
+### 11:05 · My batches without the teacher list
+- **My batches** no longer prints the long line of every subject and its teacher under each batch; it shows
+  just the department and timing. Who teaches each module is on the batch report and the Modules page.
+
 ### 10:57 · Module assignments flow to batches and profiles
 - **The Modules page is the source of who teaches what.** Giving a module to a faculty member (on the
   **Modules** page or in the **Modules** checklist of their profile) makes them its teacher in every batch of

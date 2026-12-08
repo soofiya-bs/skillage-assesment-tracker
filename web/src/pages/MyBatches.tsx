@@ -6,7 +6,7 @@ import { Badge, EmptyState, Loaded, StatusBadge, StudentLink } from "../componen
 import { api } from "../lib/api";
 import { batchTypeText, num } from "../lib/format";
 
-// A mentor's batches (also faculty members who mentor one): teachers and the full student list.
+// A mentor's batches (also faculty members who mentor one): the full student list.
 const BAND: Record<string, [string, string]> = {
   excellent: ["Excellent", "b-evaluated"],
   good: ["Good", "b-good"],
@@ -24,7 +24,7 @@ export function MyBatchesPage() {
       <div className="head">
         <div>
           <h1>My batches</h1>
-          <div className="muted">The batches you mentor, {user.name.split(" ")[0]}: who teaches what, and every student with their contact details and progress.</div>
+          <div className="muted">The batches you mentor, {user.name.split(" ")[0]}: every student with their contact details and progress.</div>
         </div>
         <input type="search" placeholder="Search name, roll no, email or phone" style={{ maxWidth: 300 }} value={text} onChange={(e) => setText(e.target.value)} />
       </div>
@@ -57,7 +57,6 @@ export function MyBatchesPage() {
                     </div>
                     <div className="small muted mb">
                       {b.department_name} · {batchTypeText(b.class_days, b.timing)}
-                      {b.teachers.length ? " · " + b.teachers.map((t: any) => `${t.subject}: ${t.name}`).join(", ") : " · no teachers assigned yet"}
                     </div>
                     <div className="tablewrap">
                       <table>
