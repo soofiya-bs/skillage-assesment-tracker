@@ -386,7 +386,7 @@ def import_students(b: ImportIn, ctx: Ctx = Depends(require_roles(MANAGERS))):
                 raise ApiError(400, f"unknown batch '{batch}'")
             res = _add_student(c, NewUserIn(name=name, email=email, batch_id=bid, roll_no=roll,
                                              phone=phone, password=b.password))
-            c.commit()
+            c.commit_now()  # each line stands alone: a bad line later must not undo the good ones
             created.append({"line": n, "name": name, **res})
         except ApiError as e:
             c.rollback()

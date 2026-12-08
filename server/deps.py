@@ -86,6 +86,12 @@ def _open_conn():
     return acquire()
 
 
+def _start_request(conn):
+    """Confirm the schema is current, then hold the handler's commits until the request ends."""
+    ensure_schema(conn)
+    conn.defer_commit, conn.commit_requested = True, False
+
+
 async def open_db():
     """Dependency: a pooled connection (server/db.py acquire/release) for this request."""
     db = RequestDb()
@@ -96,7 +102,7 @@ async def open_db():
         db.close()
         raise ApiError(503, "The database is not reachable right now. Please try again shortly.")
     try:
-        await db.run(ensure_schema, db.conn)
+        await db.run(_start_request, db.conn)
         yield db
     finally:
         try:
@@ -229,15 +235,29 @@ def _audit_detail(body):
 
 # ================================================================ router that runs handlers on the request thread
 def _run_handler(fn, ctx, kwargs):
-    """Runs on the request's database thread: handler, audit entry, response."""
+    """Runs on the request's database thread: handler, audit entry, ONE commit, response.
+
+    The request is one transaction. A handler's own conn.commit() calls are held back (see
+    db.PgConn.commit); its changes and the audit entry are committed together here, after the
+    handler succeeds. Any error rolls back everything the request wrote, so a failure halfway
+    through never leaves half-saved data. (conn.commit_now() is for the rare write that must
+    survive a failed request, such as counting a failed login.)"""
+    conn = ctx.conn
     try:
         res = fn(**kwargs)
         u = ctx.user
         if ctx.request.method != "GET" and u and u["role"] != "student" and fn.__name__ not in AUDIT_SKIP:
             security.audit(ctx, fn.__name__, ctx.request.url.path, _audit_detail(ctx.raw_body))
-            ctx.conn.commit()
+        if ctx.request.method != "GET" or conn.commit_requested:
+            conn.commit_now()
     except ApiError as e:
+        conn.rollback()
         return error_response(e.status, e.msg, ctx.set_cookies)
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.commit_requested = False
     if isinstance(res, Response):
         return res
     if isinstance(res, RawResponse):

@@ -234,6 +234,7 @@ run.py              entry point (python run.py [--seed] [--port 8000])
 start.bat           Windows double-click launcher
 server/
   db.py             schema, live SQL view v_student_task, settings
+  migrations.py     versioned schema changes (python -m server.migrations)
   auth.py           PBKDF2 passwords, sessions, role scoping
   scoring.py        composite / normalized score, ranks, champions (per-batch, cached)
   reports.py        mentor, faculty, student, batch, department reports + CSV
@@ -248,7 +249,8 @@ server/
                     reports), admin
   seed.py           demo data
   security.py       password rules, login limits, reset links + email, audit log
-  pgcopy.py         copy SQLite data into Postgres (deploys)
+  pgcopy.py         copy SQLite data into Postgres (deploys; backs the live data up before --reset)
+  pgbackup.py       back up the live Postgres database into a local SQLite file
 web/                frontend source: React + TypeScript, built with Vite
   index.html        page shell (no inline scripts: the CSP forbids them)
   src/main.tsx      start-up: TanStack Query, hash router, service worker
@@ -262,7 +264,8 @@ web/                frontend source: React + TypeScript, built with Vite
 public/             BUILD OUTPUT of `npm run build` (index.html, assets/, sw.js, manifest, icons);
                     served by run.py locally and straight from the CDN on Vercel. Don't edit by hand.
 package.json        npm scripts: dev, build, typecheck
-tests/              end-to-end API tests: python -m unittest discover tests -v
+tests/              API, access-control, migration and transaction tests (see "Tests" below)
+.github/workflows/  CI: the tests on Postgres and SQLite, and the frontend build, on every push
 CHANGELOG.md        every release, with dates
 ```
 
@@ -287,8 +290,27 @@ The API is a FastAPI app (`server/app.py`). Local runs use uvicorn (`python run.
 
 - **Adding an endpoint:** write a plain `def` handler in the right `server/routes/*.py` router and choose who may call it with a dependency: `ctx: Ctx = Depends(public)`, `Depends(signed_in)` or `Depends(require_roles(...))`. Put the request body in a Pydantic model in `server/schemas.py`. The handler gets the database connection as `ctx.conn`. It returns a dict or list (sent as JSON) or raises `ApiError(status, "message")`, which becomes `{"error": "message"}`.
 - **Threads:** each request runs all its database work on one worker thread (`DbRouter` does this for you). SQLite connections can't be shared between threads.
+- **One transaction per request:** a handler's `ctx.conn.commit()` is held back; `DbRouter` commits once after the handler returns, together with its audit-log entry, and rolls everything back if the handler raises. A request that fails halfway therefore saves nothing. Use `ctx.conn.commit_now()` only for a write that must stick even when the request fails (a failed-login count, a reset link saved before it is emailed, each line of a bulk import).
+- **Errors:** an unexpected error answers with a short reference code ("reference 3f9a1c2e") and prints `ERROR ref=3f9a1c2e` with the full traceback to the server log, so a reported code finds the exact error (Vercel → Project → Logs).
+- **Changing the database:** never edit a table by hand on the live site. Add a numbered step to `MIGRATIONS` in `server/migrations.py` (SQL for both Postgres and SQLite), add the table or column to the `CREATE TABLE` text in `server/db.py` for brand-new databases, and keep the change additive so any release can be rolled back. `python -m server.migrations` applies it; `tests/test_schema.py` fails if the SQLite and Postgres schemas drift apart.
 - **Security:** browsers use the httpOnly `sk_session` cookie, and every change must send the `sk_csrf` cookie value back in `X-CSRF-Token`. API clients use `Authorization: Bearer <token>` (log in with `"want_token": true`). Login and password-reset attempts are rate limited. Every successful change by staff goes to the audit log under the handler's name.
 - **API docs:** `/api/docs` (on by default locally; set `SKILLAGE_API_DOCS=1` to enable elsewhere).
+
+### Tests
+
+```bash
+python -m unittest discover tests -v
+```
+
+That runs everything on SQLite. To run it on Postgres as well (what the live site uses), start a scratch Postgres, for example with Docker, and point `TEST_DATABASE_URL` at it. Never use the live database: the tests wipe it.
+
+```bash
+docker run -d --name skillage-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=skillage_test -p 55432:5432 postgres:16
+set TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55432/skillage_test
+python -m unittest discover tests -v
+```
+
+GitHub runs both, plus the frontend build, on every push (`.github/workflows/tests.yml`). Among them, `test_access_*` calls every endpoint as faculty, a mentor, a student and a department head and fails if anyone can see or change a batch, student, task, group or module outside their scope. When you add an endpoint, it is checked automatically.
 
 ### Main API endpoints
 
@@ -313,9 +335,11 @@ Already built in:
   - password rules: 8+ characters, letters and numbers
   - forgot password by email (see below)
 - **Login protection:** 5 failed attempts lock an account for 15 minutes, and 30 failures lock a network address.
-- **Sessions are httpOnly cookies with CSRF protection.** The browser's scripts never see the login token, and every change needs the CSRF header. There's also a Content-Security-Policy plus the other security headers.
+- **Sessions are httpOnly cookies with CSRF protection.** The browser's scripts never see the login token, and every change needs the CSRF header. The database stores only a SHA-256 of each token, so a copy of the database can't be used to sign in. There's also a Content-Security-Policy plus the other security headers.
 - **An activity log (Settings) records every change made by staff:** who, what, when and from where.
 - **A daily voice-question limit per person** (Settings, default 100).
+- **The Claude voice engine has a 22-second budget** for all its steps, inside the 30-second hosting limit; a question that would take longer is answered by the built-in engine instead of failing.
+- **Versioned migrations and backups:** see [DEPLOY.md](DEPLOY.md) (`python -m server.migrations`, `python -m server.pgbackup`).
 - **A daily cleanup job** (Vercel Cron) removes expired sessions, old login attempts and used reset links.
 - **Installable app (PWA)** with light auto-refresh of the dashboard. The frontend (React + TypeScript, built by Vite) is served straight from Vercel's CDN.
 
@@ -331,7 +355,7 @@ Settings to add in Vercel → Project → Settings → Environment Variables:
 Still to decide or do:
 
 1. **Plans:** Vercel Hobby is non-commercial, so real use needs **Vercel Pro**. **Neon Launch** gives an always-on database and 7-day backups.
-2. **Error tracking** (e.g. Sentry) and uptime alerts.
+2. **Error tracking** (e.g. Sentry) and uptime alerts. Until then, errors carry a reference code that is in the Vercel logs.
 3. **File uploads** for submissions (e.g. Vercel Blob). Today work is submitted as text or a link.
 4. **Tests for the frontend** (e.g. Vitest + Testing Library, Playwright for the main flows). The frontend is React + TypeScript and the backend FastAPI.
 5. **Attendance** as a score component, and WhatsApp or email copies of the in-app notifications.

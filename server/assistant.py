@@ -17,6 +17,7 @@ and every question is written to assistant_log for accountability.
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
@@ -30,6 +31,9 @@ from .scheduler import list_events
 from .scoring import compute_all, leaderboard
 
 API_URL = "https://api.anthropic.com/v1/messages"
+# All Claude round trips of one question must finish inside this many seconds: the hosting function
+# is stopped after 30 (vercel.json maxDuration), and the database work and reply need the rest.
+TIME_BUDGET = 22
 MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
 NUM_WORDS = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
@@ -303,13 +307,17 @@ def _ask_claude(tools, question, key):
                            name=tools.user["name"], today=datetime.now().strftime("%A %d %B %Y"))
     messages = [{"role": "user", "content": question}]
     cards = []
+    deadline = time.monotonic() + TIME_BUDGET
     for _ in range(6):
+        left = deadline - time.monotonic()
+        if left < 3:  # not enough time for another round trip: the built-in engine answers instead
+            raise TimeoutError("AI answer took too long")
         body = json.dumps({"model": MODEL, "max_tokens": 600, "system": system,
                            "tools": TOOL_SPECS, "messages": messages}).encode()
         req = urllib.request.Request(API_URL, data=body, headers={
             "content-type": "application/json", "x-api-key": key,
             "anthropic-version": "2023-06-01"})
-        with urllib.request.urlopen(req, timeout=45) as r:
+        with urllib.request.urlopen(req, timeout=left) as r:
             resp = json.loads(r.read())
         messages.append({"role": "assistant", "content": resp["content"]})
         uses = [c for c in resp["content"] if c["type"] == "tool_use"]

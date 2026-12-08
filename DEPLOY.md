@@ -17,6 +17,35 @@ npm install
 npm run build
 ```
 
+## Before every deploy: upgrade the database
+
+The database schema is versioned (`server/migrations.py`). Apply any new step to the live database yourself, so a
+problem shows up on your machine rather than on the live site:
+
+```bash
+npx vercel env pull .env.local
+python -m server.migrations --check     # lists what is pending (changes nothing)
+python -m server.pgbackup               # a backup copy first, in data/backups/
+python -m server.migrations             # applies it, all in one transaction
+```
+
+If you forget, the first request after the deploy applies the pending steps itself (only one server instance
+does it, under a lock), so the site keeps working; the command above just lets you see a failure first. Every step
+keeps the database compatible with the release before it, so you can still roll a deploy back.
+
+## Backups
+
+`python -m server.pgbackup` copies the live database into a local file, `data/backups/live-<date>-<time>.db`, which
+never gets uploaded. Take one before every deploy and before any bulk change. To look at a backup, run
+`set SKILLAGE_DB=data\backups\live-....db` and then `python run.py`. To put one back on the live site (this replaces everything there):
+
+```bash
+python -m server.pgcopy --sqlite data/backups/live-....db --reset
+```
+
+`pgcopy --reset` always saves a fresh backup of the live data first and asks you to type the database's host name
+before it deletes anything. Neon also keeps its own restore history (7 days on the Launch plan).
+
 ## One-time setup
 
 1. **Sign in to Vercel** (in this folder):
@@ -55,7 +84,7 @@ npm run build
 
 ## Later updates
 
-Code changes only need `npm run build` (to check the frontend builds) and then `npx vercel deploy --prod --yes`. Data entered on the live site stays in Postgres. Don't re-run `pgcopy` unless you mean to replace the live data with your local data (`--reset`).
+Code changes need `npm run build` (to check the frontend builds), the database upgrade above, and then `npx vercel deploy --prod --yes`. Data entered on the live site stays in Postgres. Don't re-run `pgcopy` unless you mean to replace the live data with your local data (`--reset`).
 
 ## Starting the live site over, empty
 
@@ -67,7 +96,7 @@ npx vercel env pull .env.local
 python -m server.pgcopy --reset --new-passwords
 ```
 
-The first command makes the local database empty with one admin (a backup of the old one is kept in `data/`). The last one **replaces all live data** with it and writes the admin's new password to `data/deploy-logins.csv`. This cannot be undone on the live site, so be sure first.
+The first command makes the local database empty with one admin (a backup of the old one is kept in `data/`). The last one **replaces all live data** with it and writes the admin's new password to `data/deploy-logins.csv`. It first saves a backup of the live data in `data/backups/` and asks you to confirm with the database host name.
 
 ## Optional settings (Vercel → Project → Settings → Environment Variables)
 

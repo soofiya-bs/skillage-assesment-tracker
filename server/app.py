@@ -10,6 +10,8 @@ Interactive API docs: http://localhost:8000/api/docs (local runs; set SKILLAGE_A
 import asyncio
 import mimetypes
 import os
+import secrets
+import sys
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler
@@ -133,8 +135,13 @@ class SecurityMiddleware:
         try:
             await self.app(scope, receive, send_wrapper)
         except Exception:  # anything that escaped the exception handlers
+            # a short reference ties what the person sees to the full traceback in the server log
+            # (Vercel → Project → Logs: search for "ref=<code>")
+            ref = secrets.token_hex(4)
+            print(f"ERROR ref={ref} {scope.get('method', '')} {path}", file=sys.stderr, flush=True)
             traceback.print_exc()
-            await error_response(500, "Internal error - see server log.")(scope, receive, send_wrapper)
+            await error_response(500, f"Something went wrong on the server (reference {ref}). Please try again; "
+                                      "if it keeps happening, send this reference to your admin.")(scope, receive, send_wrapper)
 
 
 app.add_middleware(SecurityMiddleware)

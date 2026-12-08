@@ -4,6 +4,10 @@
     python -m server.pgcopy --reset             wipe the Postgres tables first
     python -m server.pgcopy --new-passwords     give every account a fresh random password
                                                 and write them to data/deploy-logins.csv
+    python -m server.pgcopy --sqlite FILE       copy another file (e.g. a backup from server.pgbackup)
+
+Before --reset replaces a database that has data, it saves a backup of it in data/backups/
+(see server/pgbackup.py) and asks you to type the database's host name to confirm.
 
 The local SQLite file is only read, never changed.
 """
@@ -23,13 +27,15 @@ TABLES = ["departments", "users", "batches", "batch_subjects", "enrollments", "f
           "submissions", "events", "announcements", "settings", "assistant_log", "referrals",
           "grievances", "grievance_messages", "suggestions", "suggestion_messages",
           "department_modules", "module_faculty", "user_departments",
-          "batch_groups", "group_members", "attendance", "leave_requests", "leave_documents", "notifications", "module_ratings", "module_evals", "module_coverage"]
+          "batch_groups", "group_members", "attendance", "leave_requests", "leave_documents", "notifications", "module_ratings", "module_evals", "module_coverage",
+          "audit_log"]
 SERIAL_TABLES = [t for t in TABLES if t in db._ID_TABLES]
 
 
 def _reset(pg):
     pg.execute("DROP VIEW IF EXISTS v_student_task")
-    for t in reversed(TABLES + ["sessions", "app_state", "batch_state", "batch_scores"]):
+    for t in reversed(TABLES + ["sessions", "app_state", "batch_state", "batch_scores", "schema_migrations",
+                               "login_attempts", "password_resets"]):
         pg.execute(f"DROP TABLE IF EXISTS {t} CASCADE")
     pg.commit()
 
@@ -113,6 +119,22 @@ def new_passwords(url, out_file):
     return len(out)
 
 
+def conninfo_host(url):
+    from psycopg.conninfo import conninfo_to_dict
+    return conninfo_to_dict(url).get("host") or "localhost"
+
+
+def _live_rows(url):
+    """How many accounts the Postgres database holds (0 when it has no tables yet)."""
+    pg = db.PgConn(url)
+    try:
+        if not pg.execute("SELECT to_regclass('users') IS NOT NULL ok").fetchone()["ok"]:
+            return 0
+        return pg.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+    finally:
+        pg.close()
+
+
 def _load_env_file():
     """Read DATABASE_URL from .env.local (written by `vercel env pull`) if it isn't set."""
     for name in (".env.local", ".env"):
@@ -130,6 +152,7 @@ def main():
     p.add_argument("--sqlite", default=str(db.DB_PATH))
     p.add_argument("--reset", action="store_true", help="drop the Postgres tables first")
     p.add_argument("--new-passwords", action="store_true", help="give every account a new random password")
+    p.add_argument("--yes", action="store_true", help="skip the --reset confirmation (a backup is still taken)")
     a = p.parse_args()
     _load_env_file()
     url = db.database_url()
@@ -137,6 +160,14 @@ def main():
         sys.exit("Set DATABASE_URL (or run `vercel env pull .env.local`) first.")
     if not Path(a.sqlite).is_file():
         sys.exit(f"{a.sqlite} not found. Run `python run.py --seed` once to create it.")
+    if a.reset and _live_rows(url):
+        host = conninfo_host(url)
+        print(f"--reset will DELETE everything in the Postgres database at {host} and replace it with {a.sqlite}.")
+        if not a.yes and input(f"Type the host name ({host}) to continue: ").strip() != host:
+            sys.exit("Stopped; nothing was changed.")
+        from .pgbackup import backup
+        print("Saving a backup of the current data first ...")
+        backup(url)
     print(f"Copying {a.sqlite} to Postgres ...")
     copy(a.sqlite, url, reset=a.reset)
     if a.new_passwords:

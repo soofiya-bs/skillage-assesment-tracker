@@ -66,7 +66,7 @@ def forgot_password(b: ForgotPasswordIn, ctx: Ctx = Depends(public)):
     if u and security.reset_requests_recent(ctx.conn, email) < security.RESET_MAX_PER_EMAIL:
         security.record_reset_request(ctx.conn, email)
         token = security.create_reset(ctx.conn, u["id"])
-        ctx.conn.commit()
+        ctx.conn.commit_now()  # the link must be saved before it is emailed
         base = os.environ.get("APP_URL") or f"{'https' if ctx.secure else 'http'}://{ctx.headers.get('Host', 'localhost')}"
         link = f"{base.rstrip('/')}/#/reset?token={token}"
         inst = html.escape(institute_name(ctx.conn))

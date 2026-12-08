@@ -1743,5 +1743,93 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn(str(acct["roll_no"]), r["answer"])
 
 
+    # ------------------------------------------------------------ access control, every endpoint
+    # Attendance is open to all staff on purpose (server/routes/attendance.py: anyone on the teaching
+    # staff may take attendance in any batch, e.g. when covering a class).
+    OPEN_TO_ALL_STAFF = {"day_sheet", "save_sheet", "batch_report"}
+
+    def _scoped_users(self):
+        from server import auth, db as dbm
+        c = dbm.connect()
+        try:
+            out = []
+            for name in ("faculty", "mentor", "student", "acc_head"):
+                tok = getattr(self, name)
+                u = auth.user_from_token(c, tok)
+                out.append((name, tok, u, auth.visible_batch_ids(c, u), auth.visible_department_ids(c, u)))
+            return c, out
+        except Exception:
+            c.close()
+            raise
+
+    def test_access_no_list_endpoint_shows_other_batches(self):
+        """Every GET list, for every limited role: no batch or student outside what they may see."""
+        from server.db import rows
+        c, users = self._scoped_users()
+        try:
+            batch_of = {r["student_id"]: r["batch_id"] for r in rows(c, "SELECT student_id, batch_id FROM enrollments")}
+        finally:
+            c.close()
+        paths = sorted({r.path for r in app.app.routes if "GET" in getattr(r, "methods", set())
+                        and r.path.startswith("/api/") and "{" not in r.path and r.path != "/api/cron/cleanup"})
+        self.assertGreater(len(paths), 20)
+        for name, tok, u, batches, _ in users:
+            for path in paths:
+                s, data = call("GET", path, token=tok, raw=True)
+                if s != 200 or not data.lstrip().startswith(("{", "[")):
+                    continue
+                leaks = set()
+
+                def walk(x):
+                    if isinstance(x, dict):
+                        b, sid = x.get("batch_id"), x.get("student_id")
+                        if isinstance(b, int) and b not in batches:
+                            leaks.add(f"batch {b}")
+                        if isinstance(sid, int) and sid in batch_of and batch_of[sid] not in batches:
+                            leaks.add(f"student {sid}")
+                        for v in x.values():
+                            walk(v)
+                    elif isinstance(x, list):
+                        for v in x:
+                            walk(v)
+                walk(json.loads(data))
+                self.assertFalse(leaks, f"{name} sees {sorted(leaks)[:5]} through GET {path}")
+
+    def test_access_id_endpoints_refuse_other_batches(self):
+        """Every endpoint that takes a batch, task, student, group, module or department id refuses
+        one the caller may not see (any method; the request bodies are empty)."""
+        from server.db import row
+        c, users = self._scoped_users()
+        try:
+            for name, tok, u, batches, depts in users:
+                notin = lambda ids: ",".join(map(str, ids)) or "0"  # noqa: E731
+                ids = {
+                    "bid": row(c, f"SELECT id FROM batches WHERE id NOT IN ({notin(batches)}) LIMIT 1"),
+                    "did": row(c, f"SELECT id FROM departments WHERE id NOT IN ({notin(depts)}) LIMIT 1"),
+                    "task_id": row(c, f"SELECT id FROM tasks WHERE batch_id NOT IN ({notin(batches)}) LIMIT 1"),
+                    "sid": row(c, f"SELECT student_id id FROM enrollments WHERE batch_id NOT IN ({notin(batches)}) LIMIT 1"),
+                    "gid": row(c, f"SELECT id FROM batch_groups WHERE batch_id NOT IN ({notin(batches)}) LIMIT 1"),
+                    "mid": row(c, f"SELECT id FROM department_modules WHERE department_id NOT IN ({notin(depts)}) LIMIT 1"),
+                }
+                ids = {k: v["id"] for k, v in ids.items() if v}
+                self.assertIn("bid", ids)
+                tried = 0
+                for r in app.app.routes:
+                    path = r.path
+                    if not path.startswith("/api/") or "{" not in path:
+                        continue
+                    for k, v in ids.items():
+                        path = path.replace("{%s:int}" % k, str(v))
+                    if "{" in path or (u["role"] != "student" and r.endpoint.__name__ in self.OPEN_TO_ALL_STAFF):
+                        continue  # an id we have no out-of-scope example for (users, leaves, ...)
+                    for m in r.methods:
+                        s, res = call(m, path, None if m in ("GET", "DELETE") else {}, tok)
+                        tried += 1
+                        self.assertGreaterEqual(s, 400, f"{name} got {s} from {m} {path}: {str(res)[:120]}")
+                self.assertGreater(tried, 20)
+        finally:
+            c.close()
+
+
 if __name__ == "__main__":
     unittest.main()

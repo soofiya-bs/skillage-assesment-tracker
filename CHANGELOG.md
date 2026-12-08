@@ -4,6 +4,29 @@ Every release of the Skillage AI Assessment Tracker, newest first. Times are whe
 (India Standard Time). Each release keeps the database compatible with the one before it, so any release
 can be rolled back without losing data.
 
+## Unreleased
+
+### Reliability: migrations, atomic saves, backups and CI
+- **Versioned database migrations** (`server/migrations.py`, `python -m server.migrations`). Each schema change runs
+  once and is recorded in a new `schema_migrations` table. On Postgres all pending steps run in one transaction under
+  a lock. The server no longer re-runs the whole schema on the first request of every instance: it checks the
+  version with one query. Migration 1 is the existing schema (it runs safely against the live database);
+  migration 2 stores session tokens hashed.
+- **Every request is one transaction.** A change and its audit-log entry are saved together, and a request that
+  fails halfway saves nothing. Previously each handler committed on its own and the audit entry separately.
+- **Backups:** `python -m server.pgbackup` copies the live database into `data/backups/`. `pgcopy --reset` now takes
+  such a backup and asks for the database host name before it replaces anything. It also clears old login attempts
+  and reset links, and copies the activity log.
+- **Server errors carry a reference code** that matches an `ERROR ref=…` line with the full traceback in the logs.
+- **The Claude voice engine has a 22-second budget** (the hosting limit is 30 seconds); slower questions are
+  answered by the built-in engine instead of failing.
+- **Session tokens are stored as SHA-256 hashes.** Open sessions are converted, so nobody is signed out. Rolling
+  back to an earlier release signs everyone out once.
+- **Tests:** the suite now runs on Postgres too (`TEST_DATABASE_URL`), checks that the SQLite and Postgres schemas
+  match, tests backup and restore, transactions and migrations, and calls every endpoint as faculty, mentor, student
+  and department head to make sure nobody reaches another batch's data. GitHub runs it on every push
+  (`.github/workflows/tests.yml`).
+
 ## 2026-12-08
 
 ### 11:15 · Day plans, activity hours and extra classes

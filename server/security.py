@@ -48,7 +48,7 @@ def record_failed_login(conn, email, ip):
     now = _now()
     conn.execute("INSERT INTO login_attempts(key, at) VALUES (?,?)", ("email:" + (email or "").lower(), now))
     conn.execute("INSERT INTO login_attempts(key, at) VALUES (?,?)", ("ip:" + (ip or ""), now))
-    conn.commit()
+    conn.commit_now()  # must count even though the login request then fails
 
 
 def clear_failed_logins(conn, email):
@@ -73,7 +73,9 @@ def set_password(conn, user_id, pw, must_change=False, keep_session=None):
     conn.execute("UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?",
                  (hash_password(pw), 1 if must_change else 0, user_id))
     # sign the account out everywhere else
-    conn.execute("DELETE FROM sessions WHERE user_id = ? AND token != ?", (user_id, keep_session or ""))
+    from .auth import session_key
+    conn.execute("DELETE FROM sessions WHERE user_id = ? AND token != ?",
+                 (user_id, session_key(keep_session) if keep_session else ""))
 
 
 # ---------------------------------------------------------------- reset links

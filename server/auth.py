@@ -52,6 +52,12 @@ def verify_password(password, stored):
         return False
 
 
+def session_key(token):
+    """What the sessions table stores: a SHA-256 of the token, so a copy of the database (a backup,
+    a leaked export) can't be used to sign in as anyone. The browser keeps the token itself."""
+    return hashlib.sha256((token or "").encode()).hexdigest()
+
+
 def login(conn, email, password):
     u = row(conn, "SELECT * FROM users WHERE lower(email) = lower(?) AND active = 1", ((email or '').strip(),))
     if not u or not verify_password(password, u["password_hash"]):
@@ -60,13 +66,13 @@ def login(conn, email, password):
     exp = (datetime.now() + timedelta(hours=SESSION_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     conn.execute("DELETE FROM sessions WHERE expires_at < datetime('now','localtime')")
     conn.execute("INSERT INTO sessions(token, user_id, expires_at) VALUES (?,?,?)",
-                 (token, u["id"], exp))
+                 (session_key(token), u["id"], exp))
     conn.commit()
     return token, public_user(conn, u)
 
 
 def logout(conn, token):
-    conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    conn.execute("DELETE FROM sessions WHERE token = ?", (session_key(token),))
     conn.commit()
 
 
@@ -75,7 +81,7 @@ def user_from_token(conn, token):
         return None
     u = row(conn, """SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
                      WHERE s.token = ? AND s.expires_at > datetime('now','localtime')
-                       AND u.active = 1""", (token,))
+                       AND u.active = 1""", (session_key(token),))
     return public_user(conn, u) if u else None
 
 

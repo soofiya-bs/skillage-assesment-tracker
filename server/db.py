@@ -165,7 +165,19 @@ class PgConn:
     def executescript(self, script):
         self._c.execute(script)
 
+    # While a request runs, commit() only notes that the handler wants its changes kept; the request
+    # router commits once at the end (with the audit entry), or rolls everything back on an error.
+    # commit_now() commits immediately, for the few writes that must stick even if the request fails.
+    defer_commit = False
+    commit_requested = False
+
     def commit(self):
+        if self.defer_commit:
+            self.commit_requested = True
+            return
+        self._c.commit()
+
+    def commit_now(self):
         self._c.commit()
 
     def rollback(self):
@@ -959,6 +971,7 @@ def acquire():
 
 
 def release(c):
+    c.defer_commit = c.commit_requested = False
     if not isinstance(c, PgConn):
         c.close()
         return
@@ -981,43 +994,69 @@ def release(c):
     c.close()
 
 
+class SqliteConn(sqlite3.Connection):
+    """sqlite3 connection with the same deferred commit() / commit_now() as PgConn."""
+    defer_commit = False
+    commit_requested = False
+
+    def commit(self):
+        if self.defer_commit:
+            self.commit_requested = True
+            return
+        super().commit()
+
+    def commit_now(self):
+        super().commit()
+
+
 def connect_sqlite(path=None):
     path = Path(path or DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
+    conn = sqlite3.connect(path, timeout=10, factory=SqliteConn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
 
-_pg_ready = False
+_schema_ok = False
 
 
 def ensure_schema(conn):
-    """Create/upgrade the Postgres schema once per server process."""
-    global _pg_ready
-    if isinstance(conn, PgConn) and not _pg_ready:
-        init_db(conn)
-        _pg_ready = True
+    """Request path: one small query per server process to confirm the database is up to date.
+
+    The real upgrade is `python -m server.migrations`, run before deploying. If that step was
+    missed, the first request of a process applies what is pending (under a lock, so only one
+    instance does it) rather than failing every request."""
+    global _schema_ok
+    if _schema_ok:
+        return
+    from . import migrations
+    if migrations.current_version(conn) < migrations.LATEST:
+        print("Database schema is behind this code; applying migrations now. "
+              "Run `python -m server.migrations` before deploying next time.")
+        conn.rollback()
+        migrations.migrate(conn, log=print)
+    else:
+        conn.rollback()  # end the read-only check's transaction
+    _schema_ok = True
 
 
 def init_db(conn=None):
+    """Create or upgrade the schema (both databases) through the versioned migrations."""
+    from . import migrations
     own = conn is None
     conn = conn or connect()
-    if isinstance(conn, PgConn):
-        # new server instances often start together after a deploy: take turns, or Postgres rejects the
-        # simultaneous CREATE OR REPLACE statements ("tuple concurrently updated"). Released at commit.
-        conn.execute("SELECT pg_advisory_xact_lock(7264001)")
-        conn.executescript(PG_SCHEMA)
-        conn.executescript(_view_sql())
-        for k, v in DEFAULT_SETTINGS.items():
-            conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
-        backfill_batches(conn)
-        conn.commit()
+    try:
+        migrations.migrate(conn)
+    finally:
         if own:
             conn.close()
-        return
+
+
+def upgrade_old_sqlite(conn):
+    """Bring a SQLite database created by an early release up to the baseline columns
+    (part of migration 1; CREATE TABLE IF NOT EXISTS can't add columns to existing tables)."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batches'").fetchone():
         # databases created before class days existed
         cols = {r[1] for r in conn.execute("PRAGMA table_info(batches)")}
@@ -1052,13 +1091,6 @@ def init_db(conn=None):
             conn.execute("ALTER TABLE events ADD COLUMN extra INTEGER NOT NULL DEFAULT 0")
         _widen_sqlite_role_check(conn)
         _widen_sqlite_check(conn, "events", "'activity'", r"\('class','meeting'", "('class','activity','meeting'")
-    conn.executescript(SCHEMA)
-    for k, v in DEFAULT_SETTINGS.items():
-        conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
-    backfill_batches(conn)
-    conn.commit()
-    if own:
-        conn.close()
 
 
 def _widen_sqlite_role_check(conn):
