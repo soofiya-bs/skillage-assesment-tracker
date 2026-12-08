@@ -116,12 +116,17 @@ def create_event(conn, data, user, force=False):
     start, end = _norm(data["start_at"]), _norm(data["end_at"])
     if end <= start:
         raise ValueError("End time must be after start time.")
+    mode = str(data.get("mode") or "").strip().lower() or None
+    if mode not in (None, "online", "offline"):
+        raise ValueError("Choose online or offline.")
+    location = str(data.get("location") or "").strip() or None
+    if location and len(location) > 200:
+        raise ValueError("Keep the location under 200 characters.")
     batch_id = data.get("batch_id") or None
     host_id = data.get("host_id") or None
     conflicts = check_conflicts(conn, start, end, batch_id, host_id)
     if conflicts and not force:
         return {"created": False, "conflicts": conflicts}
-    mode = data.get("mode")
     if not mode and batch_id:
         mode = row(conn, "SELECT mode FROM batches WHERE id = ?", (batch_id,))["mode"]
     subject = (str(data.get("subject") or "").strip() or None) if batch_id and data["kind"] == "class" else None
@@ -131,7 +136,7 @@ def create_event(conn, data, user, force=False):
                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (data["title"], data["kind"], start, end, batch_id,
                         data.get("department_id") or None, host_id, mode,
-                        data.get("location"), data.get("notes"), user["id"], subject, extra))
+                        location, data.get("notes"), user["id"], subject, extra))
     conn.commit()
     bump_version()
     return {"created": True, "id": cur.lastrowid, "conflicts": conflicts}

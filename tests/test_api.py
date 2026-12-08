@@ -1633,6 +1633,25 @@ class ApiTest(unittest.TestCase):
         s, r = call("POST", "/api/events", dict(ev, start_at="2099-03-02T10:30", end_at="2099-03-02T11:30", force=True), self.head)
         self.assertTrue(r["created"])
 
+    def test_event_mode_and_location(self):
+        s, meta = call("GET", "/api/meta", token=self.head)
+        b = meta["batches"][0]
+        ev = {"title": "Morning shift", "kind": "class", "batch_id": b["id"], "start_at": "2099-04-06T10:00",
+              "end_at": "2099-04-06T12:30", "mode": "online", "location": "  London  "}
+        s, r = call("POST", "/api/events", ev, self.head)
+        self.assertTrue(r["created"], r)
+        s, got = call("GET", "/api/events?from=2099-04-06&to=2099-04-07", token=self.head)
+        mine = [e for e in got if e["id"] == r["id"]][0]
+        self.assertEqual((mine["mode"], mine["location"]), ("online", "London"))
+        # no mode given: the batch's own mode
+        s, r = call("POST", "/api/events", dict(ev, mode=None, start_at="2099-04-07T10:00", end_at="2099-04-07T12:30"), self.head)
+        got = call("GET", "/api/events?from=2099-04-07&to=2099-04-08", token=self.head)[1]
+        self.assertEqual([e for e in got if e["id"] == r["id"]][0]["mode"], b["mode"])
+        s, r = call("POST", "/api/events", dict(ev, mode="hybrid", start_at="2099-04-08T10:00", end_at="2099-04-08T12:30"), self.head)
+        self.assertEqual(s, 400)
+        s, r = call("POST", "/api/events", dict(ev, location="x" * 201, start_at="2099-04-08T10:00", end_at="2099-04-08T12:30"), self.head)
+        self.assertEqual(s, 400)
+
     def test_timetable_generator_no_double_booking(self):
         s, meta = call("GET", "/api/meta", token=self.head)
         fb = [x for x in meta["faculty_batches"]]

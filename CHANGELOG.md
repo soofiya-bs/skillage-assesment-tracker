@@ -6,7 +6,18 @@ can be rolled back without losing data.
 
 ## Unreleased
 
-### Safer tools, faster scores, history of batch moves
+### Scheduling: standard slots, custom time, mode and location
+- **Time slots** in the schedule form are now the institute's standard sessions: Activity hour 9:30–10:00 am,
+  Morning shift 10:00 am–12:30 pm, Activity hour 1:30–2:00 pm, Afternoon shift 2:00–4:30 pm and Activity hour
+  4:30–5:00 pm. They replace the old usual slots and the day-plan buttons in that form. Picking one also sets the
+  type (class or activity hour).
+- **Custom time** shows the start and end boxes and the length buttons, for anything outside those slots.
+- **Mode:** Offline or Online for each session (starts from the batch's mode). The timetable shows it.
+- **Location:** Russia, London, Japan or Canada, or **Other…** to type any place or a meeting link.
+
+## 2026-12-08
+
+### 17:21 · Safer tools, faster scores, history of batch moves
 - **Students moved to another batch keep their history.** The move is recorded (old batch, roll number, dates, who
   moved them) and shown on the profile as "Previously: …". The new batch's score only counts work from the day they
   joined it; before, work given in the new batch before the move counted as missed. Migration 3 adds the
@@ -32,7 +43,7 @@ can be rolled back without losing data.
 - **Smaller files:** the schema moved to `server/sql/`, the admin routes were split into `admin` (settings and
   overviews), `people` and `structure`, and helpers several routers share moved out of the route files.
 
-### Reliability: migrations, atomic saves, backups and CI
+### 12:36 · Reliability: migrations, atomic saves, backups and CI
 - **Versioned database migrations** (`server/migrations.py`, `python -m server.migrations`). Each schema change runs
   once and is recorded in a new `schema_migrations` table. On Postgres all pending steps run in one transaction under
   a lock. The server no longer re-runs the whole schema on the first request of every instance: it checks the
@@ -52,10 +63,8 @@ can be rolled back without losing data.
   match, tests backup and restore, transactions and migrations, and calls every endpoint as faculty, mentor, student
   and department head to make sure nobody reaches another batch's data. GitHub runs it on every push
   (`.github/workflows/tests.yml`).
-- **Exact package versions** in `requirements.txt` (FastAPI 0.165.2 and friends). The loose `>=` ranges let each
+- **Exact package versions** (12:54) in `requirements.txt` (FastAPI 0.165.2 and friends). The loose `>=` ranges let each
   deploy pick up whatever was newest, so the live site could run versions nobody had tested.
-
-## 2026-12-08
 
 ### 11:15 · Day plans, activity hours and extra classes
 - **Activity hour** is now a type of its own when scheduling, next to Class, Meeting, Exam and Event, with its own

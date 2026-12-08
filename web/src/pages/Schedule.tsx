@@ -144,7 +144,7 @@ export function Schedule() {
                           </b>
                           {e.batch_name || e.department_name || "All"}
                           {e.host_name ? " · " + e.host_name : ""}
-                          {e.location && <div className="muted">{e.location}</div>}
+                          {(e.mode || e.location) && <div className="muted">{[e.mode === "online" ? "Online" : e.mode === "offline" ? "Offline" : "", e.location].filter(Boolean).join(" · ")}</div>}
                         </div>
                       ))
                     ) : (
@@ -169,7 +169,15 @@ const KINDS: [string, string][] = [
   ["event", "Event"],
 ];
 const DURATIONS = [30, 45, 60, 90, 120, 150];
-const KIND_LABEL: Record<string, string> = { class: "Class", activity: "Activity hour" };
+// the institute's standard sessions: a morning and an afternoon shift, with activity hours around them
+export const SHIFT_SLOTS: { label: string; kind: "class" | "activity"; start: string; end: string }[] = [
+  { label: "Activity hour", kind: "activity", start: "09:30", end: "10:00" },
+  { label: "Morning shift", kind: "class", start: "10:00", end: "12:30" },
+  { label: "Activity hour", kind: "activity", start: "13:30", end: "14:00" },
+  { label: "Afternoon shift", kind: "class", start: "14:00", end: "16:30" },
+  { label: "Activity hour", kind: "activity", start: "16:30", end: "17:00" },
+];
+const LOCATIONS = ["Russia", "London", "Japan", "Canada"];
 
 /** The next quarter hour from now, e.g. 10:07 → 10:15 (between 8 am and 7 pm, otherwise 9:30 am). */
 function nextQuarter() {
@@ -186,8 +194,12 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
   const [conflicts, setConflicts] = useState<any[] | null>(null);
   const [f, setF] = useState(() => {
     const start = nextQuarter();
-    return { title: kind === "activity" ? "Activity hour" : "", kind: kind || "class", batch_id: batchId || "", host_id: String(user.id), department_id: "", date: day || ymd(new Date()), start, end: addMinutes(start, 60), location: "", subject: "", extra: !!extra };
+    const b = meta.batches.find((x) => String(x.id) === batchId);
+    return { title: kind === "activity" ? "Activity hour" : "", kind: kind || "class", batch_id: batchId || "", host_id: String(user.id), department_id: "", date: day || ymd(new Date()), start, end: addMinutes(start, 60), location: "", subject: "", extra: !!extra, mode: b?.mode || "offline" };
   });
+  const [custom, setCustom] = useState(true); // typing the times instead of picking a standard slot
+  const [modeTouched, setModeTouched] = useState(false);
+  const [place, setPlace] = useState(""); // one of LOCATIONS, "other" (typed in) or "" (none)
   const set = (x: Partial<typeof f>) => {
     setF((o) => ({ ...o, ...x }));
     setConflicts(null); // anything changed: check for clashes again before booking
@@ -199,17 +211,19 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
   const hasPlan = Object.keys(plan).length > 0;
   const weekday = f.date ? (new Date(f.date + "T00:00").getDay() + 6) % 7 : -1;
   const planToday: PlanItem[] = plan[weekday] || [];
-  const slots = hasPlan ? [] : parseSlots(slotsFor(batch, meta.settings));
   const sessionKind = f.kind === "class" || f.kind === "activity";
   const inPlan = planToday.some((x) => x.kind === f.kind && x.start === f.start && x.end === f.end);
-  const pickPlan = (x: PlanItem) =>
+  // a standard slot sets the times; for a class or activity hour it also sets which of the two it is
+  const pickSlot = (x: (typeof SHIFT_SLOTS)[number]) => {
+    setCustom(false);
+    if (!sessionKind) return set({ start: x.start, end: x.end });
     set({
       kind: x.kind,
       start: x.start,
       end: x.end,
-      extra: false,
       title: x.kind === "activity" && (!f.title || f.title === f.subject) ? "Activity hour" : x.kind === "class" && f.title === "Activity hour" ? f.subject : f.title,
     });
+  };
   const teaching = meta.faculty_batches.filter((x) => String(x.batch_id) === f.batch_id);
   const modules = [...new Set([...meta.batch_subjects.filter((x) => String(x.batch_id) === f.batch_id).map((x) => x.subject), ...teaching.map((x) => x.subject)])].sort();
   const pickModule = (subject: string) => {
@@ -245,8 +259,8 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
           if (len <= 0) return toast("End time must be after the start time.", "error");
           run(async () => {
             try {
-              const { date, start, end, subject, extra, ...rest } = f;
-              const r = await post("/api/events", { ...rest, subject: rest.kind === "class" ? subject : "", extra: sessionKind && !!f.batch_id && extra, start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
+              const { date, start, end, subject, extra, location, ...rest } = f;
+              const r = await post("/api/events", { ...rest, location: place === "other" ? location.trim() : place, subject: rest.kind === "class" ? subject : "", extra: sessionKind && !!f.batch_id && extra, start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
               if (!r.created) return setConflicts(r.conflicts);
               close();
               toast("Scheduled");
@@ -279,7 +293,10 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
         <div className="form-grid">
           <div className="field">
             <label htmlFor="ev-batch">Batch</label>
-            <select id="ev-batch" value={f.batch_id} onChange={(e) => set({ batch_id: e.target.value, subject: "" })}>
+            <select id="ev-batch" value={f.batch_id} onChange={(e) => {
+                const b = meta.batches.find((x) => String(x.id) === e.target.value);
+                set(modeTouched || !b ? { batch_id: e.target.value, subject: "" } : { batch_id: e.target.value, subject: "", mode: b.mode });
+              }}>
               <option value="">None (staff / whole department)</option>
               <BatchOptions meta={meta} />
             </select>
@@ -338,51 +355,49 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
               </button>
             </div>
           </div>
-          <div className="field">
-            <label htmlFor="ev-start">Starts</label>
-            <TimeInput
-              id="ev-start"
-              required
-              value={f.start}
-              onChange={(v) => set(v && f.start && len > 0 ? { start: v, end: addMinutes(v, len) } : { start: v })} // keep the length
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="ev-end">Ends</label>
-            <TimeInput id="ev-end" required value={f.end} onChange={(v) => set({ end: v })} invalid={!!f.start && !!f.end && len <= 0} />
-          </div>
+          {custom && (
+            <>
+              <div className="field">
+                <label htmlFor="ev-start">Starts</label>
+                <TimeInput
+                  id="ev-start"
+                  required
+                  value={f.start}
+                  onChange={(v) => set(v && f.start && len > 0 ? { start: v, end: addMinutes(v, len) } : { start: v })} // keep the length
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ev-end">Ends</label>
+                <TimeInput id="ev-end" required value={f.end} onChange={(v) => set({ end: v })} invalid={!!f.start && !!f.end && len <= 0} />
+              </div>
+            </>
+          )}
         </div>
         <div className="field">
           <div className="chips quick">
-            <span className="small muted">Length</span>
-            {DURATIONS.map((d) => (
-              <button type="button" key={d} className={cls("chip", len === d && "on")} disabled={!f.start} onClick={() => set({ end: addMinutes(f.start, d) })}>
-                {fmtDuration(d)}
+            <span className="small muted">Time slots</span>
+            {SHIFT_SLOTS.map((x) => (
+              <button
+                type="button"
+                key={x.start}
+                className={cls("chip", !custom && f.start === x.start && f.end === x.end && "on")}
+                title={`${x.label}, ${fmt12(x.start)} – ${fmt12(x.end)}`}
+                onClick={() => pickSlot(x)}
+              >
+                {x.label} {fmt12(x.start)} – {fmt12(x.end)}
               </button>
             ))}
+            <button type="button" className={cls("chip", custom && "on")} onClick={() => setCustom(true)}>
+              <Icon n="clock" />
+              Custom time
+            </button>
           </div>
-          {hasPlan && (
+          {custom && (
             <div className="chips quick">
-              <span className="small muted">
-                {batch!.name} on {f.date ? new Date(f.date + "T00:00").toLocaleDateString("en-IN", { weekday: "long" }) : "this day"}
-              </span>
-              {planToday.length ? (
-                planToday.map((x) => (
-                  <button type="button" key={x.kind + x.start} className={cls("chip", f.kind === x.kind && f.start === x.start && f.end === x.end && "on")} onClick={() => pickPlan(x)}>
-                    {KIND_LABEL[x.kind]} {fmt12(x.start)} – {fmt12(x.end)}
-                  </button>
-                ))
-              ) : (
-                <span className="small muted">no regular sessions (anything booked is extra)</span>
-              )}
-            </div>
-          )}
-          {slots.length > 0 && (
-            <div className="chips quick">
-              <span className="small muted">{batch ? `${batch.name} slots` : "Usual slots"}</span>
-              {slots.map((x) => (
-                <button type="button" key={x.start} className={cls("chip", f.start === x.start && f.end === x.end && "on")} onClick={() => set({ start: x.start, end: x.end })}>
-                  {fmt12(x.start)} – {fmt12(x.end)}
+              <span className="small muted">Length</span>
+              {DURATIONS.map((d) => (
+                <button type="button" key={d} className={cls("chip", len === d && "on")} disabled={!f.start} onClick={() => set({ end: addMinutes(f.start, d) })}>
+                  {fmtDuration(d)}
                 </button>
               ))}
             </div>
@@ -407,9 +422,43 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
             </span>
           </label>
         )}
-        <div className="field">
-          <label htmlFor="ev-loc">Location / meeting link</label>
-          <input id="ev-loc" value={f.location} onChange={(e) => set({ location: e.target.value })} placeholder="Room 3 or https://meet…" />
+        <div className="form-grid">
+          <div className="field">
+            <label>Mode</label>
+            <div className="seg">
+              {(["offline", "online"] as const).map((m) => (
+                <button
+                  type="button"
+                  key={m}
+                  className={cls(f.mode === m && "on")}
+                  onClick={() => {
+                    setModeTouched(true);
+                    set({ mode: m });
+                  }}
+                >
+                  {m === "offline" ? "Offline" : "Online"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="ev-loc">Location</label>
+            <select id="ev-loc" value={place} onChange={(e) => setPlace(e.target.value)}>
+              <option value="">Not set</option>
+              {LOCATIONS.map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
+              <option value="other">Other…</option>
+            </select>
+          </div>
+          {place === "other" && (
+            <div className="field">
+              <label htmlFor="ev-loc-other">Other location</label>
+              <input id="ev-loc-other" required autoFocus maxLength={200} value={f.location} onChange={(e) => set({ location: e.target.value })} placeholder={f.mode === "online" ? "A place or a meeting link" : "e.g. Dubai, Room 3"} />
+            </div>
+          )}
         </div>
         <div className="modal-actions">
           <button type="button" onClick={close}>
