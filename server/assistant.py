@@ -23,6 +23,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
+from . import clock
 from .auth import visible_batch_ids
 from .db import institute_name, rows
 from .reports import (batch_report, department_report, faculty_report, mentor_report,
@@ -206,9 +207,9 @@ class Tools:
 
     def schedule(self, date="today", batch=None):
         if date in (None, "", "today"):
-            day = datetime.now()
+            day = clock.now()
         elif date == "tomorrow":
-            day = datetime.now() + timedelta(days=1)
+            day = clock.now() + timedelta(days=1)
         else:
             day = datetime.strptime(date[:10], "%Y-%m-%d")
         start = day.strftime("%Y-%m-%d 00:00:00")
@@ -304,7 +305,7 @@ def _ask_claude(tools, question, key):
     from .db import get_settings
     inst = get_settings(tools.conn).get("institute_name", "Skillage")
     system = SYSTEM.format(inst=inst, role=tools.user["role"].replace("_", " "),
-                           name=tools.user["name"], today=datetime.now().strftime("%A %d %B %Y"))
+                           name=tools.user["name"], today=clock.now().strftime("%A %d %B %Y"))
     messages = [{"role": "user", "content": question}]
     cards = []
     deadline = time.monotonic() + TIME_BUDGET

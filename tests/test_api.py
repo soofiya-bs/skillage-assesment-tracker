@@ -48,6 +48,9 @@ class ApiTest(unittest.TestCase):
         seed.seed()
         pg = os.environ.get("TEST_DATABASE_URL")
         if pg:  # run the whole suite against Postgres instead (copy the seeded data over)
+            from server import live
+            if live.is_hosted(pg):
+                raise RuntimeError("TEST_DATABASE_URL points at a hosted database; the tests wipe it. Use a scratch one.")
             from server import pgcopy
             pgcopy.copy(os.environ["SKILLAGE_DB"], pg, reset=True, quiet=True)
             os.environ["DATABASE_URL"] = pg
@@ -1274,16 +1277,22 @@ class ApiTest(unittest.TestCase):
         me = call("GET", "/api/me", token=self.student)[1]
         mine = call("GET", "/api/me/attendance", token=self.student)[1]
         self.assertIn("summary", mine)
-        # a mentor's own batches come first; any faculty member can take attendance in any batch
+        # staff take attendance only in their own batches; a mentor's mentored batches come first
+        admin_tok = login("admin@skillage.in", "admin123")
         mb = call("GET", "/api/attendance/batches", token=self.mentor)[1]
         mentored = {x["id"] for x in call("GET", "/api/my-batches", token=self.mentor)[1]}
         self.assertEqual({x["id"] for x in mb if x["mine"]}, mentored)
-        self.assertGreater(len(mb), len(mentored))
-        other = next(x["id"] for x in mb if not x["mine"])
-        self.assertTrue(call("GET", f"/api/batches/{other}/attendance", token=self.mentor)[1]["can_mark"])
+        mentor_visible = {x["id"] for x in call("GET", "/api/meta", token=self.mentor)[1]["batches"]}
+        self.assertEqual({x["id"] for x in mb}, mentor_visible)
         fb = call("GET", "/api/attendance/batches", token=self.faculty)[1]
         visible = {x["id"] for x in call("GET", "/api/meta", token=self.faculty)[1]["batches"]}
+        self.assertEqual({x["id"] for x in fb}, visible)
         self.assertEqual({x["id"] for x in fb if x["mine"]}, visible)
+        all_batches = {x["id"] for x in call("GET", "/api/attendance/batches", token=admin_tok)[1]}
+        outside = sorted(all_batches - visible)[0]
+        self.assertEqual(call("GET", f"/api/batches/{outside}/attendance", token=self.faculty)[0], 404)
+        self.assertEqual(call("POST", f"/api/batches/{outside}/attendance", {"day": day, "records": []},
+                              token=self.faculty)[0], 404)
         s, r = call("POST", f"/api/batches/{bid}/attendance", {"day": day, "records": recs[:1]}, token=self.faculty)
         self.assertEqual(s, 200, r)
         self.assertEqual(call("GET", "/api/attendance/batches", token=self.student)[0], 403)
@@ -1439,6 +1448,7 @@ class ApiTest(unittest.TestCase):
         s, r = call("GET", "/api/cron/cleanup")
         self.assertEqual(s, 200)
         self.assertIn("sessions", r["removed"])
+        self.assertGreater(r["scored_students"], 50)  # the day's scores are worked out ahead of time
 
     def test_zz_admin_builds_structure_and_it_flows_everywhere(self):
         admin = login("admin@skillage.in", "admin123")
@@ -1743,10 +1753,39 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn(str(acct["roll_no"]), r["answer"])
 
 
+    def test_moving_a_student_keeps_history_and_counts_no_earlier_work(self):
+        """A moved student keeps a record of the old batch, and the new batch's work set before the move
+        doesn't count as missed."""
+        from server import db as dbm
+        c = dbm.connect()
+        try:
+            me = call("GET", "/api/me", token=self.student)[1]
+            r = dbm.row(c, """SELECT e.student_id, e.batch_id FROM enrollments e WHERE e.batch_id = ? AND e.student_id != ?
+                              ORDER BY e.student_id DESC LIMIT 1""", (me["batch_id"], me["id"]))
+            sid, old = r["student_id"], r["batch_id"]
+            new = dbm.row(c, """SELECT t.batch_id FROM tasks t WHERE t.batch_id != ? AND t.kind = 'assignment'
+                                AND t.due_date < ? GROUP BY t.batch_id ORDER BY COUNT(*) DESC LIMIT 1""",
+                          (old, "2026-12-08 00:00:00"))["batch_id"]
+        finally:
+            c.close()
+        admin = login("admin@skillage.in", "admin123")
+        s, res = call("PUT", f"/api/users/{sid}", {"batch_id": new}, admin)
+        self.assertEqual(s, 200, res)
+        try:
+            d = call("GET", f"/api/students/{sid}", token=self.head)[1]
+            self.assertEqual(d["batch_id"], new)
+            self.assertEqual([p["batch_id"] for p in d["previous_batches"]], [old])
+            self.assertEqual(d["missed"], 0, "work set before the move must not count as missed")
+            self.assertTrue(d["joined_on"])
+        finally:
+            self.assertEqual(call("PUT", f"/api/users/{sid}", {"batch_id": old}, admin)[0], 200)
+        d = call("GET", f"/api/students/{sid}", token=self.head)[1]
+        self.assertEqual([p["batch_id"] for p in d["previous_batches"]], [new, old])
+
     # ------------------------------------------------------------ access control, every endpoint
     # Attendance is open to all staff on purpose (server/routes/attendance.py: anyone on the teaching
     # staff may take attendance in any batch, e.g. when covering a class).
-    OPEN_TO_ALL_STAFF = {"day_sheet", "save_sheet", "batch_report"}
+    OPEN_TO_ALL_STAFF = set()  # nothing is open to staff outside their own batches
 
     @staticmethod
     def _api_routes():

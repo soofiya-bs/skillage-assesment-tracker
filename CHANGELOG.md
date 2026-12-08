@@ -6,6 +6,32 @@ can be rolled back without losing data.
 
 ## Unreleased
 
+### Safer tools, faster scores, history of batch moves
+- **Students moved to another batch keep their history.** The move is recorded (old batch, roll number, dates, who
+  moved them) and shown on the profile as "Previously: …". The new batch's score only counts work from the day they
+  joined it; before, work given in the new batch before the move counted as missed. Migration 3 adds the
+  `enrollment_history` table.
+- **Attendance is limited to your own batches.** Faculty and mentors see and mark only the batches they teach or
+  mentor, department heads their department's; other batches answer "not found".
+- **Scores are about 8× faster.** A full recalculation for about 5,000 students on Postgres went from 39 s to under
+  5 s, and every page that reads from Postgres is quicker (column names were rebuilt for every row). The nightly
+  clean-up job also pre-computes every batch's scores at 02:00 India time.
+- **One clock.** Every timestamp and "today" now comes from `server/clock.py` in India time; the live servers run
+  in UTC, so some dates were a day off between midnight and 05:30.
+- **The live database is only reached on purpose.** `migrations`, `pgbackup` and `pgcopy` work on the local
+  database unless you pass `--live`, and changes to the live one ask you to type its host name. The tests refuse a
+  hosted database.
+- **Error alerts (optional):** with `SENTRY_DSN` set, every server error goes to Sentry with its reference code.
+  No request bodies, cookies, user details or variable values are sent.
+- **Checked request types:** the frontend's request bodies are typed from the API (`npm run types` generates
+  `web/src/lib/openapi.d.ts`); CI fails if they drift apart. This found one mismatch (saving a batch's module order).
+- **Browser tests** (Playwright, `npm run e2e`): sign-in, a teacher giving and grading a class activity, and a
+  student's view, on demo data. They run in CI too.
+- **Build output is no longer committed.** `public/` is built by `npm run build` (Vercel does it on every deploy);
+  `python run.py` explains what to run when it is missing.
+- **Smaller files:** the schema moved to `server/sql/`, the admin routes were split into `admin` (settings and
+  overviews), `people` and `structure`, and helpers several routers share moved out of the route files.
+
 ### Reliability: migrations, atomic saves, backups and CI
 - **Versioned database migrations** (`server/migrations.py`, `python -m server.migrations`). Each schema change runs
   once and is recorded in a new `schema_migrations` table. On Postgres all pending steps run in one transaction under

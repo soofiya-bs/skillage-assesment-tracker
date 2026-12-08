@@ -248,7 +248,7 @@ function BatchModulesModal({ bid, close }: { bid: number; close: () => void }) {
           onClick={() =>
             run(async () => {
               try {
-                await put(`/api/batches/${bid}/modules`, { modules: list });
+                await put(`/api/batches/${bid}/modules`, { modules: list ?? [] });
                 toast("Module order saved");
                 close();
                 changed(true);

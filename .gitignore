@@ -8,6 +8,12 @@ data/
 .env*
 .vercel/
 
+# build output (npm run build; Vercel builds it on every deploy)
+public/
+web/openapi.json
+test-results/
+playwright-report/
+
 # dependencies, caches and local tooling
 node_modules/
 __pycache__/

@@ -10,7 +10,7 @@ A web app where faculty give tasks, students submit them, faculty evaluate, and 
 - lets an academic head ask about any student by voice
 - keeps 5 reports live at all times, with nothing to generate
 
-It needs Python 3.9 or newer and a few packages (FastAPI, uvicorn) installed with one command. The screens are a React + TypeScript app; a ready-built copy is already in `public/`, so you only need Node.js if you change the frontend (see [Frontend](#frontend-react--typescript)).
+It needs Python 3.9 or newer and a few packages (FastAPI, uvicorn) installed with one command. The screens are a React + TypeScript app built into `public/`, which is not kept in git: build it once with Node.js 20+ (`npm install`, then `npm run build`; see [Frontend](#frontend-react--typescript)). Until then the pages show a notice saying so.
 
 ---
 
@@ -203,7 +203,7 @@ Reports read straight from SQL views and a scoring cache that refreshes on every
 
 ## 7. Attendance, leave and notifications
 
-- **Taking attendance.** Faculty, mentors and department heads (and the academic head) open **Attendance**, pick a batch and a day, and mark each student **Present**, **Late**, **Absent** or **Leave**, with check-in and check-out times and a note. Their own batches are listed first; **All batches** shows the rest. Future days can't be marked. Every record keeps who marked it and when (India time). The Department of Operations can read every batch; the admin sees attendance in each student's report.
+- **Taking attendance.** Faculty, mentors and department heads (and the academic head) open **Attendance**, pick a batch and a day, and mark each student **Present**, **Late**, **Absent** or **Leave**, with check-in and check-out times and a note. Each person sees only the batches they work with: the ones they teach or mentor (a department head: the department's; the academic head: all). Their own batches are listed first; **All batches** adds the other batches they teach in. Future days can't be marked. Every record keeps who marked it and when (India time). The Department of Operations can read every batch; the admin sees attendance in each student's report.
 - **Reports and warnings.** The batch report covers any date range, with a percentage per student. Leave days don't count against a student. Attendance below **90%** is shown in red, and **two late days in a row** put a warning on the student's profile.
 - **Leave requests.** Students apply from **My attendance**: the dates, a reason and, if they have one, a supporting document (a PDF or a photo up to 3 MB, e.g. a medical certificate). The request goes to the batch mentor, who sees it under **Leave requests** (with a count in the menu) and on the dashboard, and approves or rejects it with an optional reply. A department head or the academic head can decide too, for example when a batch has no mentor. Approving marks the batch's class days in that range as Leave (days already marked present or late are kept). A student can cancel a request while it's pending.
 - **Notifications.** **Notifications** in the menu lists updates for the signed-in person, with an unread count; students also see new ones on their dashboard. A student is notified when their leave is approved or rejected. Notifications are in-app only (no email or SMS).
@@ -233,10 +233,17 @@ Voice input only works on `http://localhost` or `https://`. To use it from other
 run.py              entry point (python run.py [--seed] [--port 8000])
 start.bat           Windows double-click launcher
 server/
-  db.py             schema, live SQL view v_student_task, settings
+  db.py             database connections (SQLite / Postgres), settings, small query helpers
+  sql/              the full schema for new databases: postgres.sql and sqlite.sql
+  clock.py          the one clock: India time for every timestamp and "today"
+  live.py           the only way local tools reach the live database (--live, confirm by host name)
   migrations.py     versioned schema changes (python -m server.migrations)
   auth.py           PBKDF2 passwords, sessions, role scoping
-  scoring.py        composite / normalized score, ranks, champions (per-batch, cached)
+  scoring.py        composite / normalized score, ranks, champions (per-batch, cached; pre-computed nightly)
+  catalog.py        batch subjects and modules, who teaches what
+  staffing.py       helpers the people and structure routes share
+  batch_groups.py, announcements.py, notify.py   shared by several routers
+  openapi.py        writes the API description the frontend types come from (npm run types)
   reports.py        mentor, faculty, student, batch, department reports + CSV
   scheduler.py      clash detection, events, timetable generator
   assistant.py      voice Q&A: Claude tool-use engine + offline rule engine
@@ -246,7 +253,8 @@ server/
   routes/           one router per area: account, insights (dashboard/reports), tasks, groups,
                     attendance, leaves, notifications, schedule (events/announcements), referrals,
                     grievances, suggestions, modules, module_ratings, overview (department/batch
-                    reports), admin
+                    reports), admin (settings, overviews), people (users), structure
+                    (departments, batches, faculty)
   seed.py           demo data
   security.py       password rules, login limits, reset links + email, audit log
   pgcopy.py         copy SQLite data into Postgres (deploys; backs the live data up before --reset)
@@ -256,16 +264,19 @@ web/                frontend source: React + TypeScript, built with Vite
   src/main.tsx      start-up: TanStack Query, hash router, service worker
   src/App.tsx       side menu and the list of routes (#/dashboard, #/tasks, ...)
   src/auth.tsx      session, forced password change, shared lists (/api/meta)
-  src/lib/          API calls (cookie + X-CSRF-Token), formatting, types
+  src/lib/          API calls (cookie + X-CSRF-Token), formatting, types; openapi.d.ts is generated
+  e2e/              Playwright browser tests (npm run e2e) and their demo-data server
   src/components/   icons, toast, modal/confirm, tables, clock, ticker, cards
   src/pages/        one file per screen; manageModals.tsx holds the admin forms
   src/styles.css    the Skillage palette and every style
   public/           sw.js, manifest, icons (copied as-is into public/)
 public/             BUILD OUTPUT of `npm run build` (index.html, assets/, sw.js, manifest, icons);
-                    served by run.py locally and straight from the CDN on Vercel. Don't edit by hand.
-package.json        npm scripts: dev, build, typecheck
+                    served by run.py locally and straight from the CDN on Vercel. Not in git.
+package.json        npm scripts: dev, build, typecheck, types, e2e
+playwright.config.ts  browser test settings
 tests/              API, access-control, migration and transaction tests (see "Tests" below)
-.github/workflows/  CI: the tests on Postgres and SQLite, and the frontend build, on every push
+.github/workflows/  CI: the tests on Postgres and SQLite, the frontend build and types, and the
+                    browser tests, on every push
 CHANGELOG.md        every release, with dates
 ```
 
@@ -278,9 +289,10 @@ npm install
 npm run build
 ```
 
-- **Building** type-checks the code, then writes `public/index.html` and `public/assets/*` (file names carry a hash, so browsers never use a stale copy). Commit or deploy the rebuilt `public/` together with your `web/` changes.
+- **Building** type-checks the code, then writes `public/index.html` and `public/assets/*` (file names carry a hash, so browsers never use a stale copy). `public/` is not committed: Vercel builds it on every deploy.
 - **Working on it live:** run `python run.py` in one terminal and `npm run dev` in another, then open **http://localhost:5173**. Vite reloads the page as you save, and passes `/api/...` calls to the Python server on port 8000.
 - **How it fits together:** React Router with hash routes (`#/tasks?batch_id=3`, `#/reports/students?page=2`), so links and the back button work exactly as before. Every API call goes through TanStack Query (`useQuery` per screen); after a change, `useChanged()` reloads the affected data, and `useChanged(true)` also reloads the shared lists of batches, staff and departments. Pop-ups use `useModal().open(...)` and `confirm(...)`; messages use `useToast()`.
+- **Request types:** `post()` and `put()` in `web/src/lib/api.ts` check each request body against the API's Pydantic models, through `web/src/lib/openapi.d.ts`. After changing `server/schemas.py` or an endpoint, run `npm run types` and commit the regenerated file; CI fails if it is out of date.
 - **Security:** the session cookie is httpOnly; `web/src/lib/api.ts` copies the `sk_csrf` cookie into the `X-CSRF-Token` header on every change. The build never inlines scripts (the CSP only allows files from this site).
 - **PWA:** `web/public/sw.js` keeps a copy of the app for quick reopening and offline start; data (`/api/...`) is never cached. Bump `CACHE` in it when you change what it pre-caches.
 
@@ -292,8 +304,10 @@ The API is a FastAPI app (`server/app.py`). Local runs use uvicorn (`python run.
 - **Threads:** each request runs all its database work on one worker thread (`DbRouter` does this for you). SQLite connections can't be shared between threads.
 - **One transaction per request:** a handler's `ctx.conn.commit()` is held back; `DbRouter` commits once after the handler returns, together with its audit-log entry, and rolls everything back if the handler raises. A request that fails halfway therefore saves nothing. Use `ctx.conn.commit_now()` only for a write that must stick even when the request fails (a failed-login count, a reset link saved before it is emailed, each line of a bulk import).
 - **Errors:** an unexpected error answers with a short reference code ("reference 3f9a1c2e") and prints `ERROR ref=3f9a1c2e` with the full traceback to the server log, so a reported code finds the exact error (Vercel → Project → Logs).
-- **Changing the database:** never edit a table by hand on the live site. Add a numbered step to `MIGRATIONS` in `server/migrations.py` (SQL for both Postgres and SQLite), add the table or column to the `CREATE TABLE` text in `server/db.py` for brand-new databases, and keep the change additive so any release can be rolled back. `python -m server.migrations` applies it; `tests/test_schema.py` fails if the SQLite and Postgres schemas drift apart.
+- **Changing the database:** never edit a table by hand on the live site. Add a numbered step to `MIGRATIONS` in `server/migrations.py` (SQL for both Postgres and SQLite), add the table or column to `server/sql/postgres.sql` and `server/sql/sqlite.sql` for brand-new databases, and keep the change additive so any release can be rolled back. `python -m server.migrations` applies it; `tests/test_schema.py` fails if the SQLite and Postgres schemas drift apart.
 - **Security:** browsers use the httpOnly `sk_session` cookie, and every change must send the `sk_csrf` cookie value back in `X-CSRF-Token`. API clients use `Authorization: Bearer <token>` (log in with `"want_token": true`). Login and password-reset attempts are rate limited. Every successful change by staff goes to the audit log under the handler's name.
+- **Dates and times:** use `server/clock.py` (`clock.now()`, `clock.today()`, `clock.stamp()`), never `datetime.now()`: the live servers run in UTC, the institute in India time. A test fails if `datetime.now()` appears elsewhere.
+- **Error alerts:** set `SENTRY_DSN` (Vercel environment variables) and every server error is also sent to Sentry with its reference code. Nothing personal is sent: no request bodies, cookies, user details or variable values.
 - **API docs:** `/api/docs` (on by default locally; set `SKILLAGE_API_DOCS=1` to enable elsewhere).
 
 ### Tests
@@ -310,7 +324,16 @@ set TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55432/skillage_test
 python -m unittest discover tests -v
 ```
 
-GitHub runs both, plus the frontend build, on every push (`.github/workflows/tests.yml`). Among them, `test_access_*` calls every endpoint as faculty, a mentor, a student and a department head and fails if anyone can see or change a batch, student, task, group or module outside their scope. When you add an endpoint, it is checked automatically.
+The browser tests sign in and click through the main flows (giving and grading an activity, a student's view) in Chromium, on fresh demo data in a throwaway file. They never touch a real database:
+
+```bash
+npm install
+npx playwright install chromium   # once
+npm run build
+npm run e2e
+```
+
+GitHub runs all of these, plus the frontend build and the request-type check, on every push (`.github/workflows/tests.yml`). Among them, `test_access_*` calls every endpoint as faculty, a mentor, a student and a department head and fails if anyone can see or change a batch, student, task, group or module outside their scope. When you add an endpoint, it is checked automatically.
 
 ### Main API endpoints
 
@@ -339,7 +362,7 @@ Already built in:
 - **An activity log (Settings) records every change made by staff:** who, what, when and from where.
 - **A daily voice-question limit per person** (Settings, default 100).
 - **The Claude voice engine has a 22-second budget** for all its steps, inside the 30-second hosting limit; a question that would take longer is answered by the built-in engine instead of failing.
-- **Versioned migrations and backups:** see [DEPLOY.md](DEPLOY.md) (`python -m server.migrations`, `python -m server.pgbackup`).
+- **Versioned migrations and backups:** see [DEPLOY.md](DEPLOY.md) (`python -m server.migrations --live`, `python -m server.pgbackup --live`).
 - **A daily cleanup job** (Vercel Cron) removes expired sessions, old login attempts and used reset links.
 - **Installable app (PWA)** with light auto-refresh of the dashboard. The frontend (React + TypeScript, built by Vite) is served straight from Vercel's CDN.
 

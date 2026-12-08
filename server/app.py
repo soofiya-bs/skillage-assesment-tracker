@@ -48,6 +48,59 @@ SECURITY_HEADERS = {
 
 DOCS = os.environ.get("SKILLAGE_API_DOCS", "1" if not using_postgres() else "0") == "1"
 
+
+# ================================================================ error alerts (optional)
+# Set SENTRY_DSN (Vercel → Project → Settings → Environment Variables) to get an email for every
+# server error, with its reference code. Without it, errors only go to the server log.
+def _init_sentry():
+    dsn = os.environ.get("SENTRY_DSN")
+    if not dsn:
+        return None
+    try:
+        import sentry_sdk
+    except ImportError:
+        print("SENTRY_DSN is set but sentry-sdk is not installed (pip install -r requirements.txt)")
+        return None
+    sentry_sdk.init(
+        dsn=dsn,
+        environment=os.environ.get("VERCEL_ENV") or ("local" if not using_postgres() else "production"),
+        release=os.environ.get("VERCEL_GIT_COMMIT_SHA") or None,
+        max_request_body_size="never",   # never send request bodies (they can hold passwords)
+        data_collection={"user_info": False, "stack_frame_variables": False, "http_bodies": []},
+        traces_sample_rate=0.0,          # errors only, no performance tracing
+        default_integrations=False,      # errors reach Sentry only through report_error below
+        auto_enabling_integrations=False,
+        before_send=scrub_event,
+    )
+    return sentry_sdk
+
+
+def scrub_event(event, hint):
+    """Only the error itself leaves the server: no request data, user, IP or local variables
+    (a stack frame's variables can hold a password or a student's details)."""
+    for k in ("request", "user", "server_name", "breadcrumbs", "extra"):
+        event.pop(k, None)
+    for exc in (event.get("exception") or {}).get("values") or []:
+        for frame in (exc.get("stacktrace") or {}).get("frames") or []:
+            frame.pop("vars", None)
+    return event
+
+
+SENTRY = _init_sentry()
+
+
+def report_error(ref, method, path):
+    """Send the exception being handled to Sentry (when configured), tagged with its reference code."""
+    if SENTRY is None:
+        return
+    try:
+        with SENTRY.new_scope() as scope:
+            scope.set_tag("ref", ref)
+            scope.set_tag("endpoint", f"{method} {path}")
+            SENTRY.capture_exception()
+    except Exception:
+        traceback.print_exc()  # an alerting problem must never hide the original error
+
 app = FastAPI(
     title="Skillage Assessment Tracker API",
     version="2.0",
@@ -140,6 +193,7 @@ class SecurityMiddleware:
             ref = secrets.token_hex(4)
             print(f"ERROR ref={ref} {scope.get('method', '')} {path}", file=sys.stderr, flush=True)
             traceback.print_exc()
+            report_error(ref, scope.get("method", ""), path)
             await error_response(500, f"Something went wrong on the server (reference {ref}). Please try again; "
                                       "if it keeps happening, send this reference to your admin.")(scope, receive, send_wrapper)
 
@@ -148,12 +202,18 @@ app.add_middleware(SecurityMiddleware)
 
 
 # ================================================================ pages (local runs; Vercel serves public/ itself)
+NOT_BUILT = ("The web app has not been built yet. Run these once in the project folder, then reload:\n\n"
+             "    npm install\n    npm run build\n\nThe API already works: /api/docs")
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"], include_in_schema=False)
 async def pages(path: str, request: Request):
     if request.url.path.startswith("/api/"):
         return error_response(404, "Unknown endpoint")
     if request.method != "GET":
         return error_response(404, "Not found")
+    if not (WEB / "index.html").is_file():
+        return Response(NOT_BUILT, status_code=503, media_type="text/plain; charset=utf-8")
     path = path or "index.html"
     f = (WEB / path).resolve()
     if not str(f).startswith(str(WEB.resolve())) or not f.is_file():

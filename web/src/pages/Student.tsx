@@ -20,7 +20,16 @@ export function StudentPage() {
               <h1>{m.name}</h1>
               <div className="muted">
                 {m.roll_no} · {m.batch_name} · {m.department_name} <Badge s={m.mode} />
+                {m.joined_on && <> · in this batch since {fmtDate(m.joined_on)}</>}
               </div>
+              {m.previous_batches?.length > 0 && (
+                <div className="muted">
+                  Previously:{" "}
+                  {m.previous_batches
+                    .map((p: { batch_name: string; left_on: string }) => `${p.batch_name} (until ${fmtDate(p.left_on)})`)
+                    .join("; ")}
+                </div>
+              )}
             </div>
             <div className="row noprint">
               <PrintButton />

@@ -1,15 +1,15 @@
 """Back up the live Postgres database into a local SQLite file.
 
-    python -m server.pgbackup                   writes data/backups/live-YYYYMMDD-HHMM.db
-    python -m server.pgbackup --out my.db       choose the file
+    python -m server.pgbackup --live                writes data/backups/live-YYYYMMDD-HHMMSS.db
+    python -m server.pgbackup --live --out my.db    choose the file
 
 The backup is an ordinary database file of this app (same tables), so you can open it locally
 (SKILLAGE_DB=data/backups/live-....db python run.py) or put it back on the live site with:
 
-    python -m server.pgcopy --sqlite data/backups/live-....db --reset
+    python -m server.pgcopy --live --sqlite data/backups/live-....db --reset
 
 `pgcopy --reset` takes one of these backups automatically before it replaces anything.
-Reads DATABASE_URL (or .env.local from `vercel env pull`). The live database is only read.
+--live reads the address from .env.local (see server/live.py). The live database is only read.
 """
 import argparse
 import sys
@@ -60,14 +60,15 @@ def backup(url, out=None, quiet=False):
 
 
 def main(argv=None):
-    from .pgcopy import _load_env_file
+    from . import live
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--live", action="store_true", help="back up the live database (address from .env.local)")
     p.add_argument("--out", help="the SQLite file to write (default: data/backups/live-<time>.db)")
     a = p.parse_args(argv)
-    _load_env_file()
-    url = db.database_url()
-    if not url:
-        sys.exit("Set DATABASE_URL (or run `vercel env pull .env.local`) first.")
+    if not a.live:
+        sys.exit("Pass --live to back up the live database (the address comes from .env.local).")
+    url = live.live_url()
+    print(f"Backing up the LIVE database at {live.host(url)} (read only) ...")
     backup(url, a.out)
 
 

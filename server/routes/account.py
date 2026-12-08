@@ -1,8 +1,9 @@
 """Log in / out, passwords, public config, the audit log and daily housekeeping."""
 import html
 import os
+import time
 
-from .. import auth, security
+from .. import auth, scoring, security
 from ..db import institute_name, row, rows
 from ..schemas import ForgotPasswordIn, LoginIn, PasswordChangeIn, ResetPasswordIn
 from .common import ApiError, Ctx, DbRouter, Depends, _int, public, require_roles, signed_in
@@ -96,11 +97,18 @@ def reset_password_with_token(b: ResetPasswordIn, ctx: Ctx = Depends(public)):
 
 @router.get("/api/cron/cleanup")
 def cron_cleanup(ctx: Ctx = Depends(public)):
-    """Daily housekeeping (Vercel Cron). Requires CRON_SECRET when one is configured."""
+    """Daily housekeeping (Vercel Cron, 02:00 India time). Requires CRON_SECRET when one is configured.
+
+    Also works out every batch's scores for the new day: they depend on the date (30-day trend), so
+    without this the first person to open a dashboard each morning would wait for all of them."""
     secret = os.environ.get("CRON_SECRET")
     if secret and (ctx.headers.get("Authorization") or "") != f"Bearer {secret}":
         raise ApiError(401, "Not allowed.")
-    return {"ok": True, "removed": security.cleanup(ctx.conn)}
+    removed = security.cleanup(ctx.conn)
+    started = time.monotonic()
+    scored = len(scoring.compute_all(ctx.conn))
+    return {"ok": True, "removed": removed, "scored_students": scored,
+            "scoring_seconds": round(time.monotonic() - started, 1)}
 
 
 def demo_mode(conn):

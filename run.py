@@ -7,6 +7,7 @@
     python run.py --port 9000  use another port
 
 Needs the packages in requirements.txt (FastAPI + uvicorn):  pip install -r requirements.txt
+and the web app built once into public/ (it is not committed):  npm install && npm run build
 API docs while it runs: http://localhost:8000/api/docs
 """
 import argparse
@@ -38,6 +39,9 @@ def main():
     elif not DB_PATH.exists():
         from server.fresh import fresh
         fresh()  # first run: empty database, one admin; the sign-in details are printed below
+    if not os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "public", "index.html")):
+        print("Note: the web app is not built yet, so pages show a notice. Build it once with:\n"
+              "    npm install\n    npm run build")
     serve(a.host, a.port)
 
 

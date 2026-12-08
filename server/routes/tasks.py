@@ -9,8 +9,8 @@ from .. import auth
 from ..db import bump_version, row, rows
 from ..schemas import EvaluateIn, SubmissionIn, TaskIn, TaskUpdateIn, given
 from .common import ApiError, Ctx, DbRouter, Depends, _int, _now, require, require_roles, signed_in
-from .groups import batch_groups, group_of
-from .module_ratings import modules_of_batches, sees_all_modules
+from ..batch_groups import batch_groups, group_of
+from ..catalog import modules_of_batches, sees_all_modules
 
 router = DbRouter(tags=["tasks"])
 

@@ -46,7 +46,7 @@ function StaffAttendance() {
   const all = bq.data || [];
   const mine = all.filter((b) => b.mine);
   const batch = qs.get("batch") || String((mine[0] || all[0])?.id ?? "");
-  // your own batches by default (a mentor: the batches they mentor); any faculty member can switch to all batches
+  // your own batches by default (a mentor: the batches they mentor); "All batches" adds the other batches they teach in
   const chosen = all.find((b) => String(b.id) === batch);
   const showAll = qs.get("all") === "1" || (!!chosen && !chosen.mine) || !mine.length;
   const list = showAll ? all : mine;

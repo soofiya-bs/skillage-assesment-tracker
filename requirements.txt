@@ -5,5 +5,7 @@ fastapi==0.165.2
 starlette==1.10.0
 pydantic==2.14.4
 uvicorn==0.56.0       # local server (python run.py); Vercel runs the ASGI app itself
+# Error alerts, used only when SENTRY_DSN is set.
+sentry-sdk==3.0.2
 # Only needed for the deployed (Postgres) version.
 psycopg[binary]==3.3.9

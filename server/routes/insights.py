@@ -1,16 +1,17 @@
 """Dashboards, rankings, reports, student profiles and the voice assistant."""
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from starlette.convertors import StringConvertor, register_url_convertor
 
+from .. import clock
 from .. import assistant, auth, reports, scheduler, scoring
 from ..db import get_settings, row, rows
 from ..schemas import AskIn
 from .common import ApiError, Ctx, DbRouter, Depends, RawResponse, _int, _now, require, require_roles, signed_in
-from .modules import module_names
-from .schedule import _announcements_for
+from ..announcements import announcements_for
+from ..catalog import module_names
 
 router = DbRouter(tags=["insights"])
 
@@ -53,7 +54,7 @@ def _module_meta(c, u, allowed):
     of a batch they mentor (or head), otherwise only the modules they teach. Reused by the staff form and tasks."""
     if u["role"] not in auth.REPORT_ROLES:
         return {"batch_modules": [], "module_scope": {}}
-    from .module_ratings import modules_of_batches, sees_all_modules
+    from ..catalog import modules_of_batches, sees_all_modules
     by = modules_of_batches(c, allowed)
     out, scope = [], {}
     for b in rows(c, "SELECT id, mentor_id, department_id FROM batches WHERE id IN (%s)" % (",".join(map(str, by)) or "-1")):
@@ -78,16 +79,16 @@ def dashboard(ctx: Ctx = Depends(signed_in)):
     c, u = ctx.conn, ctx.user
     allowed = auth.visible_batch_ids(c, u)
     ids = ",".join(map(str, allowed)) or "-1"
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = clock.now().strftime("%Y-%m-%d")
     upcoming = scheduler.list_events(c, today + " 00:00:00",
-                                     (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d 23:59:59"),
+                                     (clock.now() + timedelta(days=7)).strftime("%Y-%m-%d 23:59:59"),
                                      None if u["role"] == "operations" else allowed, u)
     if u["role"] == "faculty":
         # a faculty member's own schedule: sessions they host or booked, plus staff-wide
         # meetings/events (no batch) for their department or for everyone
         upcoming = [e for e in upcoming if u["id"] in (e["host_id"], e["created_by"]) or (
             e["batch_id"] is None and e["department_id"] in (None, u["department_id"]))]
-    out = {"announcements": _announcements_for(c, u)[:10], "upcoming": upcoming[:100]}
+    out = {"announcements": announcements_for(c, u)[:10], "upcoming": upcoming[:100]}
     if u["role"] == "student":
         out["me"] = reports.student_detail(c, u["id"])
         return out
@@ -95,7 +96,7 @@ def dashboard(ctx: Ctx = Depends(signed_in)):
     stats = row(c, f"""SELECT
         (SELECT COUNT(*) FROM enrollments e JOIN users su ON su.id=e.student_id WHERE su.active=1 AND e.batch_id IN ({ids})) students,
         (SELECT COUNT(*) FROM tasks WHERE batch_id IN ({ids}){own}) activities,
-        (SELECT COUNT(*) FROM tasks WHERE batch_id IN ({ids}){own} AND assigned_on >= '{(datetime.now() - timedelta(days=7)):%Y-%m-%d}') activities_week,
+        (SELECT COUNT(*) FROM tasks WHERE batch_id IN ({ids}){own} AND assigned_on >= '{(clock.now() - timedelta(days=7)):%Y-%m-%d}') activities_week,
         (SELECT COUNT(*) FROM submissions s JOIN tasks t ON t.id=s.task_id
            WHERE t.batch_id IN ({ids}) AND s.submitted_at IS NOT NULL AND s.score IS NULL
            {"AND t.created_by = %d" % u["id"] if u["role"] in ("faculty", "mentor") else ""}) pending_evaluations""")
@@ -169,7 +170,7 @@ def _report(ctx, kind, csv_ext):
         data = [r for r in data if q in (r["name"] + " " + str(r["roll_no"])).lower()]
     if csv_ext:  # the download always has every row
         return RawResponse(reports.to_csv(data), "text/csv",
-                           {"Content-Disposition": f'attachment; filename="{kind}_report_{datetime.now():%Y%m%d}.csv"'})
+                           {"Content-Disposition": f'attachment; filename="{kind}_report_{clock.now():%Y%m%d}.csv"'})
     if kind == "students" and ctx.q("page") is not None:  # on screen: 50 a page
         page, per = max(1, _int(ctx.q("page"), 1)), min(200, max(10, _int(ctx.q("per"), 50)))
         return {"generated_at": _now(), "rows": data[(page - 1) * per: page * per], "total": len(data),
@@ -213,7 +214,7 @@ def get_student(sid: int, ctx: Ctx = Depends(signed_in)):
 
 def _own_module_evaluations(c, u, d):
     """Faculty see only the evaluations of their own modules on a student's profile."""
-    from .module_ratings import module_teachers, sees_all_modules
+    from ..catalog import module_teachers, sees_all_modules
     mr = d.get("module_ratings") or {}
     b = row(c, "SELECT id, mentor_id, department_id FROM batches WHERE id = ?", (d.get("batch_id"),))
     if not mr.get("items") or not b or sees_all_modules(c, u, b):
@@ -237,7 +238,7 @@ def _own_module_evaluations(c, u, d):
 def ask(b: AskIn, ctx: Ctx = Depends(require_roles(auth.ASSISTANT_ROLES))):
     limit = int(get_settings(ctx.conn).get("ai_daily_limit", 100) or 0)
     if limit:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = clock.now().strftime("%Y-%m-%d")
         used = row(ctx.conn, "SELECT COUNT(*) n FROM assistant_log WHERE user_id = ? AND created_at >= ?",
                    (ctx.user["id"], today))["n"]
         if used >= limit:

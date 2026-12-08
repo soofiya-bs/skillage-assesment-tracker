@@ -36,9 +36,10 @@ Eligibility for titles
 """
 import json
 import threading
-from datetime import datetime, timedelta
+from datetime import timedelta
 from threading import Lock
 
+from . import clock
 from . import db, module_scores
 from .db import get_settings, rows
 
@@ -73,7 +74,7 @@ def band(score, at_risk):
 
 
 def _signatures(conn):
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = clock.now().strftime("%Y-%m-%d %H:%M:%S")
     ver = {r["batch_id"]: r["version"] for r in rows(conn, "SELECT batch_id, version FROM batch_state")}
     due = {r["batch_id"]: r["n"] for r in rows(
         conn, "SELECT batch_id, COUNT(*) n FROM tasks WHERE due_date IS NOT NULL AND due_date < ? GROUP BY batch_id", (now,))}
@@ -162,6 +163,32 @@ def invalidate():
     _local.memo = None
 
 
+def _task_rows(conn, batch_id):
+    """One row per (task, student enrolled when it was set): the same facts as the v_student_task view
+    (see db.py), worked out here because this runs for thousands of rows. The view re-checks "has any
+    student been graded?" on every row; here it is one query per batch, and only the needed columns
+    are read, as plain tuples."""
+    graded = {r[0] for r in db.tuples(conn, """SELECT DISTINCT s.task_id FROM submissions s JOIN tasks t ON t.id = s.task_id
+                                               WHERE t.batch_id = ? AND s.score IS NOT NULL""", (batch_id,))}
+    now = clock.stamp()
+    for tid, kind, category, weight, mx, assigned_on, due, sid, sub_at, score in db.tuples(conn, """
+            SELECT t.id, t.kind, t.category, t.weight, t.max_score, t.assigned_on, t.due_date,
+                   e.student_id, s.submitted_at, s.score
+            FROM tasks t
+            JOIN enrollments e ON e.batch_id = t.batch_id
+                              AND (e.joined_on IS NULL OR e.joined_on <= substr(t.assigned_on, 1, 10))
+            LEFT JOIN submissions s ON s.task_id = t.id AND s.student_id = e.student_id
+            WHERE t.batch_id = ?""", (batch_id,)):
+        submitted = 1 if sub_at is not None else 0
+        on_time = 1 if submitted and (due is None or sub_at <= due) else 0
+        pct = 100.0 * score / mx if score is not None else None
+        if kind == "assignment":
+            closed = 1 if due is not None and due < now else 0
+        else:
+            closed = 1 if tid in graded else 0
+        yield sid, kind, category, weight, assigned_on, submitted, on_time, pct, closed
+
+
 def _compute_batch(conn, batch_id, st):
     """Metrics for one batch, including percentile, normalized score and batch rank."""
     students = rows(conn, """
@@ -174,7 +201,7 @@ def _compute_batch(conn, batch_id, st):
         WHERE u.role = 'student' AND u.active = 1 AND e.batch_id = ?""", (batch_id,))
     if not students:
         return []
-    recent_cut = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    recent_cut = (clock.now() - timedelta(days=30)).strftime("%Y-%m-%d")
 
     m = {}
     for s in students:
@@ -183,39 +210,37 @@ def _compute_batch(conn, batch_id, st):
                           missed=0, awaiting_evaluation=0, open_tasks=0,
                           class_activities=0, absent=0)
 
-    for r in rows(conn, "SELECT * FROM v_student_task WHERE batch_id = ?", (batch_id,)):
-        s = m.get(r["student_id"])
+    for sid, kind, category, weight, assigned_on, submitted, on_time, pct, closed in _task_rows(conn, batch_id):
+        s = m.get(sid)
         if s is None:
             continue
         counted = None
-        if r["kind"] == "assignment":
-            if r["closed"] or r["submitted"]:
+        if kind == "assignment":
+            if closed or submitted:
                 s["assignments_due"] += 1
-                s["submitted"] += r["submitted"]
-                s["on_time"] += r["on_time"]
-            if r["pct"] is not None:
-                counted = r["pct"]
-            elif r["closed"] and not r["submitted"]:
+                s["submitted"] += submitted
+                s["on_time"] += on_time
+            if pct is not None:
+                counted = pct
+            elif closed and not submitted:
                 counted = 0.0
                 s["missed"] += 1
-            elif r["submitted"]:
+            elif submitted:
                 s["awaiting_evaluation"] += 1
             else:
                 s["open_tasks"] += 1
             if counted is not None:
-                s["_a"].append((counted, r["weight"]))
+                s["_a"].append((counted, weight))
         else:
-            if r["closed"]:
-                counted = r["pct"] if r["pct"] is not None else 0.0
+            if closed:
+                counted = pct if pct is not None else 0.0
                 s["class_activities"] += 1
-                if r["pct"] is None:
+                if pct is None:
                     s["absent"] += 1
-                s["_c"].append((counted, r["weight"]))
+                s["_c"].append((counted, weight))
         if counted is not None:
-            (s["_recent"] if (r["assigned_on"] or "")[:10] >= recent_cut else s["_older"]).append(
-                (counted, r["weight"]))
-            cat = r["category"] or "General"
-            s["_cat"].setdefault(cat, []).append((counted, r["weight"]))
+            (s["_recent"] if (assigned_on or "")[:10] >= recent_cut else s["_older"]).append((counted, weight))
+            s["_cat"].setdefault(category or "General", []).append((counted, weight))
 
     # Modules: each complete module evaluation as a percentage
     for r in rows(conn, """SELECT r.student_id, r.score, r.engagement, r.activity, r.understanding,

@@ -1,7 +1,9 @@
 name: Tests
 
 # Every push and pull request runs the whole test suite twice: on Postgres (what the live site
-# uses) and on SQLite (local runs), and checks that the frontend type-checks and builds.
+# uses) and on SQLite (local runs), and checks that the frontend type-checks and builds, and that its
+# request types (web/src/lib/openapi.d.ts) match the API. The browser job clicks through the main
+# flows in Chromium.
 on:
   push:
   pull_request:
@@ -43,5 +45,43 @@ jobs:
         with:
           node-version: 20
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: npm ci
+      - name: Request types match the API
+        run: |
+          npm run types
+          git diff --exit-code web/src/lib/openapi.d.ts || (echo "::error::web/src/lib/openapi.d.ts is out of date: run npm run types and commit it" && exit 1)
+      - run: npm run build
+
+  browser:
+    # Signs in and clicks through the main flows in Chromium, on demo data (web/e2e).
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Kolkata
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
       - run: npm ci
       - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

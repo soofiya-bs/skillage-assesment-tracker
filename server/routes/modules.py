@@ -12,20 +12,16 @@ unassigned.
 from .. import auth
 from ..db import bump_version, row, rows
 from ..schemas import ModuleIn, ModuleOrderIn, ModuleUpdateIn, given
+from ..catalog import _batch_subject, _clean_name, _dept_batch_ids, teach_in_batches
 from .common import ApiError, Ctx, DbRouter, Depends, _int, require, signed_in
 
 router = DbRouter(tags=["modules"])
 
-MAX_NAME, MAX_MODULES = 120, 100
+MAX_MODULES = 100
 
 
 def can_manage(user, dept_id):
     return user["role"] in auth.HEAD_ROLES or (user["role"] == "dept_head" and user["department_id"] == dept_id)
-
-
-def module_names(c, dept_id):
-    return [m["name"] for m in rows(c, "SELECT name FROM department_modules WHERE department_id = ? ORDER BY position, id",
-                                    (dept_id,))]
 
 
 def _with_faculty(c, mods):
@@ -36,15 +32,6 @@ def _with_faculty(c, mods):
         m["faculty"] = [{"id": f["id"], "name": f["name"], "role": f["role"], "active": f["active"]}
                         for f in fac if f["module_id"] == m["id"]]
     return mods
-
-
-def _clean_name(v):
-    name = " ".join(str(v or "").split())
-    if not name:
-        raise ApiError(400, "Give the module a name.")
-    if len(name) > MAX_NAME:
-        raise ApiError(400, f"Keep module names under {MAX_NAME} characters.")
-    return name
 
 
 def _faculty_ids(c, v):
@@ -64,39 +51,6 @@ def _faculty_ids(c, v):
     return out
 
 
-def _dept_batch_ids(c, dept_id):
-    return [r["id"] for r in rows(c, "SELECT id FROM batches WHERE department_id = ? ORDER BY id", (dept_id,))]
-
-
-def _batch_subject(c, bid, name):
-    """The module on the batch's list (its stored spelling), adding it at the end when it isn't there yet."""
-    have = row(c, "SELECT subject FROM batch_subjects WHERE batch_id = ? AND LOWER(subject) = LOWER(?)", (bid, name))
-    if have:
-        return have["subject"]
-    c.execute("INSERT INTO batch_subjects(batch_id, subject, position) VALUES (?, ?, (SELECT MAX(position) + 1 FROM batch_subjects WHERE batch_id = ?))",
-              (bid, name, bid))
-    return name
-
-
-def teach_in_batches(c, dept_id, name, add=(), remove=(), bids=None):
-    """Make faculty teach (or stop teaching) a department module in its batches. Returns the changes made."""
-    changes = []
-    for bid in (bids if bids is not None else _dept_batch_ids(c, dept_id)):
-        if add:
-            subj = _batch_subject(c, bid, name)
-            for fid in add:
-                if not row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND LOWER(subject) = LOWER(?)",
-                           (fid, bid, subj)):
-                    c.execute("INSERT INTO faculty_batches(faculty_id, batch_id, subject) VALUES (?,?,?)", (fid, bid, subj))
-                    changes.append(("teach", fid, bid, subj))
-        for fid in remove:
-            args = (fid, bid, name)
-            if row(c, "SELECT 1 x FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND LOWER(subject) = LOWER(?)", args):
-                c.execute("DELETE FROM faculty_batches WHERE faculty_id = ? AND batch_id = ? AND LOWER(subject) = LOWER(?)", args)
-                changes.append(("stop", fid, bid, name))
-    return changes
-
-
 def module_faculty_ids(c, mid):
     return [r["faculty_id"] for r in rows(c, "SELECT faculty_id FROM module_faculty WHERE module_id = ?", (mid,))]
 
@@ -108,19 +62,6 @@ def _set_faculty(c, mid, ids):
     m = row(c, "SELECT department_id, name FROM department_modules WHERE id = ?", (mid,))
     if m:
         teach_in_batches(c, m["department_id"], m["name"], add=[i for i in ids if i not in old], remove=[i for i in old if i not in ids])
-
-
-def module_teachers_for_new_subjects(c, batch_id, subjects):
-    """A batch got these subjects: the department's faculty for each one that is a module start teaching it there."""
-    b = row(c, "SELECT department_id FROM batches WHERE id = ?", (batch_id,))
-    if not b:
-        return
-    for s in subjects:
-        m = row(c, "SELECT id, name FROM department_modules WHERE department_id = ? AND LOWER(name) = LOWER(?)", (b["department_id"], s))
-        if m:
-            fac = [r["id"] for r in rows(c, """SELECT u.id FROM module_faculty mf JOIN users u ON u.id = mf.faculty_id
-                                              WHERE mf.module_id = ? AND u.active = 1""", (m["id"],))]
-            teach_in_batches(c, b["department_id"], s, add=fac, bids=[batch_id])
 
 
 def sync_department_teaching(c, dept_id):
@@ -164,24 +105,6 @@ def add_module(c, dept_id, name, faculty=()):
         _batch_subject(c, bid, name)
     _set_faculty(c, mid, list(faculty))
     return mid
-
-
-def sync_modules(c, dept_id, names):
-    """Make the department's modules exactly these names, in this order (kept modules keep their faculty)."""
-    clean = []
-    for n in names:
-        n = _clean_name(n)
-        if n.lower() not in [x.lower() for x in clean]:
-            clean.append(n)
-    have = {m["name"].lower(): m["id"] for m in rows(c, "SELECT id, name FROM department_modules WHERE department_id = ?", (dept_id,))}
-    for key, mid in have.items():
-        if key not in [x.lower() for x in clean]:
-            c.execute("DELETE FROM department_modules WHERE id = ?", (mid,))
-    for pos, n in enumerate(clean, 1):
-        if n.lower() in have:
-            c.execute("UPDATE department_modules SET position = ? WHERE id = ?", (pos, have[n.lower()]))
-        else:
-            c.execute("INSERT INTO department_modules(department_id, name, position) VALUES (?,?,?)", (dept_id, n, pos))
 
 
 def _dept(ctx, did):

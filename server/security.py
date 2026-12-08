@@ -9,8 +9,9 @@ import os
 import secrets
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from . import clock
 from .auth import hash_password
 from .db import row
 
@@ -29,7 +30,7 @@ class RateLimited(Exception):
 
 
 def _now(delta_min=0):
-    return (datetime.now() + timedelta(minutes=delta_min)).strftime("%Y-%m-%d %H:%M:%S")
+    return (clock.now() + timedelta(minutes=delta_min)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ---------------------------------------------------------------- rate limiting

@@ -3,8 +3,9 @@ import hashlib
 import hmac
 import os
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from . import clock
 from .db import row, rows
 
 SESSION_HOURS = 12
@@ -63,7 +64,7 @@ def login(conn, email, password):
     if not u or not verify_password(password, u["password_hash"]):
         return None
     token = secrets.token_urlsafe(32)
-    exp = (datetime.now() + timedelta(hours=SESSION_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    exp = (clock.now() + timedelta(hours=SESSION_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     conn.execute("DELETE FROM sessions WHERE expires_at < datetime('now','localtime')")
     conn.execute("INSERT INTO sessions(token, user_id, expires_at) VALUES (?,?,?)",
                  (session_key(token), u["id"], exp))

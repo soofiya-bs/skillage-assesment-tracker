@@ -67,5 +67,42 @@ class AssistantTimeBudgetTest(unittest.TestCase):
         self.assertLess(assistant.TIME_BUDGET, cfg["functions"]["api/index.py"]["maxDuration"] - 5)
 
 
+class ClockTest(unittest.TestCase):
+    def test_clock_is_india_time_whatever_the_server_timezone(self):
+        from datetime import datetime, timedelta, timezone
+        from server import clock
+        expected = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=5, minutes=30)
+        self.assertLess(abs((clock.now() - expected).total_seconds()), 5)
+
+    def test_no_server_code_reads_the_local_clock(self):
+        """Every clock read goes through server/clock.py (seed, fresh and backup file names excepted)."""
+        allowed = {"clock.py", "seed.py", "fresh.py", "pgbackup.py"}
+        for p in list((db.ROOT / "server").rglob("*.py")):
+            if p.name in allowed:
+                continue
+            self.assertNotIn("datetime.now()", p.read_text(encoding="utf-8"), f"use clock.now() in {p.name}")
+
+
+class LiveDatabaseGuardTest(unittest.TestCase):
+    def test_hosted_databases_are_recognised(self):
+        from server import live
+        self.assertTrue(live.is_hosted("postgresql://u:p@ep-x-pooler.c-3.ap-southeast-1.aws.neon.tech/db"))
+        self.assertFalse(live.is_hosted("postgresql://postgres:test@127.0.0.1:55432/skillage_test"))
+
+    def test_tools_ignore_env_local_without_live(self):
+        """A .env.local with a live address must not change where local tools point."""
+        from server import live
+        with mock.patch.dict(os.environ, {}, clear=False),                 mock.patch.object(live, "_from_env_file", return_value="postgresql://u:p@ep-x.neon.tech/db"):
+            os.environ.pop("DATABASE_URL", None)
+            os.environ.pop("POSTGRES_URL", None)
+            self.assertFalse(db.using_postgres())
+            self.assertEqual(live.live_url(), "postgresql://u:p@ep-x.neon.tech/db")  # only on request
+
+    def test_confirmation_refuses_a_wrong_host(self):
+        from server import live
+        with mock.patch("builtins.input", return_value="something-else"), self.assertRaises(SystemExit):
+            live.confirm("postgresql://u:p@ep-x.neon.tech/db", "test")
+
+
 if __name__ == "__main__":
     unittest.main()

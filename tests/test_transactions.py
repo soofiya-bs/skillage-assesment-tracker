@@ -117,5 +117,41 @@ class ServerErrorTest(unittest.TestCase):
         self.assertIn("RuntimeError: boom", err.getvalue())
 
 
+class SentryTest(unittest.TestCase):
+    def test_errors_go_to_sentry_with_their_reference_and_without_request_data(self):
+        """With SENTRY_DSN set, a crash is sent with its reference code; no body, cookies or IP."""
+        import json
+        from unittest import mock
+        import sentry_sdk
+        from server import app as appmod
+        sent = []
+
+        class Capture(sentry_sdk.transport.Transport):
+            def capture_envelope(self, envelope):
+                sent.extend(i.payload.json for i in envelope.items if i.payload.json)
+
+        # ask for local variables too: whatever this sentry-sdk version sends, the value must not leave
+        sentry_sdk.init(dsn="https://key@example.invalid/1", transport=Capture, max_request_body_size="never",
+                        data_collection={"stack_frame_variables": True},
+                        default_integrations=False, auto_enabling_integrations=False, before_send=appmod.scrub_event)
+        try:
+            with mock.patch.object(appmod, "SENTRY", sentry_sdk):
+                try:
+                    password = "secret-pw-" + str(100 + 23)  # noqa: F841 - a value that must not be sent
+                    raise RuntimeError("boom")
+                except RuntimeError:
+                    appmod.report_error("abc12345", "POST", "/api/login")
+            sentry_sdk.flush()
+        finally:
+            sentry_sdk.init(dsn=None)
+        self.assertEqual(len(sent), 1)
+        ev = sent[0]
+        self.assertEqual(ev["tags"]["ref"], "abc12345")
+        self.assertEqual(ev["tags"]["endpoint"], "POST /api/login")
+        self.assertNotIn("request", ev)
+        self.assertNotIn("user", ev)
+        self.assertNotIn("secret-pw-123", json.dumps(ev))
+
+
 if __name__ == "__main__":
     unittest.main()

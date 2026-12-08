@@ -3,13 +3,14 @@
 A department head opens their own department; the admin, academic head and Department of Operations
 can open any. A batch overview is open to staff who can see that batch.
 """
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from .. import clock
 from .. import auth, reports, scheduler
 from ..db import row, rows
 from .common import ApiError, Ctx, DbRouter, Depends, require_roles, signed_in
 from . import module_ratings
-from .modules import module_names
+from ..catalog import module_names
 
 router = DbRouter(tags=["overview"])
 
@@ -90,7 +91,7 @@ def batch_overview(bid: int, ctx: Ctx = Depends(require_roles(auth.REPORT_ROLES)
                        ORDER BY t.assigned_on DESC, t.id DESC LIMIT 15""", (bid,))
     for t in tasks:
         t["avg_pct"] = round(t["avg_pct"], 1) if t["avg_pct"] is not None else None
-    now = datetime.now()
+    now = clock.now()
     upcoming = scheduler.list_events(c, now.strftime("%Y-%m-%d 00:00:00"),
                                      (now + timedelta(days=7)).strftime("%Y-%m-%d 23:59:59"), {bid})
     subjects = [r["subject"] for r in rows(c, "SELECT subject FROM batch_subjects WHERE batch_id = ? ORDER BY subject", (bid,))]

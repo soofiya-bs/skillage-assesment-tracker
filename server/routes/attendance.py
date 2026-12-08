@@ -1,14 +1,16 @@
 """Attendance: one record per student per class day, with arrival (check-in) and leaving (check-out) times.
 
-Any faculty member, mentor or department head can take attendance for any batch (they usually work in
-their own: a mentor's batches, the batches a faculty member teaches, a head's department); the admin and
-academic head can too. The Department of Operations can read every batch. Students see their own record.
+Staff take attendance only in their own batches: a mentor in the batches they mentor or teach, a faculty
+member in the batches they teach, a department head in their department's batches. The admin and academic
+head can take it in any batch, and the Department of Operations can read every batch. Students see their own
+record.
 Each record keeps who marked it and when (India time), so changes can be traced.
 """
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 
 from .. import auth
+from ..clock import now_ist  # noqa: F401  (also used by other modules through here before)
 from ..db import row, rows
 from ..reports import ATTENDANCE_MIN_PCT, LATE_WARN_DAYS, attendance_info, attendance_summary, late_streak
 from ..schemas import AttendanceIn
@@ -16,14 +18,9 @@ from .common import ApiError, Ctx, DbRouter, Depends, require, signed_in
 
 router = DbRouter(tags=["attendance"])
 
-IST = timezone(timedelta(hours=5, minutes=30))  # the server may run in UTC (Vercel)
 STATUSES = ("present", "late", "absent", "leave")
 ATTENDED = ("present", "late")
 TIME_RX = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-
-
-def now_ist():
-    return datetime.now(IST)
 
 
 def _day(v, default_today=True):
@@ -44,12 +41,18 @@ def _time(v, what):
     return v
 
 
-MARKERS = auth.HEAD_ROLES | {"dept_head", "mentor", "faculty"}  # may take attendance in any batch
+MARKERS = auth.HEAD_ROLES | {"dept_head", "mentor", "faculty"}  # take attendance (in the batches they may see)
 READERS = MARKERS | {"operations"}
 
 
+def allowed_batch_ids(c, user):
+    """The batches this person may open for attendance: every batch for the heads and operations,
+    otherwise the same batches they see everywhere else (auth.visible_batch_ids)."""
+    return auth.visible_batch_ids(c, user)
+
+
 def can_mark(c, user, batch):
-    return user["role"] in MARKERS
+    return user["role"] in MARKERS and batch["id"] in allowed_batch_ids(c, user)
 
 
 def own_batch_ids(c, user):
@@ -65,7 +68,7 @@ def own_batch_ids(c, user):
 
 def _batch(ctx, bid):
     b = row(ctx.conn, "SELECT id, name, department_id, mentor_id, class_days, timing FROM batches WHERE id = ?", (bid,))
-    if not b or ctx.user["role"] not in READERS:
+    if not b or ctx.user["role"] not in READERS or b["id"] not in allowed_batch_ids(ctx.conn, ctx.user):
         raise ApiError(404, "Batch not found.")
     return b
 
@@ -88,12 +91,13 @@ def _streaks(c, bid):
 
 @router.get("/api/attendance/batches")
 def attendance_batches(ctx: Ctx = Depends(signed_in)):
-    """Every batch (for choosing one), with the user's own batches marked; own ones are shown by default."""
+    """The batches this person may take attendance in, with their own batches marked (shown by default)."""
     require(ctx.user["role"] in READERS, "Only staff take attendance.")
     own = own_batch_ids(ctx.conn, ctx.user)
-    out = rows(ctx.conn, """SELECT b.id, b.name, b.mode, d.name department_name, u.name mentor_name FROM batches b
+    allowed = allowed_batch_ids(ctx.conn, ctx.user)
+    out = [b for b in rows(ctx.conn, """SELECT b.id, b.name, b.mode, d.name department_name, u.name mentor_name FROM batches b
                             JOIN departments d ON d.id = b.department_id LEFT JOIN users u ON u.id = b.mentor_id
-                            ORDER BY d.name, b.name""")
+                            ORDER BY d.name, b.name""") if b["id"] in allowed]
     for b in out:
         b["mine"] = b["id"] in own
     return out

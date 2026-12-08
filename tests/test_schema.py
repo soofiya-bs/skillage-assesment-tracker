@@ -14,6 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from server import db, migrations  # noqa: E402
 
 PG_URL = os.environ.get("TEST_DATABASE_URL")
+if PG_URL:
+    from server import live
+    if live.is_hosted(PG_URL):
+        raise RuntimeError("TEST_DATABASE_URL points at a hosted database; the tests wipe it. Use a scratch one.")
 PG_ONLY_TABLES = {"app_state"}  # the shared "data changed" counter; SQLite keeps it in memory
 
 

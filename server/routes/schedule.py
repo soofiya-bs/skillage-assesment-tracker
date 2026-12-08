@@ -1,9 +1,11 @@
 """Schedule (events and the timetable generator) and announcements."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from .. import clock
 from .. import auth, scheduler
-from ..db import bump_version, row, rows
+from ..db import bump_version, row
 from ..schemas import AnnouncementIn, EventIn, TimetableIn
+from ..announcements import announcements_for
 from .common import ApiError, Ctx, DbRouter, Depends, _int, require, require_roles, signed_in
 
 router = DbRouter(tags=["schedule"])
@@ -12,8 +14,8 @@ router = DbRouter(tags=["schedule"])
 # ================================================================ schedule
 @router.get("/api/events")
 def get_events(ctx: Ctx = Depends(signed_in)):
-    start = ctx.q("from") or datetime.now().strftime("%Y-%m-%d")
-    end = ctx.q("to") or (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
+    start = ctx.q("from") or clock.now().strftime("%Y-%m-%d")
+    end = ctx.q("to") or (clock.now() + timedelta(days=7)).strftime("%Y-%m-%d")
     allowed = auth.visible_batch_ids(ctx.conn, ctx.user)
     bid = _int(ctx.q("batch_id"))
     if bid:
@@ -51,7 +53,7 @@ def gen_timetable(b: TimetableIn, ctx: Ctx = Depends(require_roles("admin", "aca
     bid = b.batch_id
     require(bid in auth.visible_batch_ids(ctx.conn, ctx.user))
     try:
-        return scheduler.generate_timetable(ctx.conn, bid, b.week_start or datetime.now().strftime("%Y-%m-%d"),
+        return scheduler.generate_timetable(ctx.conn, bid, b.week_start or clock.now().strftime("%Y-%m-%d"),
                                             b.days or [0, 1, 2, 3, 4], b.slots or [],
                                             b.requirements or [], bool(b.commit), ctx.user,
                                             use_day_plan=bool(b.use_day_plan),
@@ -60,32 +62,9 @@ def gen_timetable(b: TimetableIn, ctx: Ctx = Depends(require_roles("admin", "aca
         raise ApiError(400, str(e))
 
 
-# ================================================================ announcements
-def _announcements_for(c, u):
-    allowed = auth.visible_batch_ids(c, u)
-    out = []
-    for a in rows(c, """SELECT a.*, u.name author FROM announcements a LEFT JOIN users u ON u.id=a.created_by
-                        WHERE a.expires_at IS NULL OR a.expires_at > datetime('now','localtime')
-                        ORDER BY a.priority='high' DESC, a.created_at DESC LIMIT 200"""):
-        sv = a["scope_value"]
-        if u["role"] == "dept_head":
-            # department heads: general announcements and their own department's only
-            if a["scope"] == "all" or (a["scope"] == "department" and _int(sv) == u["department_id"]):
-                out.append(a)
-            continue
-        ok = (a["scope"] == "all" or a["created_by"] == u["id"] or u["role"] in auth.VIEW_ALL_ROLES
-              or (a["scope"] == "role" and sv in (u["role"], u.get("base_role"),
-                                                  "staff" if u["role"] in auth.STAFF_ROLES else ""))
-              or (a["scope"] == "batch" and _int(sv) in allowed)
-              or (a["scope"] == "department" and _int(sv) in auth.visible_department_ids(c, u)))
-        if ok:
-            out.append(a)
-    return out
-
-
 @router.get("/api/announcements")
 def get_announcements(ctx: Ctx = Depends(signed_in)):
-    return _announcements_for(ctx.conn, ctx.user)
+    return announcements_for(ctx.conn, ctx.user)
 
 
 @router.post("/api/announcements")

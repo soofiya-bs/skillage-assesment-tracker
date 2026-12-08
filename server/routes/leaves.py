@@ -14,9 +14,9 @@ from datetime import date, timedelta
 
 from ..db import row, rows
 from ..schemas import LeaveDecisionIn, LeaveIn
-from .attendance import now_ist
+from ..clock import now_ist
 from .common import ApiError, Ctx, DbRouter, Depends, RawResponse, require, signed_in
-from .notifications import notify
+from ..notify import notify
 
 router = DbRouter(tags=["leaves"])
 

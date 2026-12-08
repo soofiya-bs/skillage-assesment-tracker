@@ -5,13 +5,14 @@ import csv
 import io
 from datetime import datetime, timedelta
 
+from . import clock
 from . import module_scores
 from .db import get_settings, row, rows
 from .scoring import compute_all, leaderboard
 
 
 def _cut(days=30):
-    return (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    return (clock.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
 
 def _in(ids):
@@ -29,7 +30,7 @@ def _weeks_since(date_str):
         d = datetime.strptime(date_str[:10], "%Y-%m-%d")
     except (TypeError, ValueError):
         return None
-    return max(1.0, (datetime.now() - d).days / 7.0)
+    return max(1.0, (clock.now() - d).days / 7.0)
 
 
 def _task_stats_by_batch(conn, batch_ids):
@@ -229,6 +230,9 @@ def student_detail(conn, student_id):
     s = dict(s)
     s["mentor"] = row(conn, "SELECT name, email, phone FROM users WHERE id = ?", (s["mentor_id"],)) \
         if s.get("mentor_id") else None
+    s["joined_on"] = (row(conn, "SELECT joined_on FROM enrollments WHERE student_id = ?", (student_id,)) or {}).get("joined_on")
+    s["previous_batches"] = rows(conn, """SELECT batch_id, batch_name, roll_no, joined_on, left_on FROM enrollment_history
+                                          WHERE student_id = ? ORDER BY left_on DESC, id DESC""", (student_id,))
     s["tasks"] = rows(conn, """
         SELECT v.task_id, v.title, v.kind, v.category, v.assigned_on, v.due_date, v.max_score,
                v.score, v.pct, v.submitted, v.on_time, v.closed, v.submitted_at,

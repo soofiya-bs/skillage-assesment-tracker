@@ -50,16 +50,19 @@ def using_postgres():
 # ---------------------------------------------------------------- postgres adapter
 class Row(dict):
     """A dict that also allows positional access (row[0]), like sqlite3.Row."""
+    __slots__ = ()
+
     def __getitem__(self, k):
-        if isinstance(k, int):
+        if k.__class__ is int:
             return list(self.values())[k]
-        return super().__getitem__(k)
+        return dict.__getitem__(self, k)
 
 
 def _plain(v):
-    if isinstance(v, decimal.Decimal):
+    t = v.__class__
+    if t is decimal.Decimal:
         return float(v)
-    if isinstance(v, bool):  # comparisons in SELECT lists: SQLite gives 1/0
+    if t is bool:  # comparisons in SELECT lists: SQLite gives 1/0
         return int(v)
     return v
 
@@ -67,7 +70,7 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings", "module_evals", "module_coverage"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings", "module_evals", "module_coverage", "enrollment_history"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -112,26 +115,35 @@ def _translate(sql, has_params, many=False):
 class PgCursor:
     def __init__(self, cur, returns_id=False):
         self._cur, self.lastrowid = cur, None
-        self._first = None
+        self._names = None
         if returns_id and cur is not None:
             r = cur.fetchone()
             self.lastrowid = r[0] if r else None
 
-    def _row(self, r):
+    def _columns(self):
+        # read once per result: psycopg builds new column objects every time .description is read,
+        # which made large results (the scores of thousands of students) several times slower
+        if self._names is None:
+            d = self._cur.description if self._cur is not None else None
+            self._names = [c.name for c in d] if d is not None else ()
+        return self._names
+
+    def _row(self, r, names):
         if r is None:
             return None
-        names = [d.name for d in self._cur.description]
-        return Row(zip(names, (_plain(v) for v in r)))
+        return Row(zip(names, map(_plain, r)))
 
     def fetchone(self):
-        if self._cur is None or self._cur.description is None:
+        names = self._columns()
+        if not names:
             return None
-        return self._row(self._cur.fetchone())
+        return self._row(self._cur.fetchone(), names)
 
     def fetchall(self):
-        if self._cur is None or self._cur.description is None:
+        names = self._columns()
+        if not names:
             return []
-        return [self._row(r) for r in self._cur.fetchall()]
+        return [self._row(r, names) for r in self._cur.fetchall()]
 
     def __iter__(self):
         return iter(self.fetchall())
@@ -187,715 +199,14 @@ class PgConn:
         self._c.close()
 
 
-PG_SCHEMA = """
--- SQLite-compatible helpers so the same query text works on both databases
-CREATE OR REPLACE FUNCTION datetime(a text, b text) RETURNS text LANGUAGE sql STABLE AS
-  $f$ SELECT to_char(now() AT TIME ZONE __TZ__, 'YYYY-MM-DD HH24:MI:SS') $f$;
-CREATE OR REPLACE FUNCTION julianday(a text) RETURNS double precision LANGUAGE sql STABLE AS
-  $f$ SELECT extract(epoch FROM a::timestamp) / 86400.0 + 2440587.5 $f$;
-CREATE OR REPLACE FUNCTION sk_bool_add(acc bigint, v boolean) RETURNS bigint LANGUAGE sql IMMUTABLE AS
-  $f$ SELECT acc + CASE WHEN v THEN 1 ELSE 0 END $f$;
-CREATE OR REPLACE AGGREGATE sum(boolean) (SFUNC = sk_bool_add, STYPE = bigint, INITCOND = '0');
-
-CREATE TABLE IF NOT EXISTS departments (
-    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE,
-    modes TEXT NOT NULL DEFAULT 'online,offline', subjects TEXT);
-ALTER TABLE departments ADD COLUMN IF NOT EXISTS modes TEXT NOT NULL DEFAULT 'online,offline';
--- the department's subjects (added later): JSON list; new batches start with them
-ALTER TABLE departments ADD COLUMN IF NOT EXISTS subjects TEXT;
-CREATE TABLE IF NOT EXISTS users (
-    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head','operations')),
-    department_id BIGINT REFERENCES departments(id), phone TEXT,
-    active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (__NOW__),
-    must_change_password INTEGER NOT NULL DEFAULT 0);
-ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
--- roles added later (sales_head, operations): widen the role check, only on databases that need it
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'users'::regclass AND conname = 'users_role_check'
-                 AND position('operations' in pg_get_constraintdef(oid)) > 0) THEN
-    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin','academic_head','dept_head','mentor','faculty','student','sales_head','operations'));
-  END IF;
-END $$;
-CREATE TABLE IF NOT EXISTS login_attempts (key TEXT NOT NULL, at TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS ix_login_attempts ON login_attempts(key, at);
-CREATE TABLE IF NOT EXISTS password_resets (
-    token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
-    expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS audit_log (
-    id BIGSERIAL PRIMARY KEY, user_id BIGINT REFERENCES users(id), action TEXT NOT NULL,
-    target TEXT, detail TEXT, ip TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_log(created_at);
-CREATE TABLE IF NOT EXISTS batches (
-    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE,
-    department_id BIGINT NOT NULL REFERENCES departments(id),
-    mode TEXT NOT NULL CHECK (mode IN ('online','offline')), mentor_id BIGINT REFERENCES users(id),
-    start_date TEXT, end_date TEXT, active INTEGER NOT NULL DEFAULT 1, class_days TEXT,
-    timing TEXT NOT NULL DEFAULT 'full_day');
--- batch timing (added later): morning | afternoon | full_day
-ALTER TABLE batches ADD COLUMN IF NOT EXISTS timing TEXT NOT NULL DEFAULT 'full_day';
-CREATE TABLE IF NOT EXISTS batch_subjects (
-    batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE, subject TEXT NOT NULL,
-    PRIMARY KEY (batch_id, subject));
-CREATE TABLE IF NOT EXISTS enrollments (
-    student_id BIGINT PRIMARY KEY REFERENCES users(id), batch_id BIGINT NOT NULL REFERENCES batches(id),
-    roll_no TEXT NOT NULL UNIQUE, joined_on TEXT);
-CREATE TABLE IF NOT EXISTS faculty_batches (
-    faculty_id BIGINT NOT NULL REFERENCES users(id), batch_id BIGINT NOT NULL REFERENCES batches(id),
-    subject TEXT NOT NULL, PRIMARY KEY (faculty_id, batch_id, subject));
-CREATE TABLE IF NOT EXISTS tasks (
-    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, description TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('assignment','class_activity')), category TEXT,
-    batch_id BIGINT NOT NULL REFERENCES batches(id), created_by BIGINT NOT NULL REFERENCES users(id),
-    max_score DOUBLE PRECISION NOT NULL DEFAULT 10 CHECK (max_score > 0),
-    weight DOUBLE PRECISION NOT NULL DEFAULT 1 CHECK (weight > 0),
-    assigned_on TEXT NOT NULL, due_date TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__), criteria TEXT);
--- evaluation criteria (added later): JSON [{"name": ..., "max": ...}], per-criterion marks on submissions
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS criteria TEXT;
--- group-wise evaluation (added later): one mark per group, given to every member
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS group_wise INTEGER NOT NULL DEFAULT 0;
-CREATE TABLE IF NOT EXISTS submissions (
-    id BIGSERIAL PRIMARY KEY, task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    student_id BIGINT NOT NULL REFERENCES users(id), content TEXT, link TEXT, submitted_at TEXT,
-    score DOUBLE PRECISION, feedback TEXT, evaluated_by BIGINT REFERENCES users(id), evaluated_at TEXT,
-    criteria_scores TEXT, UNIQUE (task_id, student_id));
-ALTER TABLE submissions ADD COLUMN IF NOT EXISTS criteria_scores TEXT;
-CREATE TABLE IF NOT EXISTS events (
-    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('class','activity','meeting','exam','event')),
-    start_at TEXT NOT NULL, end_at TEXT NOT NULL, batch_id BIGINT REFERENCES batches(id),
-    department_id BIGINT REFERENCES departments(id), host_id BIGINT REFERENCES users(id), mode TEXT,
-    location TEXT, notes TEXT, created_by BIGINT REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (__NOW__), CHECK (end_at > start_at));
--- the module / subject a class covers (added later; older classes fall back to a title matching a batch subject)
-ALTER TABLE events ADD COLUMN IF NOT EXISTS subject TEXT;
--- activity hours (added later): a session kind of their own, and "extra" for sessions beyond the regular day plan
-ALTER TABLE events ADD COLUMN IF NOT EXISTS extra INTEGER NOT NULL DEFAULT 0;
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'events'::regclass AND conname = 'events_kind_check'
-                 AND position('activity' in pg_get_constraintdef(oid)) > 0) THEN
-    ALTER TABLE events DROP CONSTRAINT IF EXISTS events_kind_check;
-    ALTER TABLE events ADD CONSTRAINT events_kind_check CHECK (kind IN ('class','activity','meeting','exam','event'));
-  END IF;
-END $$;
-CREATE TABLE IF NOT EXISTS announcements (
-    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
-    scope TEXT NOT NULL CHECK (scope IN ('all','department','batch','role')), scope_value TEXT,
-    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal','high')),
-    created_by BIGINT REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (__NOW__), expires_at TEXT);
-CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS assistant_log (
-    id BIGSERIAL PRIMARY KEY, user_id BIGINT REFERENCES users(id), question TEXT NOT NULL, answer TEXT,
-    engine TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE TABLE IF NOT EXISTS referrals (
-    id BIGSERIAL PRIMARY KEY, referrer_id BIGINT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
-    phone TEXT NOT NULL, email TEXT, course TEXT, note TEXT,
-    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','contacted','enrolled','not_interested')),
-    reward DOUBLE PRECISION, paid_at TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__), updated_at TEXT);
-
-CREATE INDEX IF NOT EXISTS ix_ref_referrer ON referrals(referrer_id);
-
--- grievance redressal: raised by students and staff, handled by the admin / academic head
-CREATE TABLE IF NOT EXISTS grievances (
-    id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
-    category TEXT NOT NULL, subject TEXT NOT NULL, description TEXT NOT NULL,
-    anonymous INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_review','resolved','closed')),
-    handled_by BIGINT REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (__NOW__), updated_at TEXT, resolved_at TEXT);
-CREATE INDEX IF NOT EXISTS ix_griev_user ON grievances(user_id);
-CREATE TABLE IF NOT EXISTS grievance_messages (
-    id BIGSERIAL PRIMARY KEY, grievance_id BIGINT NOT NULL REFERENCES grievances(id) ON DELETE CASCADE,
-    user_id BIGINT NOT NULL REFERENCES users(id), body TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE INDEX IF NOT EXISTS ix_griev_msg ON grievance_messages(grievance_id);
-
--- suggestions from the Department of Operations: to a batch (its mentor) or a department (its head)
-CREATE TABLE IF NOT EXISTS suggestions (
-    id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
-    batch_id BIGINT REFERENCES batches(id) ON DELETE CASCADE,
-    department_id BIGINT REFERENCES departments(id) ON DELETE CASCADE,
-    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','in_progress','done','declined')),
-    created_by BIGINT NOT NULL REFERENCES users(id), handled_by BIGINT REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (__NOW__), updated_at TEXT,
-    CHECK ((batch_id IS NULL) <> (department_id IS NULL)));
-CREATE INDEX IF NOT EXISTS ix_sugg_batch ON suggestions(batch_id);
-CREATE INDEX IF NOT EXISTS ix_sugg_dept ON suggestions(department_id);
-CREATE TABLE IF NOT EXISTS suggestion_messages (
-    id BIGSERIAL PRIMARY KEY, suggestion_id BIGINT NOT NULL REFERENCES suggestions(id) ON DELETE CASCADE,
-    user_id BIGINT NOT NULL REFERENCES users(id), body TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE INDEX IF NOT EXISTS ix_sugg_msg ON suggestion_messages(suggestion_id);
-
--- department modules (the syllabus), in order, and the faculty who manage each one
-CREATE TABLE IF NOT EXISTS department_modules (
-    id BIGSERIAL PRIMARY KEY, department_id BIGINT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
-    name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE INDEX IF NOT EXISTS ix_modules_dept ON department_modules(department_id, position);
-CREATE TABLE IF NOT EXISTS module_faculty (
-    module_id BIGINT NOT NULL REFERENCES department_modules(id) ON DELETE CASCADE,
-    faculty_id BIGINT NOT NULL REFERENCES users(id),
-    PRIMARY KEY (module_id, faculty_id));
-CREATE INDEX IF NOT EXISTS ix_module_faculty ON module_faculty(faculty_id);
-
--- the departments a staff member works in (users.department_id is their main one)
-CREATE TABLE IF NOT EXISTS user_departments (
-    user_id BIGINT NOT NULL REFERENCES users(id),
-    department_id BIGINT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
-    PRIMARY KEY (user_id, department_id));
-CREATE INDEX IF NOT EXISTS ix_user_departments ON user_departments(department_id);
-
--- class groups: the batch mentor splits the class into named groups, each with a leader
-CREATE TABLE IF NOT EXISTS batch_groups (
-    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    name TEXT NOT NULL, leader_id BIGINT REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE INDEX IF NOT EXISTS ix_groups_batch ON batch_groups(batch_id);
-CREATE TABLE IF NOT EXISTS group_members (
-    group_id BIGINT NOT NULL REFERENCES batch_groups(id) ON DELETE CASCADE,
-    student_id BIGINT NOT NULL REFERENCES users(id),
-    PRIMARY KEY (group_id, student_id));
-CREATE INDEX IF NOT EXISTS ix_group_members ON group_members(student_id);
-
--- attendance: one row per student per class day (status, arrival / leaving time, who marked it and when)
-CREATE TABLE IF NOT EXISTS attendance (
-    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    student_id BIGINT NOT NULL REFERENCES users(id), day TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('present','late','absent','leave')),
-    check_in TEXT, check_out TEXT, note TEXT,
-    marked_by BIGINT REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (__NOW__),
-    UNIQUE (batch_id, student_id, day));
-CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(batch_id, day);
-CREATE INDEX IF NOT EXISTS ix_attendance_student ON attendance(student_id, day);
-
--- leave_requests: a student asks for leave; the batch mentor (or a head) approves or rejects it
-CREATE TABLE IF NOT EXISTS leave_requests (
-    id BIGSERIAL PRIMARY KEY, student_id BIGINT NOT NULL REFERENCES users(id), batch_id BIGINT REFERENCES batches(id) ON DELETE SET NULL,
-    from_day TEXT NOT NULL, to_day TEXT NOT NULL, reason TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')),
-    reply TEXT, decided_by BIGINT REFERENCES users(id), decided_at TEXT, created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE INDEX IF NOT EXISTS ix_leaves_batch ON leave_requests(batch_id, status);
-CREATE INDEX IF NOT EXISTS ix_leaves_student ON leave_requests(student_id);
--- leave_documents: an optional supporting document for a leave request (PDF or image, base64; Vercel has no disk)
-CREATE TABLE IF NOT EXISTS leave_documents (
-    leave_id BIGINT PRIMARY KEY REFERENCES leave_requests(id) ON DELETE CASCADE,
-    filename TEXT NOT NULL, mime TEXT NOT NULL, size BIGINT NOT NULL, data TEXT NOT NULL);
-
--- notifications: in-app messages for one person (e.g. "your leave was approved"); read_at is set once seen
-CREATE TABLE IF NOT EXISTS notifications (
-    id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT, link TEXT, read_at TEXT,
-    created_at TEXT NOT NULL DEFAULT (__NOW__));
-CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, id);
-
--- module_ratings: each month, the faculty who taught a module rates every student in the batch out of 10
-CREATE TABLE IF NOT EXISTS module_ratings (
-    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    student_id BIGINT NOT NULL REFERENCES users(id), month TEXT NOT NULL, subject TEXT NOT NULL,
-    score BIGINT NOT NULL CHECK (score BETWEEN 0 AND 10), note TEXT,
-    rated_by BIGINT REFERENCES users(id), rated_at TEXT NOT NULL DEFAULT (__NOW__),
-    UNIQUE (batch_id, student_id, month, subject));
-CREATE INDEX IF NOT EXISTS ix_module_ratings_batch ON module_ratings(batch_id, month);
-CREATE INDEX IF NOT EXISTS ix_module_ratings_student ON module_ratings(student_id);
--- each module's evaluation criteria (1-5 each): engagement in class, activity submission (only when the faculty
--- turns it on for that module and month), overall understanding; score keeps the total scaled to 0-10
-ALTER TABLE module_ratings ADD COLUMN IF NOT EXISTS engagement BIGINT;
-ALTER TABLE module_ratings ADD COLUMN IF NOT EXISTS activity BIGINT;
-ALTER TABLE module_ratings ADD COLUMN IF NOT EXISTS understanding BIGINT;
--- module_evals: per batch, month and module, whether activity submission is one of the criteria
-CREATE TABLE IF NOT EXISTS module_evals (
-    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    month TEXT NOT NULL, subject TEXT NOT NULL, activity_on BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (__NOW__),
-    UNIQUE (batch_id, month, subject));
--- module_coverage: the mentor marks the modules a batch covered in a month (for months before the timetable was
--- used); classes on the timetable count on their own
-CREATE TABLE IF NOT EXISTS module_coverage (
-    id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    month TEXT NOT NULL, subject TEXT NOT NULL,
-    marked_by BIGINT REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (__NOW__),
-    UNIQUE (batch_id, month, subject));
--- each batch's own module order
-ALTER TABLE batch_subjects ADD COLUMN IF NOT EXISTS position BIGINT;
-CREATE INDEX IF NOT EXISTS ix_tasks_batch ON tasks(batch_id);
-CREATE INDEX IF NOT EXISTS ix_tasks_creator ON tasks(created_by);
-CREATE INDEX IF NOT EXISTS ix_sub_student ON submissions(student_id);
-CREATE INDEX IF NOT EXISTS ix_events_start ON events(start_at);
-CREATE INDEX IF NOT EXISTS ix_enroll_batch ON enrollments(batch_id);
-CREATE INDEX IF NOT EXISTS ix_tasks_due ON tasks(due_date);
-
--- Per-batch change counters (row 0 = scoring settings) and the saved per-batch scores,
--- so only changed batches are recalculated and every server instance shares the results.
-CREATE TABLE IF NOT EXISTS batch_state (batch_id BIGINT PRIMARY KEY, version BIGINT NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS batch_scores (batch_id BIGINT PRIMARY KEY, signature TEXT NOT NULL, data TEXT NOT NULL);
-CREATE OR REPLACE FUNCTION sk_bump_batch(b bigint) RETURNS void LANGUAGE sql AS
-  $f$ INSERT INTO batch_state(batch_id, version) VALUES (b, 1)
-      ON CONFLICT (batch_id) DO UPDATE SET version = batch_state.version + 1 $f$;
-CREATE OR REPLACE FUNCTION sk_tr_batch_col() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
-  -- tables with a batch_id column (tasks, enrollments)
-  IF TG_OP <> 'INSERT' THEN PERFORM sk_bump_batch(OLD.batch_id); END IF;
-  IF TG_OP <> 'DELETE' THEN PERFORM sk_bump_batch(NEW.batch_id); END IF;
-  RETURN NULL; END $f$;
-CREATE OR REPLACE FUNCTION sk_tr_submissions() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
-  IF TG_OP = 'DELETE' THEN PERFORM sk_bump_batch(batch_id) FROM tasks WHERE id = OLD.task_id;
-  ELSE PERFORM sk_bump_batch(batch_id) FROM tasks WHERE id = NEW.task_id; END IF;
-  RETURN NULL; END $f$;
-CREATE OR REPLACE FUNCTION sk_tr_users() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
-  PERFORM sk_bump_batch(batch_id) FROM enrollments WHERE student_id = NEW.id; RETURN NULL; END $f$;
-CREATE OR REPLACE FUNCTION sk_tr_batches() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
-  PERFORM sk_bump_batch(NEW.id); RETURN NULL; END $f$;
-CREATE OR REPLACE FUNCTION sk_tr_departments() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
-  PERFORM sk_bump_batch(id) FROM batches WHERE department_id = NEW.id; RETURN NULL; END $f$;
-CREATE OR REPLACE FUNCTION sk_tr_settings() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
-  PERFORM sk_bump_batch(0); RETURN NULL; END $f$;
-CREATE OR REPLACE TRIGGER bs_tasks AFTER INSERT OR UPDATE OR DELETE ON tasks FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
-CREATE OR REPLACE TRIGGER bs_enrollments AFTER INSERT OR UPDATE OR DELETE ON enrollments FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
-CREATE OR REPLACE TRIGGER bs_submissions AFTER INSERT OR UPDATE OR DELETE ON submissions FOR EACH ROW EXECUTE FUNCTION sk_tr_submissions();
-CREATE OR REPLACE TRIGGER bs_users AFTER UPDATE ON users FOR EACH ROW EXECUTE FUNCTION sk_tr_users();
-CREATE OR REPLACE TRIGGER bs_batches AFTER UPDATE ON batches FOR EACH ROW EXECUTE FUNCTION sk_tr_batches();
-CREATE OR REPLACE TRIGGER bs_departments AFTER UPDATE ON departments FOR EACH ROW EXECUTE FUNCTION sk_tr_departments();
-CREATE OR REPLACE TRIGGER bs_settings AFTER INSERT OR UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION sk_tr_settings();
-CREATE OR REPLACE TRIGGER bs_module_ratings AFTER INSERT OR UPDATE OR DELETE ON module_ratings FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
-CREATE OR REPLACE TRIGGER bs_module_evals AFTER INSERT OR UPDATE OR DELETE ON module_evals FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
-CREATE OR REPLACE TRIGGER bs_attendance AFTER INSERT OR UPDATE OR DELETE ON attendance FOR EACH ROW EXECUTE FUNCTION sk_tr_batch_col();
-CREATE INDEX IF NOT EXISTS ix_users_email_lower ON users(lower(email));
-
--- a shared "data changed" counter, so the score cache refreshes on every server instance
-CREATE TABLE IF NOT EXISTS app_state (id INTEGER PRIMARY KEY, version BIGINT NOT NULL);
-INSERT INTO app_state VALUES (1, 0) ON CONFLICT DO NOTHING;
-CREATE OR REPLACE FUNCTION sk_bump() RETURNS trigger LANGUAGE plpgsql AS
-  $f$ BEGIN UPDATE app_state SET version = version + 1 WHERE id = 1; RETURN NULL; END $f$;
-DO $f$ DECLARE t text; BEGIN
-  FOREACH t IN ARRAY ARRAY['departments','users','batches','batch_subjects','enrollments',
-                           'faculty_batches','tasks','submissions','settings'] LOOP
-    EXECUTE format('CREATE OR REPLACE TRIGGER sk_bump_%1$s AFTER INSERT OR UPDATE OR DELETE ON %1$s
-                    FOR EACH STATEMENT EXECUTE FUNCTION sk_bump()', t);
-  END LOOP; END $f$;
-""".replace("__NOW__", f"to_char(now() AT TIME ZONE {PG_TZ}, 'YYYY-MM-DD HH24:MI:SS')").replace("__TZ__", PG_TZ)
+_SQL = Path(__file__).with_name("sql")
+# The schemas for a brand-new database (server/sql/*.sql); existing ones are upgraded by server/migrations.py.
+PG_SCHEMA = ((_SQL / "postgres.sql").read_text(encoding="utf-8")
+             .replace("__NOW__", f"to_char(now() AT TIME ZONE {PG_TZ}, 'YYYY-MM-DD HH24:MI:SS')")
+             .replace("__TZ__", PG_TZ))
 
 
-SCHEMA = """
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE IF NOT EXISTS departments (
-    id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE,
-    code        TEXT NOT NULL UNIQUE,
-    modes       TEXT NOT NULL DEFAULT 'online,offline',  -- batch modes this department runs
-    subjects    TEXT            -- the department's subjects (JSON list); new batches start with them
-);
-
-CREATE TABLE IF NOT EXISTS users (
-    id            INTEGER PRIMARY KEY,
-    name          TEXT NOT NULL,
-    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    role          TEXT NOT NULL CHECK (role IN
-                  ('admin','academic_head','dept_head','mentor','faculty','student','sales_head','operations')),
-    department_id INTEGER REFERENCES departments(id),
-    phone         TEXT,
-    active        INTEGER NOT NULL DEFAULT 1,
-    created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    must_change_password INTEGER NOT NULL DEFAULT 0   -- 1 after an admin sets/resets the password
-);
-
--- failed logins and reset requests, for rate limiting (key = 'email:x' or 'ip:x')
-CREATE TABLE IF NOT EXISTS login_attempts (key TEXT NOT NULL, at TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS ix_login_attempts ON login_attempts(key, at);
--- one-time password reset links (only a hash of the token is stored)
-CREATE TABLE IF NOT EXISTS password_resets (
-    token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
-    expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
--- who changed what, for admins
-CREATE TABLE IF NOT EXISTS audit_log (
-    id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), action TEXT NOT NULL,
-    target TEXT, detail TEXT, ip TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
-CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_log(created_at);
-
-CREATE TABLE IF NOT EXISTS batches (
-    id            INTEGER PRIMARY KEY,
-    name          TEXT NOT NULL UNIQUE,
-    department_id INTEGER NOT NULL REFERENCES departments(id),
-    mode          TEXT NOT NULL CHECK (mode IN ('online','offline')),
-    mentor_id     INTEGER REFERENCES users(id),
-    start_date    TEXT,
-    end_date      TEXT,
-    active        INTEGER NOT NULL DEFAULT 1,
-    class_days    TEXT,           -- weekdays the batch meets, Mon=0 ... Sun=6, e.g. "0,1,2,3,4"
-    timing        TEXT NOT NULL DEFAULT 'full_day'  -- morning | afternoon | full_day
-);
-
--- Subjects taught in a batch. Teachers are assigned to one of these (faculty_batches).
-CREATE TABLE IF NOT EXISTS batch_subjects (
-    batch_id    INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    subject     TEXT NOT NULL,
-    position    INTEGER,          -- the batch's own module order (NULL: after the ordered ones)
-    PRIMARY KEY (batch_id, subject)
-);
-
--- One active batch per student.
-CREATE TABLE IF NOT EXISTS enrollments (
-    student_id  INTEGER PRIMARY KEY REFERENCES users(id),
-    batch_id    INTEGER NOT NULL REFERENCES batches(id),
-    roll_no     TEXT NOT NULL UNIQUE,
-    joined_on   TEXT
-);
-
--- Which faculty teach which subject in which batch.
-CREATE TABLE IF NOT EXISTS faculty_batches (
-    faculty_id  INTEGER NOT NULL REFERENCES users(id),
-    batch_id    INTEGER NOT NULL REFERENCES batches(id),
-    subject     TEXT NOT NULL,
-    PRIMARY KEY (faculty_id, batch_id, subject)
-);
-
--- kind = 'assignment'      -> students submit, faculty evaluates
--- kind = 'class_activity'  -> happens in class, no submission; continuous evaluation
-CREATE TABLE IF NOT EXISTS tasks (
-    id          INTEGER PRIMARY KEY,
-    title       TEXT NOT NULL,
-    description TEXT,
-    kind        TEXT NOT NULL CHECK (kind IN ('assignment','class_activity')),
-    category    TEXT,
-    batch_id    INTEGER NOT NULL REFERENCES batches(id),
-    created_by  INTEGER NOT NULL REFERENCES users(id),
-    max_score   REAL NOT NULL DEFAULT 10 CHECK (max_score > 0),
-    weight      REAL NOT NULL DEFAULT 1 CHECK (weight > 0),
-    assigned_on TEXT NOT NULL,
-    due_date    TEXT,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    criteria    TEXT,           -- optional evaluation criteria: JSON [{"name": ..., "max": ...}]
-    group_wise  INTEGER NOT NULL DEFAULT 0  -- 1 = graded per group (every member gets the group's mark)
-);
-
--- For assignments: a row appears when the student submits.
--- For class activities: a row appears when the faculty records a score
--- (absent students get score 0 or no row; both count as 0 once evaluated).
-CREATE TABLE IF NOT EXISTS submissions (
-    id            INTEGER PRIMARY KEY,
-    task_id       INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    student_id    INTEGER NOT NULL REFERENCES users(id),
-    content       TEXT,
-    link          TEXT,
-    submitted_at  TEXT,
-    score         REAL,
-    feedback      TEXT,
-    evaluated_by  INTEGER REFERENCES users(id),
-    evaluated_at  TEXT,
-    criteria_scores TEXT,         -- marks per criterion (JSON list), when the task has criteria
-    UNIQUE (task_id, student_id)
-);
-
-CREATE TABLE IF NOT EXISTS events (
-    id            INTEGER PRIMARY KEY,
-    title         TEXT NOT NULL,
-    kind          TEXT NOT NULL CHECK (kind IN ('class','activity','meeting','exam','event')),
-    start_at      TEXT NOT NULL,
-    end_at        TEXT NOT NULL,
-    batch_id      INTEGER REFERENCES batches(id),
-    department_id INTEGER REFERENCES departments(id),
-    host_id       INTEGER REFERENCES users(id),
-    subject       TEXT,           -- the module / subject a class covers
-    extra         INTEGER NOT NULL DEFAULT 0,  -- 1: an extra class / activity hour beyond the regular day plan
-    mode          TEXT,
-    location      TEXT,
-    notes         TEXT,
-    created_by    INTEGER REFERENCES users(id),
-    created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    CHECK (end_at > start_at)
-);
-
-CREATE TABLE IF NOT EXISTS announcements (
-    id          INTEGER PRIMARY KEY,
-    title       TEXT NOT NULL,
-    body        TEXT NOT NULL,
-    scope       TEXT NOT NULL CHECK (scope IN ('all','department','batch','role')),
-    scope_value TEXT,
-    priority    TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal','high')),
-    created_by  INTEGER REFERENCES users(id),
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    expires_at  TEXT
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-    token       TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES users(id),
-    expires_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
--- Every voice/assistant question is logged: who asked what, about whom.
-CREATE TABLE IF NOT EXISTS assistant_log (
-    id         INTEGER PRIMARY KEY,
-    user_id    INTEGER REFERENCES users(id),
-    question   TEXT NOT NULL,
-    answer     TEXT,
-    engine     TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-);
-
--- Refer & Earn: anyone signed in can refer a friend; admin tracks the lead and pays
--- the reward once the friend enrols.
-CREATE TABLE IF NOT EXISTS referrals (
-    id          INTEGER PRIMARY KEY,
-    referrer_id INTEGER NOT NULL REFERENCES users(id),
-    name        TEXT NOT NULL,
-    phone       TEXT NOT NULL,
-    email       TEXT,
-    course      TEXT,
-    note        TEXT,
-    status      TEXT NOT NULL DEFAULT 'new'
-                CHECK (status IN ('new','contacted','enrolled','not_interested')),
-    reward      REAL,
-    paid_at     TEXT,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at  TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_ref_referrer   ON referrals(referrer_id);
-
--- grievance redressal: raised by students and staff, handled by the admin / academic head
-CREATE TABLE IF NOT EXISTS grievances (
-    id          INTEGER PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES users(id),
-    category    TEXT NOT NULL,
-    subject     TEXT NOT NULL,
-    description TEXT NOT NULL,
-    anonymous   INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_review','resolved','closed')),
-    handled_by  INTEGER REFERENCES users(id),
-    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at  TEXT,
-    resolved_at TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_griev_user ON grievances(user_id);
-CREATE TABLE IF NOT EXISTS grievance_messages (
-    id           INTEGER PRIMARY KEY,
-    grievance_id INTEGER NOT NULL REFERENCES grievances(id) ON DELETE CASCADE,
-    user_id      INTEGER NOT NULL REFERENCES users(id),
-    body         TEXT NOT NULL,
-    created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-);
-CREATE INDEX IF NOT EXISTS ix_griev_msg ON grievance_messages(grievance_id);
-
--- suggestions from the Department of Operations: to a batch (its mentor) or a department (its head)
-CREATE TABLE IF NOT EXISTS suggestions (
-    id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
-    batch_id INTEGER REFERENCES batches(id) ON DELETE CASCADE,
-    department_id INTEGER REFERENCES departments(id) ON DELETE CASCADE,
-    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','in_progress','done','declined')),
-    created_by INTEGER NOT NULL REFERENCES users(id), handled_by INTEGER REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), updated_at TEXT,
-    CHECK ((batch_id IS NULL) <> (department_id IS NULL)));
-CREATE INDEX IF NOT EXISTS ix_sugg_batch ON suggestions(batch_id);
-CREATE INDEX IF NOT EXISTS ix_sugg_dept ON suggestions(department_id);
-CREATE TABLE IF NOT EXISTS suggestion_messages (
-    id INTEGER PRIMARY KEY, suggestion_id INTEGER NOT NULL REFERENCES suggestions(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
-CREATE INDEX IF NOT EXISTS ix_sugg_msg ON suggestion_messages(suggestion_id);
-
--- department modules (the syllabus), in order, and the faculty who manage each one
-CREATE TABLE IF NOT EXISTS department_modules (
-    id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
-    name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
-CREATE INDEX IF NOT EXISTS ix_modules_dept ON department_modules(department_id, position);
-CREATE TABLE IF NOT EXISTS module_faculty (
-    module_id INTEGER NOT NULL REFERENCES department_modules(id) ON DELETE CASCADE,
-    faculty_id INTEGER NOT NULL REFERENCES users(id),
-    PRIMARY KEY (module_id, faculty_id));
-CREATE INDEX IF NOT EXISTS ix_module_faculty ON module_faculty(faculty_id);
-
--- the departments a staff member works in (users.department_id is their main one)
-CREATE TABLE IF NOT EXISTS user_departments (
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
-    PRIMARY KEY (user_id, department_id));
-CREATE INDEX IF NOT EXISTS ix_user_departments ON user_departments(department_id);
-
--- class groups: the batch mentor splits the class into named groups, each with a leader
-CREATE TABLE IF NOT EXISTS batch_groups (
-    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    name TEXT NOT NULL, leader_id INTEGER REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
-CREATE INDEX IF NOT EXISTS ix_groups_batch ON batch_groups(batch_id);
-CREATE TABLE IF NOT EXISTS group_members (
-    group_id INTEGER NOT NULL REFERENCES batch_groups(id) ON DELETE CASCADE,
-    student_id INTEGER NOT NULL REFERENCES users(id),
-    PRIMARY KEY (group_id, student_id));
-CREATE INDEX IF NOT EXISTS ix_group_members ON group_members(student_id);
-
--- attendance: one row per student per class day (status, arrival / leaving time, who marked it and when)
-CREATE TABLE IF NOT EXISTS attendance (
-    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    student_id INTEGER NOT NULL REFERENCES users(id), day TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('present','late','absent','leave')),
-    check_in TEXT, check_out TEXT, note TEXT,
-    marked_by INTEGER REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    UNIQUE (batch_id, student_id, day));
-CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(batch_id, day);
-CREATE INDEX IF NOT EXISTS ix_attendance_student ON attendance(student_id, day);
-
--- leave_requests: a student asks for leave; the batch mentor (or a head) approves or rejects it
-CREATE TABLE IF NOT EXISTS leave_requests (
-    id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id), batch_id INTEGER REFERENCES batches(id) ON DELETE SET NULL,
-    from_day TEXT NOT NULL, to_day TEXT NOT NULL, reason TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')),
-    reply TEXT, decided_by INTEGER REFERENCES users(id), decided_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
-CREATE INDEX IF NOT EXISTS ix_leaves_batch ON leave_requests(batch_id, status);
-CREATE INDEX IF NOT EXISTS ix_leaves_student ON leave_requests(student_id);
--- leave_documents: an optional supporting document for a leave request (PDF or image, base64; Vercel has no disk)
-CREATE TABLE IF NOT EXISTS leave_documents (
-    leave_id INTEGER PRIMARY KEY REFERENCES leave_requests(id) ON DELETE CASCADE,
-    filename TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, data TEXT NOT NULL);
-
--- notifications: in-app messages for one person (e.g. "your leave was approved"); read_at is set once seen
-CREATE TABLE IF NOT EXISTS notifications (
-    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT, link TEXT, read_at TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
-CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, id);
-
--- module_ratings: each month, the faculty who taught a module rates every student in the batch out of 10
-CREATE TABLE IF NOT EXISTS module_ratings (
-    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    student_id INTEGER NOT NULL REFERENCES users(id), month TEXT NOT NULL, subject TEXT NOT NULL,
-    score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 10), note TEXT,
-    engagement INTEGER, activity INTEGER, understanding INTEGER,
-    rated_by INTEGER REFERENCES users(id), rated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    UNIQUE (batch_id, student_id, month, subject));
-CREATE INDEX IF NOT EXISTS ix_module_ratings_batch ON module_ratings(batch_id, month);
-CREATE INDEX IF NOT EXISTS ix_module_ratings_student ON module_ratings(student_id);
--- each module's evaluation criteria (1-5 each): engagement in class, activity submission (only when the faculty
--- turns it on for that module and month), overall understanding; score keeps the total scaled to 0-10
--- module_evals: per batch, month and module, whether activity submission is one of the criteria
-CREATE TABLE IF NOT EXISTS module_evals (
-    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    month TEXT NOT NULL, subject TEXT NOT NULL, activity_on INTEGER NOT NULL DEFAULT 0,
-    updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    UNIQUE (batch_id, month, subject));
--- module_coverage: the mentor marks the modules a batch covered in a month (for months before the timetable was
--- used); classes on the timetable count on their own
-CREATE TABLE IF NOT EXISTS module_coverage (
-    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    month TEXT NOT NULL, subject TEXT NOT NULL,
-    marked_by INTEGER REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    UNIQUE (batch_id, month, subject));
-
-CREATE INDEX IF NOT EXISTS ix_tasks_batch     ON tasks(batch_id);
-CREATE INDEX IF NOT EXISTS ix_tasks_creator   ON tasks(created_by);
-CREATE INDEX IF NOT EXISTS ix_sub_student     ON submissions(student_id);
-CREATE INDEX IF NOT EXISTS ix_events_start    ON events(start_at);
-CREATE INDEX IF NOT EXISTS ix_enroll_batch    ON enrollments(batch_id);
-CREATE INDEX IF NOT EXISTS ix_tasks_due       ON tasks(due_date);
-
--- Per-batch change counters: scores are recalculated only for batches whose counter moved.
--- Row 0 is the global counter (scoring settings).
-CREATE TABLE IF NOT EXISTS batch_state (batch_id INTEGER PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS batch_scores (batch_id INTEGER PRIMARY KEY, signature TEXT NOT NULL, data TEXT NOT NULL);
-CREATE TRIGGER IF NOT EXISTS bs_tasks_i AFTER INSERT ON tasks BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_tasks_u AFTER UPDATE ON tasks BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1;
-  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_tasks_d AFTER DELETE ON tasks BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_sub_i AFTER INSERT ON submissions BEGIN
-  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM tasks WHERE id = NEW.task_id
-    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_sub_u AFTER UPDATE ON submissions BEGIN
-  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM tasks WHERE id = NEW.task_id
-    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_sub_d AFTER DELETE ON submissions BEGIN
-  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM tasks WHERE id = OLD.task_id
-    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_enr_i AFTER INSERT ON enrollments BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_enr_u AFTER UPDATE ON enrollments BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1;
-  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_enr_d AFTER DELETE ON enrollments BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_users_u AFTER UPDATE ON users BEGIN
-  INSERT INTO batch_state(batch_id, version) SELECT batch_id, 1 FROM enrollments WHERE student_id = NEW.id
-    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_batches_u AFTER UPDATE ON batches BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_depts_u AFTER UPDATE ON departments BEGIN
-  INSERT INTO batch_state(batch_id, version) SELECT id, 1 FROM batches WHERE department_id = NEW.id
-    ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_settings_i AFTER INSERT ON settings BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (0, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_settings_u AFTER UPDATE ON settings BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (0, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_mr_i AFTER INSERT ON module_ratings BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_mr_u AFTER UPDATE ON module_ratings BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_mr_d AFTER DELETE ON module_ratings BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_me_i AFTER INSERT ON module_evals BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_me_u AFTER UPDATE ON module_evals BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_me_d AFTER DELETE ON module_evals BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_att_i AFTER INSERT ON attendance BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_att_u AFTER UPDATE ON attendance BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (NEW.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-CREATE TRIGGER IF NOT EXISTS bs_att_d AFTER DELETE ON attendance BEGIN
-  INSERT INTO batch_state(batch_id, version) VALUES (OLD.batch_id, 1) ON CONFLICT(batch_id) DO UPDATE SET version = version + 1; END;
-
--- ---------------------------------------------------------------------
--- Live view: one row per (task x enrolled student). All reports read from
--- this, so they are always current -- nothing has to be "generated".
--- ---------------------------------------------------------------------
-DROP VIEW IF EXISTS v_student_task;
-CREATE VIEW v_student_task AS
-SELECT
-    t.id            AS task_id,
-    t.title         AS title,
-    t.kind          AS kind,
-    t.category      AS category,
-    t.batch_id      AS batch_id,
-    t.created_by    AS created_by,
-    t.weight        AS weight,
-    t.max_score     AS max_score,
-    t.assigned_on   AS assigned_on,
-    t.due_date      AS due_date,
-    e.student_id    AS student_id,
-    s.id            AS submission_id,
-    s.submitted_at  AS submitted_at,
-    s.score         AS score,
-    s.evaluated_at  AS evaluated_at,
-    CASE WHEN s.score IS NOT NULL THEN 100.0 * s.score / t.max_score END AS pct,
-    CASE WHEN s.submitted_at IS NOT NULL THEN 1 ELSE 0 END AS submitted,
-    CASE WHEN s.submitted_at IS NOT NULL
-              AND (t.due_date IS NULL OR s.submitted_at <= t.due_date)
-         THEN 1 ELSE 0 END AS on_time,
-    CASE
-        WHEN t.kind = 'assignment'
-            THEN CASE WHEN t.due_date IS NOT NULL
-                           AND t.due_date < datetime('now','localtime') THEN 1 ELSE 0 END
-        ELSE CASE WHEN EXISTS (SELECT 1 FROM submissions x
-                               WHERE x.task_id = t.id AND x.score IS NOT NULL)
-                  THEN 1 ELSE 0 END
-    END AS closed
-FROM tasks t
-JOIN enrollments e ON e.batch_id = t.batch_id
-                  AND (e.joined_on IS NULL OR e.joined_on <= substr(t.assigned_on,1,10))
-LEFT JOIN submissions s ON s.task_id = t.id AND s.student_id = e.student_id;
-"""
+SCHEMA = (_SQL / "sqlite.sql").read_text(encoding="utf-8")
 
 DEFAULT_SETTINGS = {
     # The overall score blends two categories (re-normalised if a student has no data in one):
@@ -1131,6 +442,16 @@ def backfill_batches(conn):
                     WHERE class_days IS NULL OR class_days = ''""")
     conn.execute("""INSERT OR IGNORE INTO batch_subjects(batch_id, subject)
                     SELECT DISTINCT batch_id, subject FROM faculty_batches""")
+
+
+def tuples(conn, sql, params=()):
+    """Rows as plain tuples (no column names): for the few hot queries that read many thousands of rows."""
+    if isinstance(conn, PgConn):
+        q, _ = _translate(sql, bool(params))
+        cur = conn._c.cursor()
+        cur.execute(q, tuple(params) or None)
+        return cur.fetchall()
+    return conn.execute(sql, params).fetchall()
 
 
 def rows(conn, sql, params=()):

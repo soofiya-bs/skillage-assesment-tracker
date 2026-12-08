@@ -1,13 +1,14 @@
 """Copy the SQLite database into Postgres (used once, before deploying).
 
-    python -m server.pgcopy                     copy data/skillage.db -> $DATABASE_URL
-    python -m server.pgcopy --reset             wipe the Postgres tables first
-    python -m server.pgcopy --new-passwords     give every account a fresh random password
-                                                and write them to data/deploy-logins.csv
-    python -m server.pgcopy --sqlite FILE       copy another file (e.g. a backup from server.pgbackup)
+    python -m server.pgcopy --live                    copy data/skillage.db -> the live database
+    python -m server.pgcopy --live --reset            wipe the live tables first
+    python -m server.pgcopy --live --new-passwords    give every account a fresh random password
+                                                      and write them to data/deploy-logins.csv
+    python -m server.pgcopy --live --sqlite FILE      copy another file (e.g. a backup from server.pgbackup)
 
-Before --reset replaces a database that has data, it saves a backup of it in data/backups/
-(see server/pgbackup.py) and asks you to type the database's host name to confirm.
+--live reads the address from .env.local (see server/live.py) and asks you to type the database's
+host name first. Before --reset replaces a database that has data, it saves a backup of it in
+data/backups/ (see server/pgbackup.py).
 
 The local SQLite file is only read, never changed.
 """
@@ -28,7 +29,7 @@ TABLES = ["departments", "users", "batches", "batch_subjects", "enrollments", "f
           "grievances", "grievance_messages", "suggestions", "suggestion_messages",
           "department_modules", "module_faculty", "user_departments",
           "batch_groups", "group_members", "attendance", "leave_requests", "leave_documents", "notifications", "module_ratings", "module_evals", "module_coverage",
-          "audit_log"]
+          "audit_log", "enrollment_history"]
 SERIAL_TABLES = [t for t in TABLES if t in db._ID_TABLES]
 
 
@@ -119,11 +120,6 @@ def new_passwords(url, out_file):
     return len(out)
 
 
-def conninfo_host(url):
-    from psycopg.conninfo import conninfo_to_dict
-    return conninfo_to_dict(url).get("host") or "localhost"
-
-
 def _live_rows(url):
     """How many accounts the Postgres database holds (0 when it has no tables yet)."""
     pg = db.PgConn(url)
@@ -135,39 +131,28 @@ def _live_rows(url):
         pg.close()
 
 
-def _load_env_file():
-    """Read DATABASE_URL from .env.local (written by `vercel env pull`) if it isn't set."""
-    for name in (".env.local", ".env"):
-        p = db.ROOT / name
-        if p.is_file():
-            for line in p.read_text(encoding="utf-8").splitlines():
-                k, _, v = line.partition("=")
-                k, v = k.strip(), v.strip().strip('"').strip("'")
-                if k in ("DATABASE_URL", "POSTGRES_URL") and v and not os.environ.get(k):
-                    os.environ[k] = v
-
-
 def main():
+    from . import live
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--live", action="store_true", help="copy into the live database (address from .env.local)")
     p.add_argument("--sqlite", default=str(db.DB_PATH))
     p.add_argument("--reset", action="store_true", help="drop the Postgres tables first")
     p.add_argument("--new-passwords", action="store_true", help="give every account a new random password")
-    p.add_argument("--yes", action="store_true", help="skip the --reset confirmation (a backup is still taken)")
+    p.add_argument("--yes", action="store_true", help="skip the confirmation (a backup is still taken before --reset)")
     a = p.parse_args()
-    _load_env_file()
-    url = db.database_url()
-    if not url:
-        sys.exit("Set DATABASE_URL (or run `vercel env pull .env.local`) first.")
+    if not a.live:
+        sys.exit("Pass --live to copy into the live database (the address comes from .env.local).")
+    url = live.live_url()
     if not Path(a.sqlite).is_file():
         sys.exit(f"{a.sqlite} not found. Run `python run.py --seed` once to create it.")
-    if a.reset and _live_rows(url):
-        host = conninfo_host(url)
-        print(f"--reset will DELETE everything in the Postgres database at {host} and replace it with {a.sqlite}.")
-        if not a.yes and input(f"Type the host name ({host}) to continue: ").strip() != host:
-            sys.exit("Stopped; nothing was changed.")
+    has_data = _live_rows(url)
+    if a.reset and has_data:
+        live.confirm(url, f"DELETE everything and replace it with {a.sqlite}", a.yes)
         from .pgbackup import backup
         print("Saving a backup of the current data first ...")
         backup(url)
+    else:
+        live.confirm(url, f"copy {a.sqlite} into it", a.yes)
     print(f"Copying {a.sqlite} to Postgres ...")
     copy(a.sqlite, url, reset=a.reset)
     if a.new_passwords:

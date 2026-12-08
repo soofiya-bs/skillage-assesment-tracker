@@ -24,10 +24,14 @@ problem shows up on your machine rather than on the live site:
 
 ```bash
 npx vercel env pull .env.local
-python -m server.migrations --check     # lists what is pending (changes nothing)
-python -m server.pgbackup               # a backup copy first, in data/backups/
-python -m server.migrations             # applies it, all in one transaction
+python -m server.migrations --live --check   # lists what is pending (changes nothing)
+python -m server.pgbackup --live             # a backup copy first, in data/backups/
+python -m server.migrations --live           # applies it, all in one transaction (asks you to type the host name)
 ```
+
+Local tools only reach the live database when you pass `--live` (the address comes from `.env.local`, through
+`server/live.py`); without it they work on your local `data/skillage.db`. The tests refuse to run against a hosted
+database at all.
 
 If you forget, the first request after the deploy applies the pending steps itself (only one server instance
 does it, under a lock), so the site keeps working; the command above just lets you see a failure first. Every step
@@ -35,12 +39,12 @@ keeps the database compatible with the release before it, so you can still roll 
 
 ## Backups
 
-`python -m server.pgbackup` copies the live database into a local file, `data/backups/live-<date>-<time>.db`, which
+`python -m server.pgbackup --live` copies the live database into a local file, `data/backups/live-<date>-<time>.db`, which
 never gets uploaded. Take one before every deploy and before any bulk change. To look at a backup, run
 `set SKILLAGE_DB=data\backups\live-....db` and then `python run.py`. To put one back on the live site (this replaces everything there):
 
 ```bash
-python -m server.pgcopy --sqlite data/backups/live-....db --reset
+python -m server.pgcopy --live --sqlite data/backups/live-....db --reset
 ```
 
 `pgcopy --reset` always saves a fresh backup of the live data first and asks you to type the database's host name
@@ -69,7 +73,7 @@ before it deletes anything. Neon also keeps its own restore history (7 days on t
    ```bash
    npx vercel env pull .env.local
    pip install -r requirements.txt
-   python -m server.pgcopy --new-passwords
+   python -m server.pgcopy --live --new-passwords
    ```
 
    This copies everything in `data/skillage.db` to Postgres. On a fresh install that is just the admin account (start empty with `python run.py --fresh` first if you've been trying out demo data); the admin then sets up departments, batches and people on the live site. It gives every account a new random password and writes the list to `data/deploy-logins.csv`. Keep that file private: it never gets uploaded. Your local database is not changed. To start over later, add `--reset`.
@@ -84,7 +88,7 @@ before it deletes anything. Neon also keeps its own restore history (7 days on t
 
 ## Later updates
 
-Code changes need `npm run build` (to check the frontend builds), the database upgrade above, and then `npx vercel deploy --prod --yes`. Data entered on the live site stays in Postgres. Don't re-run `pgcopy` unless you mean to replace the live data with your local data (`--reset`).
+Code changes need `npm run build` (to check the frontend builds), the database upgrade above, and then `npx vercel deploy --prod --yes`. Data entered on the live site stays in Postgres. A nightly job (02:00 India time) also pre-computes every batch's scores, so the first visitors of the day don't wait. Don't re-run `pgcopy` unless you mean to replace the live data with your local data (`--reset`).
 
 ## Starting the live site over, empty
 
@@ -93,7 +97,7 @@ To remove everything from the live database and keep only one admin (for example
 ```bash
 python -m server.fresh --email you@institute.in --name "Your Name" --institute "Your Institute"
 npx vercel env pull .env.local
-python -m server.pgcopy --reset --new-passwords
+python -m server.pgcopy --live --reset --new-passwords
 ```
 
 The first command makes the local database empty with one admin (a backup of the old one is kept in `data/`). The last one **replaces all live data** with it and writes the admin's new password to `data/deploy-logins.csv`. It first saves a backup of the live data in `data/backups/` and asks you to confirm with the database host name.
@@ -102,3 +106,4 @@ The first command makes the local database empty with one admin (a backup of the
 
 - `ANTHROPIC_API_KEY` turns on the Claude engine for free-form voice questions.
 - `SKILLAGE_DEMO=1` shows the one-click demo logins on the live site. Only use it with demo data.
+- `SENTRY_DSN` sends every server error to Sentry (sentry.io, free plan) with its reference code, so you hear about errors without reading logs. Request bodies, cookies, user details and variable values are never sent.

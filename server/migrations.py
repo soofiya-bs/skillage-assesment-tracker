@@ -5,8 +5,9 @@ the recorded version once per process (one small query); the full upgrade only r
 database is behind the code. Run it yourself before each deploy, so a broken upgrade shows up on
 your machine and not on the live site:
 
-    python -m server.migrations         apply what is pending (reads DATABASE_URL / .env.local)
-    python -m server.migrations --check  only report; exits with 1 when something is pending
+    python -m server.migrations                 apply what is pending to the local database
+    python -m server.migrations --live          ... to the live database (asks first; see server/live.py)
+    python -m server.migrations --live --check  only report; exits with 1 when something is pending
 
 Adding a change to the schema
 -----------------------------
@@ -22,6 +23,7 @@ instances never upgrade at the same time and a failed upgrade changes nothing.
 """
 import sys
 
+from . import clock
 from . import db
 
 ADVISORY_LOCK = 7264001  # the same lock the old per-request schema upgrade used
@@ -52,10 +54,22 @@ def _hash_session_tokens(conn, pg):
         conn.execute("UPDATE sessions SET token = ? WHERE token = ?", (session_key(t), t))
 
 
+def _enrollment_history(conn, pg):
+    """A record of the batches each student was in before their current one."""
+    i = "BIGSERIAL" if pg else "INTEGER"
+    n = "BIGINT" if pg else "INTEGER"
+    conn.execute(f"""CREATE TABLE IF NOT EXISTS enrollment_history (
+        id {i} PRIMARY KEY, student_id {n} NOT NULL REFERENCES users(id),
+        batch_id {n} REFERENCES batches(id) ON DELETE SET NULL, batch_name TEXT NOT NULL, roll_no TEXT,
+        joined_on TEXT, left_on TEXT NOT NULL, moved_by {n} REFERENCES users(id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_enroll_hist_student ON enrollment_history(student_id)")
+
+
 # (version, description, step(conn, pg)) - append only; never edit or renumber a released step
 MIGRATIONS = [
     (1, "Baseline schema (tables, change triggers, reporting view) as of 2026-12-08", _baseline),
     (2, "Keep only a hash of each session token", _hash_session_tokens),
+    (3, "Enrollment history: the batches a student was in before", _enrollment_history),
 ]
 LATEST = MIGRATIONS[-1][0]
 
@@ -111,19 +125,21 @@ def migrate(conn, log=None):
 
 
 def _now():
-    from datetime import datetime
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return clock.stamp()
 
 
 def main(argv=None):
     import argparse
-    from .pgcopy import _load_env_file
+    from . import live
     p = argparse.ArgumentParser(description="Apply pending database migrations.")
+    p.add_argument("--live", action="store_true", help="the live database (from .env.local) instead of the local one")
     p.add_argument("--check", action="store_true", help="only report pending migrations (exit 1 if any)")
+    p.add_argument("--yes", action="store_true", help="skip the confirmation for --live")
     a = p.parse_args(argv)
-    _load_env_file()
+    url = live.use_live() if a.live else None
     conn = db.connect()
-    where = "Postgres (DATABASE_URL)" if isinstance(conn, db.PgConn) else str(db.DB_PATH)
+    where = f"LIVE Postgres at {live.host(url)}" if url else (
+        "Postgres (DATABASE_URL)" if isinstance(conn, db.PgConn) else str(db.DB_PATH))
     try:
         todo = pending(conn)
         print(f"Database: {where}")
@@ -136,6 +152,8 @@ def main(argv=None):
             print("Nothing to do.")
             return 0
         conn.rollback()
+        if url:
+            live.confirm(url, f"apply {len(todo)} migration(s)", a.yes)
         done = migrate(conn, log=print)
         print(f"Applied {len(done)} migration(s). Schema version is now {LATEST}.")
         return 0
