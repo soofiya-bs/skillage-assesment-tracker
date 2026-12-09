@@ -1,4 +1,4 @@
-import { ButtonHTMLAttributes, forwardRef, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ButtonHTMLAttributes, forwardRef, InputHTMLAttributes, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "./Icon";
 import { cls, label, num } from "../lib/format";
@@ -32,6 +32,27 @@ type BusyProps = ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean };
 export const BusyButton = forwardRef<HTMLButtonElement, BusyProps>(({ busy, className, disabled, ...rest }, ref) => (
   <button ref={ref} className={cls(className, busy && "busy")} disabled={busy || disabled} {...rest} />
 ));
+
+// a password box with an eye button to show or hide what was typed (hidden again after each submit)
+type PasswordProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type">;
+export const PasswordInput = forwardRef<HTMLInputElement, PasswordProps>(({ className, ...rest }, ref) => {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="pw-wrap">
+      <input ref={ref} type={shown ? "text" : "password"} className={className} autoCapitalize="off" spellCheck={false} {...rest} />
+      <button
+        type="button"
+        className="pw-eye"
+        aria-label={shown ? "Hide password" : "Show password"}
+        aria-pressed={shown}
+        title={shown ? "Hide password" : "Show password"}
+        onClick={() => setShown((v) => !v)}
+      >
+        <Icon n={shown ? "eye-off" : "eye"} />
+      </button>
+    </div>
+  );
+});
 
 export const Badge = ({ s, txt }: { s?: string | null; txt?: string }) => <span className={`badge b-${s ?? ""}`}>{txt || label(s)}</span>;
 

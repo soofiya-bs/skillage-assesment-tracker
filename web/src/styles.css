@@ -70,6 +70,8 @@ svg.i { width: 18px; height: 18px; flex-shrink: 0; stroke: currentColor; fill: n
 .logo-mark svg { width: 18px; height: 18px; stroke: #fff; stroke-width: 2.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .logo b { font-family: var(--display); font-size: 22px; letter-spacing: -.02em; line-height: 1; }
 .logo small { display: block; font-size: 11px; color: #c4cfda; font-weight: 400; margin-top: 3px; }
+.side-menu { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.side-current, .menu-btn, .menu-backdrop { display: none; }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav a { display: flex; gap: 11px; align-items: center; padding: 10px 12px; border-radius: 11px; color: #dfe6ed; font-weight: 500; transition: background .15s, color .15s; }
 .nav a:hover { background: rgba(255, 255, 255, .09); color: #fff; text-decoration: none; }
@@ -437,16 +439,21 @@ button.sm svg { width: 14px; height: 14px; }
   .login-brand { margin-bottom: 18px; }
 }
 @media (max-width: 800px) {
-  .shell { grid-template-columns: 1fr; }
-  .side { position: sticky; top: 0; z-index: 20; height: auto; margin: 0; border-radius: 0 0 16px 16px; padding: 10px 12px; flex-direction: row; align-items: center; gap: 8px; }
+  /* the header row keeps its own height; only the page below it grows (short pages made the header tall) */
+  .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  /* phones: a top bar with the page name and a menu button; the menu opens below it */
+  .side { position: sticky; top: 0; z-index: 30; height: auto; margin: 0; border-radius: 0 0 16px 16px; padding: 10px 12px; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; overflow: visible; }
   .logo { padding: 0 6px 0 0; }
   .logo small { display: none; }
-  .nav { flex-direction: row; overflow-x: auto; gap: 4px; flex: 1; scrollbar-width: none; }
-  .nav a { white-space: nowrap; padding: 8px 10px; }
-  .nav a span { display: none; }
-  .nav a.active span { display: inline; }
-  .whoami { margin: 0; padding: 0; border: 0; }
-  .whoami .who, .whoami .avatar { display: none; }
+  .side-current { display: block; flex: 1; min-width: 0; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .menu-btn { display: grid; place-items: center; margin-left: auto; width: 42px; height: 42px; padding: 0; border-radius: 11px; background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .2); color: #fff; box-shadow: none; }
+  .menu-btn:hover, .menu-btn:focus-visible { background: rgba(255, 255, 255, .18); }
+  .menu-btn svg { width: 22px; height: 22px; }
+  .side-menu { display: none; flex-basis: 100%; max-height: calc(100vh - 80px); overflow-y: auto; padding-top: 8px; }
+  .side.open .side-menu { display: flex; }
+  .nav a { padding: 11px 12px; }
+  .whoami { margin-top: 8px; }
+  .menu-backdrop { display: block; position: fixed; inset: 0; z-index: 25; background: rgba(15, 23, 32, .35); }
   .main { padding: 16px; }
   .week { grid-template-columns: 1fr; }
   .barrow { grid-template-columns: 100px 1fr 40px; }
@@ -661,3 +668,10 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .mod-order .mod-n { width: 26px; text-align: right; color: #8a8270; font-weight: 600; }
 .mod-order .mod-name { flex: 1; min-width: 0; }
 .cov-tick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+
+/* password box with a show / hide button */
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 44px; }
+.pw-eye { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border: 0; background: transparent; box-shadow: none; color: var(--muted, #6b7280); border-radius: 8px; cursor: pointer; }
+.pw-eye:hover, .pw-eye:focus-visible { color: var(--teal-2); background: var(--teal-soft); }
+.pw-eye svg { width: 18px; height: 18px; }

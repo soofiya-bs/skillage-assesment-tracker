@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth, useSession } from "./auth";
@@ -98,12 +98,22 @@ function Shell() {
     const n = NAV.find((x) => x[0] === active);
     document.title = (n ? n[1] + " · " : "") + s.institute;
   }, [active, s.institute]);
+  // phones: the menu is behind a button; it closes on every page change, on a tap outside it and on Esc
+  const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => {
     window.scrollTo(0, 0);
+    setMenuOpen(false);
   }, [loc.pathname]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenuOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
+  const current = NAV.find((x) => x[0] === active);
   return (
     <div className="shell">
-      <aside className="side">
+      <aside className={cls("side", menuOpen && "open")}>
         <Link className="logo" to={home}>
           <span className="logo-mark">
             <Logo />
@@ -113,6 +123,18 @@ function Shell() {
             <small>AI Assessment Tracker</small>
           </div>
         </Link>
+        {current && <span className="side-current">{current[1]}</span>}
+        <button
+          type="button"
+          className="menu-btn"
+          aria-label={menuOpen ? "Close menu" : "Open menu"}
+          aria-expanded={menuOpen}
+          aria-controls="side-menu"
+          onClick={() => setMenuOpen((v) => !v)}
+        >
+          <Icon n={menuOpen ? "x" : "menu"} />
+        </button>
+        <div className="side-menu" id="side-menu">
         <nav className="nav">
           {NAV.filter((n) => n[3](s, extra)).map((n) => (
             <Link key={n[0]} to={n[0] === "modules" && u.role === "dept_head" ? `/modules/${u.department_id}` : n[0] === "my-department" ? `/department/${u.department_id}` : "/" + n[0]} className={cls(active === n[0] && "active")} title={n[1]} aria-current={active === n[0] ? "page" : undefined}>
@@ -140,7 +162,9 @@ function Shell() {
             <Icon n="logout" />
           </button>
         </div>
+        </div>
       </aside>
+      {menuOpen && <div className="menu-backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
       <main className="main" id="main" key={loc.pathname}>
         <Routes>
           <Route path="/" element={<Navigate to={home} replace />} />

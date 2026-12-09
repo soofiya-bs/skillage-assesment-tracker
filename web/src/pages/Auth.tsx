@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth";
 import { Icon, Logo } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
-import { BusyButton, useBusy } from "../components/ui";
+import { BusyButton, PasswordInput, useBusy } from "../components/ui";
 import { api, formData, post } from "../lib/api";
 import { User } from "../lib/types";
 
@@ -98,7 +98,7 @@ export function Login() {
         </div>
         <div className="field">
           <label htmlFor="lp">Password</label>
-          <input id="lp" name="password" type="password" required autoComplete="current-password" />
+          <PasswordInput id="lp" name="password" required autoComplete="current-password" />
         </div>
         <BusyButton busy={busy} className="primary" style={{ width: "100%" }}>
           Sign in
@@ -213,18 +213,18 @@ export function ForcePassword() {
       >
         <div className="field">
           <label htmlFor="fp0">Current (temporary) password</label>
-          <input ref={r0} id="fp0" name="current" type="password" required autoComplete="current-password" defaultValue={tempPassword} />
+          <PasswordInput ref={r0} id="fp0" name="current" required autoComplete="current-password" defaultValue={tempPassword} />
         </div>
         <div className="field">
           <label htmlFor="fp1">New password</label>
-          <input ref={r1} id="fp1" name="new" type="password" required autoComplete="new-password" />
+          <PasswordInput ref={r1} id="fp1" name="new" required autoComplete="new-password" />
           <div className="small muted" style={{ marginTop: 4 }}>
             {PW_HINT}
           </div>
         </div>
         <div className="field">
           <label htmlFor="fp2">Repeat new password</label>
-          <input id="fp2" name="again" type="password" required autoComplete="new-password" />
+          <PasswordInput id="fp2" name="again" required autoComplete="new-password" />
         </div>
         <BusyButton busy={busy} className="primary" style={{ width: "100%" }}>
           <Icon n="check" />
@@ -272,11 +272,11 @@ export function Reset() {
       >
         <div className="field">
           <label>New password</label>
-          <input name="password" type="password" required autoComplete="new-password" />
+          <PasswordInput name="password" required autoComplete="new-password" />
         </div>
         <div className="field">
           <label>Repeat new password</label>
-          <input name="again" type="password" required autoComplete="new-password" />
+          <PasswordInput name="again" required autoComplete="new-password" />
         </div>
         <BusyButton busy={busy} className="primary" style={{ width: "100%" }}>
           <Icon n="check" />
@@ -311,18 +311,18 @@ export function ChangePasswordModal({ close }: { close: () => void }) {
       >
         <div className="field">
           <label>Current password</label>
-          <input name="current" type="password" required autoComplete="current-password" />
+          <PasswordInput name="current" required autoComplete="current-password" />
         </div>
         <div className="field">
           <label>New password</label>
-          <input name="new" type="password" required autoComplete="new-password" />
+          <PasswordInput name="new" required autoComplete="new-password" />
           <div className="small muted" style={{ marginTop: 4 }}>
             {PW_HINT}
           </div>
         </div>
         <div className="field">
           <label>Repeat new password</label>
-          <input name="again" type="password" required autoComplete="new-password" />
+          <PasswordInput name="again" required autoComplete="new-password" />
         </div>
         <div className="infobox mb">You'll stay signed in here; other devices are signed out.</div>
         <div className="modal-actions">

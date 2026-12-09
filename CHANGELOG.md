@@ -6,7 +6,18 @@ can be rolled back without losing data.
 
 ## Unreleased
 
-### Repeat a session
+### Show password and a phone menu
+- **Show password:** every password box (sign-in, first-time password, reset and change password) has an eye
+  button to show or hide what was typed.
+- **Menu button on phones:** on a small screen the top bar shows the page name and a menu button instead of a
+  sideways-scrolling row of icons. The menu lists every page with its name, plus your name, change password and
+  sign out; it closes when you pick a page, tap outside it or press Esc.
+- **Slim top bar on phones:** on short pages (a grievance, an empty list) the top bar no longer stretches to a
+  third of the screen.
+
+## 2026-12-09
+
+### 14:07 · Repeat a session
 - **Repeat** in the schedule form books the same session (subject, faculty, time, mode and location) on more days:
   pick the weekdays (starting from the batch's class days) and an end date, or **1 week / 2 weeks / 4 weeks**. The
   form lists the dates it will book. Every date is checked for clashes first; if any clashes, nothing is booked
