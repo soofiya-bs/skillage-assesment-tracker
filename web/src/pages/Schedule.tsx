@@ -178,6 +178,22 @@ export const SHIFT_SLOTS: { label: string; kind: "class" | "activity"; start: st
   { label: "Activity hour", kind: "activity", start: "16:30", end: "17:00" },
 ];
 const LOCATIONS = ["Russia", "London", "Japan", "Canada"];
+const MAX_REPEATS = 120; // the server's limit for one repeating booking
+
+const addDays = (day: string, n: number) => {
+  const d = new Date(day + "T00:00");
+  d.setDate(d.getDate() + n);
+  return ymd(d);
+};
+const weekdayOf = (day: string) => (new Date(day + "T00:00").getDay() + 6) % 7; // Monday = 0
+
+// the dates a repeating booking covers: the first date, then each chosen weekday up to `until` (as the server does)
+export function repeatDates(first: string, days: number[], until: string): string[] {
+  if (!first || !until || until < first) return first ? [first] : [];
+  const out = [first];
+  for (let d = addDays(first, 1); d <= until && out.length <= MAX_REPEATS; d = addDays(d, 1)) if (days.includes(weekdayOf(d))) out.push(d);
+  return out;
+}
 
 /** The next quarter hour from now, e.g. 10:07 → 10:15 (between 8 am and 7 pm, otherwise 9:30 am). */
 function nextQuarter() {
@@ -200,6 +216,10 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
   const [custom, setCustom] = useState(true); // typing the times instead of picking a standard slot
   const [modeTouched, setModeTouched] = useState(false);
   const [place, setPlace] = useState(""); // one of LOCATIONS, "other" (typed in) or "" (none)
+  // repeat: the same session (subject, host, time) on the chosen weekdays up to a date
+  const [repeat, setRepeat] = useState(false);
+  const [rDays, setRDays] = useState<number[]>([]);
+  const [until, setUntil] = useState("");
   const set = (x: Partial<typeof f>) => {
     setF((o) => ({ ...o, ...x }));
     setConflicts(null); // anything changed: check for clashes again before booking
@@ -232,6 +252,15 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
     const title = !f.title || f.title === f.subject ? subject : f.title;
     set(who.length === 1 ? { subject, host_id: String(who[0].faculty_id), title } : { subject, title });
   };
+  const dates = repeat ? repeatDates(f.date, rDays, until) : [f.date];
+  const startRepeat = () => {
+    const b = meta.batches.find((x) => String(x.id) === f.batch_id);
+    const usual = b && b.class_days ? String(b.class_days).split(",").filter(Boolean).map(Number) : [0, 1, 2, 3, 4];
+    setRDays([...new Set([...usual, weekdayOf(f.date)])].sort());
+    setUntil(addDays(f.date, 6));
+    setRepeat(true);
+    setConflicts(null);
+  };
   const dayLabel = f.date ? new Date(f.date + "T00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" }) : "";
   const tomorrow = (() => {
     const d = new Date();
@@ -246,7 +275,8 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
           <b>Clash detected</b>
           {conflicts.map((c, i) => (
             <div key={i}>
-              {c.reason}: {c.title} {time(c.start_at)}–{time(c.end_at)}
+              {c.reason}: {c.title} {repeat ? fmtDate(c.start_at) + " " : ""}
+              {time(c.start_at)}–{time(c.end_at)}
             </div>
           ))}
           <div className="small">Change the time, or press "Book anyway".</div>
@@ -257,13 +287,16 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
           e.preventDefault();
           if (!f.start || !f.end) return toast("Type the start and end time, e.g. 9:30 or 2 pm.", "error");
           if (len <= 0) return toast("End time must be after the start time.", "error");
+          if (repeat && !rDays.length) return toast("Choose the days to repeat on.", "error");
+          if (repeat && (!until || until < f.date)) return toast("Choose a repeat end date on or after the first day.", "error");
+          if (dates.length > MAX_REPEATS) return toast(`That would book ${dates.length} sessions; repeat at most ${MAX_REPEATS} at a time.`, "error");
           run(async () => {
             try {
               const { date, start, end, subject, extra, location, ...rest } = f;
-              const r = await post("/api/events", { ...rest, location: place === "other" ? location.trim() : place, subject: rest.kind === "class" ? subject : "", extra: sessionKind && !!f.batch_id && extra, start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
+              const r = await post("/api/events", { ...rest, location: place === "other" ? location.trim() : place, subject: rest.kind === "class" ? subject : "", extra: sessionKind && !!f.batch_id && extra, repeat: repeat ? { days: rDays, until } : undefined, start_at: `${date} ${start}`, end_at: `${date} ${end}`, force: !!conflicts });
               if (!r.created) return setConflicts(r.conflicts);
               close();
-              toast("Scheduled");
+              toast(r.count > 1 ? `Scheduled ${r.count} sessions` : "Scheduled");
               changed();
             } catch (err: any) {
               toast(err.message, "error");
@@ -411,6 +444,68 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
             </span>
           ) : (
             <span>{f.start && f.end ? "The end time is before the start time." : "Type a start and end time, e.g. 9:30 or 2 pm."}</span>
+          )}
+        </div>
+        <div className="field">
+          <label className="check">
+            <input type="checkbox" checked={repeat} onChange={(e) => (e.target.checked ? startRepeat() : (setRepeat(false), setConflicts(null)))} />
+            Repeat <span className="small muted">(the same session, host and time on more days)</span>
+          </label>
+          {repeat && (
+            <div className="repeat-box">
+              <div className="chips quick" role="group" aria-label="Repeat on">
+                <span className="small muted">On</span>
+                {WEEKDAYS.map((w, i) => (
+                  <button
+                    type="button"
+                    key={w}
+                    aria-pressed={rDays.includes(i)}
+                    className={cls("chip", rDays.includes(i) && "on")}
+                    onClick={() => {
+                      setRDays((d) => (d.includes(i) ? d.filter((x) => x !== i) : [...d, i].sort()));
+                      setConflicts(null);
+                    }}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </div>
+              <div className="chips quick">
+                <label htmlFor="ev-until" className="small muted">
+                  Until
+                </label>
+                <input
+                  id="ev-until"
+                  type="date"
+                  required
+                  min={f.date}
+                  value={until}
+                  onChange={(e) => {
+                    setUntil(e.target.value);
+                    setConflicts(null);
+                  }}
+                  style={{ width: "auto" }}
+                />
+                {[1, 2, 4].map((wk) => (
+                  <button
+                    type="button"
+                    key={wk}
+                    className={cls("chip", until === addDays(f.date, wk * 7 - 1) && "on")}
+                    onClick={() => {
+                      setUntil(addDays(f.date, wk * 7 - 1));
+                      setConflicts(null);
+                    }}
+                  >
+                    {wk === 1 ? "1 week" : `${wk} weeks`}
+                  </button>
+                ))}
+              </div>
+              <div className={cls("small", dates.length > MAX_REPEATS ? "bad-text" : "muted")}>
+                {dates.length > MAX_REPEATS
+                  ? `That is more than ${MAX_REPEATS} sessions; choose an earlier end date.`
+                  : `Books ${dates.length} session${dates.length === 1 ? "" : "s"}: ${dates.map((d) => fmtDate(d)).join(", ")}`}
+              </div>
+            </div>
           )}
         </div>
         {sessionKind && !!f.batch_id && (

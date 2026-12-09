@@ -618,6 +618,8 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .when-sum svg { width: 18px; height: 18px; flex: none; color: var(--teal-2); }
 .when-sum.bad { background: var(--danger-soft); color: var(--danger); }
 .when-sum.bad svg { color: var(--danger); }
+.repeat-box { margin-top: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--teal-soft); background: #f6fbf9; display: grid; gap: 6px; }
+.bad-text { color: var(--danger); }
 .day h4 { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .day-add { padding: 2px; border-radius: 6px; border: 0; background: transparent; box-shadow: none; opacity: .45; }
 .day-add:hover, .day-add:focus-visible { opacity: 1; background: var(--teal-soft); color: var(--teal-2); }

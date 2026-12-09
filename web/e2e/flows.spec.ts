@@ -60,3 +60,26 @@ test("the admin can open people and batches", async ({ page }) => {
   const batches = await page.request.get("/api/admin/batches");
   expect(batches.ok()).toBeTruthy();
 });
+
+test("a session repeats on the chosen days until the end date", async ({ page }) => {
+  await signIn(page, { email: "head@skillage.in", password: "head123" });
+  await page.getByRole("link", { name: "Timetable & Meetings" }).click();
+  await page.getByRole("button", { name: "Schedule class / meeting" }).click();
+
+  const title = `Repeat check ${Date.now()}`;
+  await page.locator("#ev-title").fill(title);
+  await page.locator("#ev-date").fill("2099-06-03"); // a Wednesday
+  await page.getByRole("button", { name: /Morning shift/ }).click();
+  await page.getByLabel(/^Repeat/).check();
+  const on = page.getByRole("group", { name: "Repeat on" });
+  for (const d of ["Sat", "Sun"]) if ((await on.getByRole("button", { name: d }).getAttribute("aria-pressed")) === "true") await on.getByRole("button", { name: d }).click();
+  for (const d of ["Mon", "Tue", "Wed", "Thu", "Fri"]) if ((await on.getByRole("button", { name: d }).getAttribute("aria-pressed")) !== "true") await on.getByRole("button", { name: d }).click();
+  await page.getByRole("button", { name: "2 weeks" }).click(); // until Tue 16 June
+  await expect(page.getByText(/^Books 10 sessions:/)).toBeVisible();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Scheduled 10 sessions")).toBeVisible();
+
+  const events = await (await page.request.get("/api/events?from=2099-06-01&to=2099-06-20")).json();
+  const mine = events.filter((e: any) => e.title === title).map((e: any) => e.start_at);
+  expect(mine).toEqual(["03", "04", "05", "08", "09", "10", "11", "12", "15", "16"].map((d) => `2099-06-${d} 10:00:00`));
+});

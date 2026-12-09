@@ -117,6 +117,7 @@ class EventIn(Body):
     notes: Any = None
     subject: Any = None  # the module / subject a class covers
     extra: Any = None  # an extra class / activity hour beyond the regular day plan
+    repeat: Any = None  # {"days": [0-6, Monday = 0], "until": "YYYY-MM-DD"}: the same session on those days
     force: Any = None
 
 

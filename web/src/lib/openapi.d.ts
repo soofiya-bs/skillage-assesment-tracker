@@ -1701,6 +1701,8 @@ export interface components {
             mode?: unknown;
             /** Notes */
             notes?: unknown;
+            /** Repeat */
+            repeat?: unknown;
             /** Start At */
             start_at?: unknown;
             /** Subject */

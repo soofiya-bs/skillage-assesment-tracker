@@ -1652,6 +1652,38 @@ class ApiTest(unittest.TestCase):
         s, r = call("POST", "/api/events", dict(ev, location="x" * 201, start_at="2099-04-08T10:00", end_at="2099-04-08T12:30"), self.head)
         self.assertEqual(s, 400)
 
+    def test_repeating_session(self):
+        s, meta = call("GET", "/api/meta", token=self.head)
+        b = meta["batches"][0]
+        fb = [x for x in meta["faculty_batches"] if x["batch_id"] == b["id"]][0]
+        # Wed 2099-06-03 to Tue 2099-06-09, Mon-Fri: Wed, Thu, Fri, Mon, Tue
+        ev = {"title": fb["subject"], "kind": "class", "batch_id": b["id"], "host_id": fb["faculty_id"],
+              "subject": fb["subject"], "start_at": "2099-06-03T10:00", "end_at": "2099-06-03T12:30",
+              "repeat": {"days": [0, 1, 2, 3, 4], "until": "2099-06-09"}}
+        s, r = call("POST", "/api/events", ev, self.head)
+        self.assertEqual(s, 200, r)
+        self.assertTrue(r["created"], r)
+        self.assertEqual(r["count"], 5)
+        got = call("GET", f"/api/events?from=2099-06-01&to=2099-06-12&batch_id={b['id']}", token=self.head)[1]
+        series = sorted((e["start_at"], e["end_at"]) for e in got if e["id"] in r["ids"])
+        self.assertEqual([x[0][:10] for x in series], ["2099-06-03", "2099-06-04", "2099-06-05", "2099-06-08", "2099-06-09"])
+        self.assertTrue(all(x[0][11:16] == "10:00" and x[1][11:16] == "12:30" for x in series))
+        self.assertTrue(all(e["host_id"] == fb["faculty_id"] and e["subject"] == fb["subject"] for e in got if e["id"] in r["ids"]))
+
+        # a clash on any one day stops the whole series, and nothing is booked
+        before = len(call("GET", "/api/events?from=2099-06-01&to=2099-06-30", token=self.head)[1])
+        clash = dict(ev, start_at="2099-06-01T11:00", end_at="2099-06-01T12:00", repeat={"days": [3], "until": "2099-06-30"})
+        s, r = call("POST", "/api/events", clash, self.head)
+        self.assertFalse(r["created"])
+        self.assertEqual([c["start_at"][:10] for c in r["conflicts"]], ["2099-06-04"])
+        self.assertEqual(len(call("GET", "/api/events?from=2099-06-01&to=2099-06-30", token=self.head)[1]), before)
+
+        for bad in ({"days": [], "until": "2099-06-09"}, {"days": [7], "until": "2099-06-09"},
+                    {"days": [1], "until": "2099-05-01"}, {"days": [1], "until": "soon"},
+                    {"days": [0, 1, 2, 3, 4, 5, 6], "until": "2099-12-31"}):
+            s, r = call("POST", "/api/events", dict(ev, start_at="2099-07-01T10:00", end_at="2099-07-01T11:00", repeat=bad), self.head)
+            self.assertEqual(s, 400, (bad, r))
+
     def test_timetable_generator_no_double_booking(self):
         s, meta = call("GET", "/api/meta", token=self.head)
         fb = [x for x in meta["faculty_batches"]]

@@ -6,7 +6,15 @@ can be rolled back without losing data.
 
 ## Unreleased
 
-### Scheduling: standard slots, custom time, mode and location
+### Repeat a session
+- **Repeat** in the schedule form books the same session (subject, faculty, time, mode and location) on more days:
+  pick the weekdays (starting from the batch's class days) and an end date, or **1 week / 2 weeks / 4 weeks**. The
+  form lists the dates it will book. Every date is checked for clashes first; if any clashes, nothing is booked
+  until you change it or press "Book anyway". Up to 120 sessions and a year at a time.
+
+## 2026-12-08
+
+### 20:11 · Scheduling: standard slots, custom time, mode and location
 - **Time slots** in the schedule form are now the institute's standard sessions: Activity hour 9:30–10:00 am,
   Morning shift 10:00 am–12:30 pm, Activity hour 1:30–2:00 pm, Afternoon shift 2:00–4:30 pm and Activity hour
   4:30–5:00 pm. They replace the old usual slots and the day-plan buttons in that form. Picking one also sets the
@@ -14,8 +22,6 @@ can be rolled back without losing data.
 - **Custom time** shows the start and end boxes and the length buttons, for anything outside those slots.
 - **Mode:** Offline or Online for each session (starts from the batch's mode). The timetable shows it.
 - **Location:** Russia, London, Japan or Canada, or **Other…** to type any place or a meeting link.
-
-## 2026-12-08
 
 ### 17:21 · Safer tools, faster scores, history of batch moves
 - **Students moved to another batch keep their history.** The move is recorded (old batch, roll number, dates, who

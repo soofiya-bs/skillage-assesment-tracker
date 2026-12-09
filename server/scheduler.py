@@ -10,6 +10,9 @@
   gets stuck. A batch whose timing has a day plan (Settings) uses that day's
   class times, and gets the plan's activity hours too.
 - Day plans: "Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class".
+- create_event() books one session, or a repeating series ({"days": [0..6], "until": "YYYY-MM-DD"}):
+  the chosen date and then every chosen weekday up to the end date, all checked for clashes first
+  and saved together.
 """
 import re
 from datetime import datetime, timedelta
@@ -18,6 +21,8 @@ from .db import bump_version, row, rows
 
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 KINDS = ("class", "activity", "meeting", "exam", "event")
+MAX_REPEATS = 120  # sessions one repeating booking may create
+REPEAT_SPAN_DAYS = 366
 ACTIVITY_TITLE = "Activity hour"
 
 
@@ -124,22 +129,58 @@ def create_event(conn, data, user, force=False):
         raise ValueError("Keep the location under 200 characters.")
     batch_id = data.get("batch_id") or None
     host_id = data.get("host_id") or None
-    conflicts = check_conflicts(conn, start, end, batch_id, host_id)
+    times = _occurrences(start, end, data.get("repeat"))
+    conflicts = [c for s_, e_ in times for c in check_conflicts(conn, s_, e_, batch_id, host_id)]
     if conflicts and not force:
-        return {"created": False, "conflicts": conflicts}
+        return {"created": False, "conflicts": conflicts, "count": len(times)}
     if not mode and batch_id:
         mode = row(conn, "SELECT mode FROM batches WHERE id = ?", (batch_id,))["mode"]
     subject = (str(data.get("subject") or "").strip() or None) if batch_id and data["kind"] == "class" else None
     extra = 1 if data.get("extra") and batch_id and data["kind"] in ("class", "activity") else 0
-    cur = conn.execute("""INSERT INTO events(title, kind, start_at, end_at, batch_id, department_id,
-                          host_id, mode, location, notes, created_by, subject, extra)
-                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                       (data["title"], data["kind"], start, end, batch_id,
-                        data.get("department_id") or None, host_id, mode,
-                        location, data.get("notes"), user["id"], subject, extra))
+    ids = []
+    for s_, e_ in times:
+        cur = conn.execute("""INSERT INTO events(title, kind, start_at, end_at, batch_id, department_id,
+                              host_id, mode, location, notes, created_by, subject, extra)
+                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (data["title"], data["kind"], s_, e_, batch_id,
+                            data.get("department_id") or None, host_id, mode,
+                            location, data.get("notes"), user["id"], subject, extra))
+        ids.append(cur.lastrowid)
     conn.commit()
     bump_version()
-    return {"created": True, "id": cur.lastrowid, "conflicts": conflicts}
+    return {"created": True, "id": ids[0], "ids": ids, "count": len(ids), "conflicts": conflicts}
+
+
+def _occurrences(start, end, repeat):
+    """The (start, end) of every session: just this one, or the repeating series - the first date, then
+    each chosen weekday (0 = Monday) up to and including `until`, at the same times."""
+    if not repeat:
+        return [(start, end)]
+    if not isinstance(repeat, dict):
+        raise ValueError("Choose the days to repeat on.")
+    try:
+        days = {int(x) for x in repeat.get("days") or []}
+    except (TypeError, ValueError):
+        days = set()
+    if not days or not days <= set(range(7)):
+        raise ValueError("Choose the days to repeat on.")
+    try:
+        until = datetime.strptime(str(repeat.get("until") or ""), "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError("Choose the date to repeat until.")
+    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    if until < first.date():
+        raise ValueError("The repeat end date is before the first session.")
+    if (until - first.date()).days > REPEAT_SPAN_DAYS:
+        raise ValueError("Repeat for at most a year at a time.")
+    out, day = [], first
+    while day.date() <= until:
+        if day == first or day.weekday() in days:
+            out.append((day.strftime("%Y-%m-%d %H:%M:%S"), (day + (last - first)).strftime("%Y-%m-%d %H:%M:%S")))
+        day += timedelta(days=1)
+    if len(out) > MAX_REPEATS:
+        raise ValueError(f"That would book {len(out)} sessions; repeat at most {MAX_REPEATS} at a time.")
+    return out
 
 
 def _norm(ts):
