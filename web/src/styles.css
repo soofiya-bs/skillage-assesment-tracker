@@ -383,7 +383,7 @@ button.sm svg { width: 14px; height: 14px; }
 .card:not(.refer) .refer-code span { color: var(--teal-2); }
 .card:not(.refer) .refer-code b { color: var(--navy); }
 .card:not(.refer) .refer-code button { color: var(--teal-2); border-color: var(--teal); }
-.refer-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; position: relative; z-index: 1; }
+.refer-stats { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-bottom: 14px; position: relative; z-index: 1; }
 .refer-stats div { background: rgba(255, 255, 255, .12); border-radius: 10px; padding: 8px; text-align: center; font-size: 11px; color: #dff6f0; }
 .refer-stats b { display: block; font-family: var(--display); font-size: 18px; color: #fff; }
 .refer-stats.light div { background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }

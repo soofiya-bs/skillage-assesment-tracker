@@ -161,7 +161,9 @@ export function LeadsBoard() {
                           </td>
                           {isHead && (
                             <td className="num">
-                              {x.status === "enrolled" ? (
+                              {x.status === "enrolled" && !x.reward ? (
+                                <span className="small muted">No reward (staff)</span>
+                              ) : x.status === "enrolled" ? (
                                 <>
                                   <b>{inr(x.reward)}</b>
                                   <div>

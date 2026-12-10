@@ -21,6 +21,9 @@ function useWaLink() {
   return (r: any) => "https://wa.me/?text=" + encodeURIComponent(tpl.split("{code}").join(r.code).split("{institute}").join(institute));
 }
 
+// students: "₹2,000 for your first friend who joins, then ₹3,000 for every friend after"; staff earn nothing
+const rewardLine = (r: any) => (r.rewards ? `${inr(r.rewards.first)} for your first friend, then ${inr(r.rewards.next)} for every friend after` : "");
+
 const useMine = () => useQuery({ queryKey: ["referrals-mine"], queryFn: () => api("/api/referrals/mine") });
 
 function useCopy() {
@@ -41,7 +44,13 @@ function ReferModal({ r, close }: { r: any; close: () => void }) {
     <>
       <h2>Refer a friend</h2>
       <p className="muted">
-        When your friend enrols in a {institute} course, you earn <b>{inr(r.reward)}</b>.
+        {r.earns ? (
+          <>
+            When your friend enrols in a {institute} course, you earn <b>{inr(r.reward)}</b>.
+          </>
+        ) : (
+          <>Our admissions team will help your friend pick the right {institute} course.</>
+        )}
       </p>
       <form
         onSubmit={(e) => {
@@ -116,10 +125,19 @@ export function ReferCard() {
       <div className="refer-top">
         <div>
           <div className="eyebrow" style={{ color: "#bff0e3" }}>
-            Refer &amp; Earn
+            {r.earns ? <>Refer &amp; Earn</> : "Refer a friend"}
           </div>
-          <h2>Earn {inr(r.reward)} for every friend who joins</h2>
-          <p>Refer a friend to any {institute} course. When they enrol, the reward is yours.</p>
+          {r.earns ? (
+            <>
+              <h2>Earn {inr(r.rewards.first)} for your first friend who joins</h2>
+              <p>Then {inr(r.rewards.next)} for every friend after that. Refer a friend to any {institute} course; when they enrol, the reward is yours.</p>
+            </>
+          ) : (
+            <>
+              <h2>Know someone who'd love to learn?</h2>
+              <p>Refer a friend to any {institute} course and our admissions team will guide them.</p>
+            </>
+          )}
         </div>
         <div className="refer-gift">
           <Icon n="gift" />
@@ -139,9 +157,11 @@ export function ReferCard() {
         <div>
           <b>{s.enrolled}</b>joined
         </div>
-        <div>
-          <b>{inr(s.earned)}</b>earned
-        </div>
+        {r.earns && (
+          <div>
+            <b>{inr(s.earned)}</b>earned
+          </div>
+        )}
       </div>
       <div className="refer-actions">
         <button className="dark" onClick={() => open((close) => <ReferModal r={r} close={close} />)}>
@@ -174,9 +194,11 @@ export function ReferPage() {
           <>
             <div className="head">
               <div>
-                <div className="eyebrow">Refer &amp; Earn</div>
+                <div className="eyebrow">{r.earns ? <>Refer &amp; Earn</> : "Refer a friend"}</div>
                 <h1>My referrals</h1>
-                <div className="muted">Earn {inr(r.reward)} for every friend who enrols in a {institute} course.</div>
+                <div className="muted">
+                  {r.earns ? `Earn ${rewardLine(r)} who enrols in a ${institute} course.` : `Refer friends to any ${institute} course; our admissions team guides them.`}
+                </div>
               </div>
               <div className="row">
                 <a className="btn" href={waLink(r)} target="_blank" rel="noopener">
@@ -212,8 +234,17 @@ export function ReferPage() {
                   </div>
                   <div>
                     <span>3</span>
-                    <b>You earn {inr(r.reward)}</b>
-                    <small>Credited as soon as your friend enrols.</small>
+                    {r.earns ? (
+                      <>
+                        <b>You earn {inr(r.reward)}</b>
+                        <small>{r.stats.enrolled ? `Credited when your next friend enrols.` : `For your first friend, then ${inr(r.rewards.next)} for each one after.`}</small>
+                      </>
+                    ) : (
+                      <>
+                        <b>They join</b>
+                        <small>You'll see here when your friend enrols.</small>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="refer-code" style={{ marginTop: 14 }}>
@@ -227,8 +258,8 @@ export function ReferPage() {
               <div className="kpis" style={{ gridTemplateColumns: "1fr 1fr", margin: 0 }}>
                 <Kpi ic="users" l="Friends referred" v={s.referred} />
                 <Kpi ic="check" l="Enrolled" v={s.enrolled} />
-                <Kpi ic="gift" l="Total earned" v={inr(s.earned)} />
-                <Kpi ic="clock" l="Payout pending" v={inr(s.pending)} alert={s.pending > 0} />
+                {r.earns && <Kpi ic="gift" l="Total earned" v={inr(s.earned)} />}
+                {r.earns && <Kpi ic="clock" l="Payout pending" v={inr(s.pending)} alert={s.pending > 0} />}
               </div>
             </div>
             <div className="card">
@@ -246,7 +277,7 @@ export function ReferPage() {
                       <th>Interested in</th>
                       <th>Referred on</th>
                       <th>Status</th>
-                      <th className="num">Reward</th>
+                      {r.earns && <th className="num">Reward</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -265,6 +296,7 @@ export function ReferPage() {
                           <td>
                             <RefBadge s={x.status} />
                           </td>
+                          {r.earns && (
                           <td className="num">
                             {x.status === "enrolled" ? (
                               <>
@@ -275,12 +307,13 @@ export function ReferPage() {
                               "–"
                             )}
                           </td>
+                          )}
                         </tr>
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={5}>
-                          <EmptyState msg="You haven't referred anyone yet. Your first reward is one friend away." ic="gift" />
+                        <td colSpan={r.earns ? 5 : 4}>
+                          <EmptyState msg={r.earns ? "You haven't referred anyone yet. Your first reward is one friend away." : "You haven't referred anyone yet."} ic="gift" />
                         </td>
                       </tr>
                     )}

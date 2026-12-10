@@ -18,7 +18,7 @@ STAFF_KINDS = ("faculty", "mentor", "dept_head", "academic_head", "sales_head", 
 def put_settings(b: SettingsIn, ctx: Ctx = Depends(require_roles("admin", "academic_head"))):
     allowed_keys = {"w_activity_hour", "w_modules", "w_attendance", "w_assignment", "w_class_activity", "w_timeliness", "w_absolute", "w_percentile",
                     "min_closed_tasks", "min_completion", "at_risk_below", "institute_name",
-                    "referral_reward", "ai_daily_limit",
+                    "referral_reward_first", "referral_reward_next", "ai_daily_limit",
                     "slots_offline", "slots_online", "day_plan_morning", "day_plan_afternoon", "day_plan_full_day", "referral_message"}
     from ..scheduler import parse_day_plan
     for k, v in b.model_dump(exclude_unset=True).items():

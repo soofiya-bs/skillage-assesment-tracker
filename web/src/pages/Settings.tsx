@@ -125,8 +125,15 @@ export function SettingsPage() {
                 <input name="institute_name" defaultValue={s.institute_name} />
               </div>
               <div className="field">
-                <label>Refer &amp; Earn reward (₹)</label>
-                <input name="referral_reward" type="number" min="0" step="100" defaultValue={s.referral_reward ?? 1000} />
+                <label>Refer &amp; Earn: first friend (₹)</label>
+                <input name="referral_reward_first" type="number" min="0" step="100" defaultValue={s.referral_reward_first ?? 2000} />
+              </div>
+              <div className="field">
+                <label>Refer &amp; Earn: each friend after (₹)</label>
+                <input name="referral_reward_next" type="number" min="0" step="100" defaultValue={s.referral_reward_next ?? 3000} />
+                <div className="small muted" style={{ marginTop: 4 }}>
+                  For students only; staff referrals earn no reward.
+                </div>
               </div>
               <div className="field">
                 <label>Voice questions per person per day</label>

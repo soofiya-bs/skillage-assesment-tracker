@@ -285,7 +285,8 @@ class SettingsIn(Body):
     min_completion: Any = None
     at_risk_below: Any = None
     institute_name: Any = None
-    referral_reward: Any = None
+    referral_reward_first: Any = None
+    referral_reward_next: Any = None
     ai_daily_limit: Any = None
     slots_offline: Any = None
     slots_online: Any = None

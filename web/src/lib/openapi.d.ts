@@ -1972,8 +1972,10 @@ export interface components {
             min_completion?: unknown;
             /** Referral Message */
             referral_message?: unknown;
-            /** Referral Reward */
-            referral_reward?: unknown;
+            /** Referral Reward First */
+            referral_reward_first?: unknown;
+            /** Referral Reward Next */
+            referral_reward_next?: unknown;
             /** Slots Offline */
             slots_offline?: unknown;
             /** Slots Online */

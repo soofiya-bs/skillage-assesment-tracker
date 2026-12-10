@@ -245,14 +245,49 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"paid": True}, token=admin)[0], 400)  # not enrolled yet
         self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"status": "enrolled"}, token=admin)[0], 200)
         _, mine = call("GET", "/api/referrals/mine", token=self.student)
-        self.assertEqual(mine["stats"]["earned"], mine["reward"])
-        self.assertEqual(mine["stats"]["pending"], mine["reward"])
+        self.assertEqual(mine["stats"]["earned"], 2000)  # a student's first friend
+        self.assertEqual(mine["stats"]["pending"], 2000)
         self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"paid": True}, token=admin)[0], 200)
         _, mine = call("GET", "/api/referrals/mine", token=self.student)
         self.assertEqual(mine["stats"]["pending"], 0)
         self.assertEqual(call("PUT", f"/api/referrals/{r['id']}", {"status": "contacted"}, token=admin)[0], 400)
         _, allr = call("GET", "/api/admin/referrals", token=admin)
         self.assertEqual(allr[0]["referrer_name"], "Diya Chopra")
+
+    def test_student_rewards_2000_then_3000_and_none_for_staff(self):
+        admin = login("admin@skillage.in", "admin123")
+        # a student who hasn't referred anyone (the demo student's referrals are used by another test)
+        _, people = call("GET", "/api/admin/users?kind=students", token=admin)
+        stu = next(x for x in people if x["active"] and x["email"] != "diya.chopra@student.skillage.in")
+        tok = login(stu["email"], "student123")
+        s, mine = call("GET", "/api/referrals/mine", token=tok)
+        self.assertTrue(mine["earns"])
+        self.assertEqual(mine["rewards"], {"first": 2000, "next": 3000})
+        self.assertEqual(mine["reward"], 2000)  # nothing earned yet: the first-friend amount
+        ids = [call("POST", "/api/referrals", {"name": f"Friend {i}", "phone": f"970000000{i}"}, token=tok)[1]["id"]
+               for i in range(3)]
+        for rid in ids:
+            self.assertEqual(call("PUT", f"/api/referrals/{rid}", {"status": "enrolled"}, token=admin)[0], 200)
+        _, mine = call("GET", "/api/referrals/mine", token=tok)
+        got = {x["id"]: x["reward"] for x in mine["items"]}
+        self.assertEqual([got[i] for i in ids], [2000, 3000, 3000])
+        self.assertEqual(mine["stats"]["earned"], 8000)
+        self.assertEqual(mine["reward"], 3000)
+        # a staff member can refer, but earns nothing and there is nothing to pay
+        s, staff = call("GET", "/api/referrals/mine", token=self.faculty)
+        self.assertFalse(staff["earns"])
+        self.assertIsNone(staff["rewards"])
+        self.assertEqual(staff["reward"], 0)
+        _, lead = call("POST", "/api/referrals", {"name": "Staff Friend", "phone": "9700000099"}, token=self.faculty)
+        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"status": "enrolled"}, token=admin)[0], 200)
+        _, staff = call("GET", "/api/referrals/mine", token=self.faculty)
+        self.assertEqual((staff["items"][0]["reward"], staff["stats"]["earned"]), (0, 0))
+        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"paid": True}, token=admin)[0], 400)
+        # the amounts are settings
+        self.assertEqual(call("PUT", "/api/settings", {"referral_reward_first": 2500, "referral_reward_next": 3500}, token=admin)[0], 200)
+        _, mine = call("GET", "/api/referrals/mine", token=tok)
+        self.assertEqual(mine["rewards"], {"first": 2500, "next": 3500})
+        call("PUT", "/api/settings", {"referral_reward_first": 2000, "referral_reward_next": 3000}, token=admin)
 
     def test_sales_head_follows_up_leads(self):
         admin = login("admin@skillage.in", "admin123")
@@ -267,9 +302,9 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(any(x["id"] == lead["id"] for x in leads))
         self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"status": "contacted"}, token=sales)[0], 200)
         self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"status": "enrolled"}, token=sales)[0], 200)
-        # paying the reward stays with the admin / academic head
+        # paying a reward stays with the admin / academic head (a mentor's lead earns none, so there is nothing to pay)
         self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"paid": True}, token=sales)[0], 403)
-        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"paid": True}, token=self.head)[0], 200)
+        self.assertEqual(call("PUT", f"/api/referrals/{lead['id']}", {"paid": True}, token=self.head)[0], 400)
         # leads only: no marks, reports, tasks or people management
         self.assertEqual(call("GET", "/api/reports/students", token=sales)[0], 403)
         self.assertEqual(call("POST", "/api/tasks", {"title": "x", "batch_id": 1}, token=sales)[0], 403)

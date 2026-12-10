@@ -227,7 +227,8 @@ DEFAULT_SETTINGS = {
     "at_risk_below": "45",
     "institute_name": "Skillage",
     # Refer & Earn reward (in rupees) credited when a referred friend enrols.
-    "referral_reward": "1000",
+    "referral_reward_first": "2000",  # a student's first friend who enrols
+    "referral_reward_next": "3000",  # each friend after that (staff referrals earn nothing)
     # Voice assistant questions per person per day (0 = unlimited).
     "ai_daily_limit": "100",
     # Time slots suggested by "Auto-generate timetable" (comma separated, HH:MM-HH:MM).

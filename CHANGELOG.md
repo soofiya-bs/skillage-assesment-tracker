@@ -6,7 +6,16 @@ can be rolled back without losing data.
 
 ## Unreleased
 
-### Show password and a phone menu
+### Refer & Earn: ₹2,000, then ₹3,000; no rewards for staff
+- A student's **first friend** who enrols earns **₹2,000**; **every friend after that** earns **₹3,000**. The card,
+  the My referrals page and each enrolled referral show the right amount. Both amounts are in **Settings**
+  (replacing the single reward amount).
+- **Staff earn no referral reward.** They can still refer friends; their card and page show no amounts, and their
+  enrolled referrals show "No reward (staff)" with nothing to mark paid.
+
+## 2026-12-09
+
+### 15:12 · Show password and a phone menu
 - **Show password:** every password box (sign-in, first-time password, reset and change password) has an eye
   button to show or hide what was typed.
 - **Menu button on phones:** on a small screen the top bar shows the page name and a menu button instead of a
@@ -14,8 +23,6 @@ can be rolled back without losing data.
   sign out; it closes when you pick a page, tap outside it or press Esc.
 - **Slim top bar on phones:** on short pages (a grievance, an empty list) the top bar no longer stretches to a
   third of the screen.
-
-## 2026-12-09
 
 ### 14:07 · Repeat a session
 - **Repeat** in the schedule form books the same session (subject, faculty, time, mode and location) on more days:

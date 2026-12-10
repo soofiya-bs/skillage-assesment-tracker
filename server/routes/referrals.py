@@ -1,5 +1,8 @@
 """Refer & earn: anyone (except the admin account) refers friends (leads).
-Heads and the sales head follow up every lead and update its status; only heads mark rewards paid."""
+Heads and the sales head follow up every lead and update its status; only heads mark rewards paid.
+
+Rewards are for students only: their first friend who enrols earns `referral_reward_first` (default 2,000),
+every friend after that `referral_reward_next` (default 3,000). Staff can refer, but earn no reward."""
 import re
 
 from .. import auth
@@ -20,13 +23,31 @@ def _digits(phone):
     return re.sub(r"\D", "", phone or "")[-10:]
 
 
+def reward_amounts(c):
+    s = get_settings(c)
+    return {"first": s.get("referral_reward_first", 2000), "next": s.get("referral_reward_next", 3000)}
+
+
+def next_reward(c, referrer, exclude_id=None):
+    """What the referrer's next enrolled friend earns: nothing for staff; for a student the first-friend
+    amount until one of their referrals has earned a reward, then the amount for every friend after."""
+    if not referrer or referrer["role"] != "student":
+        return 0
+    amounts = reward_amounts(c)
+    earned = row(c, "SELECT 1 x FROM referrals WHERE referrer_id = ? AND status = 'enrolled' AND reward > 0 AND id != ?",
+                 (referrer["id"], exclude_id or 0))
+    return amounts["next"] if earned else amounts["first"]
+
+
 @router.get("/api/referrals/mine")
 def my_referrals(ctx: Ctx = Depends(signed_in)):
     c, u = ctx.conn, ctx.user
     items = rows(c, "SELECT * FROM referrals WHERE referrer_id = ? ORDER BY id DESC", (u["id"],))
     earned = sum(r["reward"] or 0 for r in items if r["status"] == "enrolled")
     paid = sum(r["reward"] or 0 for r in items if r["paid_at"])
-    return {"code": referral_code(u["id"]), "reward": get_settings(c).get("referral_reward", 1000),
+    student = u["role"] == "student"
+    return {"code": referral_code(u["id"]), "earns": student, "reward": next_reward(c, u),
+            "rewards": reward_amounts(c) if student else None,
             "courses": [d["name"] for d in rows(c, "SELECT name FROM departments ORDER BY name")],
             "items": items,
             "stats": {"referred": len(items), "enrolled": sum(1 for r in items if r["status"] == "enrolled"),
@@ -84,12 +105,14 @@ def update_referral(rid: int, b: ReferralUpdateIn, ctx: Ctx = Depends(require_ro
             raise ApiError(400, "The reward is already paid, so this referral must stay enrolled.")
         status = b.status
         if status == "enrolled" and reward is None:
-            reward = get_settings(c).get("referral_reward", 1000)
+            reward = next_reward(c, row(c, "SELECT id, role FROM users WHERE id = ?", (r["referrer_id"],)), r["id"])
         if status != "enrolled":
             reward = None
     if b.paid:
         if status != "enrolled":
             raise ApiError(400, "Only enrolled referrals can be paid.")
+        if not reward:
+            raise ApiError(400, "This referral has no reward to pay (staff referrals earn no reward).")
         paid_at = paid_at or _now()
     c.execute("UPDATE referrals SET status = ?, reward = ?, paid_at = ?, updated_at = ? WHERE id = ?",
               (status, reward, paid_at, _now(), r["id"]))
