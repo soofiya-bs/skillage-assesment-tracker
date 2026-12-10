@@ -31,7 +31,7 @@ def call(method, path, body=None, token=None, raw=False):
     try:
         with urllib.request.urlopen(req) as r:
             data = r.read()
-            return r.status, (data.decode() if raw else json.loads(data))
+            return r.status, (data.decode(errors="replace") if raw else json.loads(data))
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
 
@@ -1718,6 +1718,77 @@ class ApiTest(unittest.TestCase):
                     {"days": [0, 1, 2, 3, 4, 5, 6], "until": "2099-12-31"}):
             s, r = call("POST", "/api/events", dict(ev, start_at="2099-07-01T10:00", end_at="2099-07-01T11:00", repeat=bad), self.head)
             self.assertEqual(s, 400, (bad, r))
+
+    def test_timetable_import_from_excel_and_csv(self):
+        import base64
+        import io
+        from openpyxl import Workbook, load_workbook
+        s, meta = call("GET", "/api/meta", token=self.head)
+        b = next(x for x in meta["batches"] if x["name"] == "DM Offline 1")
+        fac = next(x for x in meta["faculty_batches"] if x["batch_id"] == b["id"])
+        email = next(u["email"] for u in call("GET", "/api/admin/users?kind=staff", token=self.head)[1] if u["id"] == fac["faculty_id"])
+
+        # the template is a real Excel file with the columns and the batch names
+        req = urllib.request.Request(BASE + "/api/timetable/template", headers={"Authorization": f"Bearer {self.head}"})
+        with urllib.request.urlopen(req) as r:
+            wb = load_workbook(io.BytesIO(r.read()))
+        self.assertEqual([c.value for c in wb["Timetable"][1]], ["Date", "Start", "End", "Batch", "Type", "Title", "Module", "Host", "Mode", "Location"])
+        self.assertIn("DM Offline 1", [r[0] for r in wb["How to fill it"].iter_rows(values_only=True)])
+
+        # an event already on 2099-08-03 10:00-11:00 for the batch, to clash with
+        call("POST", "/api/events", {"title": "Existing", "kind": "class", "batch_id": b["id"],
+                                     "start_at": "2099-08-03T10:00", "end_at": "2099-08-03T11:00"}, self.head)
+        csv_text = "\n".join([
+            "Date,Start,End,Batch,Type,Title,Module,Host,Mode,Location",
+            f"04-08-2099,10:00,12:30,DM Offline 1,Class,,{fac['subject']},{email},Offline,London",  # ok
+            "04-08-2099,9:30 am,10:00 am,DM Offline 1,Activity hour,,,,,",                          # ok (host: uploader)
+            "03-08-2099,10:30,11:30,DM Offline 1,Class,Clashing class,,,,",                         # clashes with Existing
+            "04-08-2099,11:00,12:00,DM Offline 1,Class,Overlap in file,,,,",                        # overlaps row 2
+            "05-08-2099,10:00,12:30,No Such Batch,Class,X,,,,",                                     # unknown batch
+            "05-08-2099,25:00,26:00,DM Offline 1,Class,Bad time,,,,",                               # bad time
+            "05-08-2099,10:00,11:00,,Meeting,Staff meeting,,nobody@nowhere.in,,",                   # unknown host
+        ])
+        body = {"filename": "week.csv", "data": base64.b64encode(csv_text.encode()).decode()}
+        s, res = call("POST", "/api/timetable/import", body, self.head)
+        self.assertEqual(s, 200, res)
+        st = [x["status"] for x in res["rows"]]
+        self.assertEqual(st, ["ok", "ok", "clash", "clash", "error", "error", "error"])
+        self.assertEqual(res["count"], {"ok": 2, "clash": 2, "error": 3})
+        self.assertEqual(res["booked"], 0)
+        self.assertEqual(res["rows"][0]["title"], fac["subject"])  # a class without a title takes its module
+        self.assertEqual((res["rows"][0]["host_id"], res["rows"][0]["mode"], res["rows"][0]["location"]), (fac["faculty_id"], "offline", "London"))
+        self.assertEqual((res["rows"][1]["kind"], res["rows"][1]["start"]), ("activity", "09:30"))
+        self.assertIn("row 2", res["rows"][3]["message"])
+        # previewing booked nothing
+        self.assertEqual(len([e for e in call("GET", "/api/events?from=2099-08-04&to=2099-08-05", token=self.head)[1]
+                              if e["batch_id"] == b["id"]]), 0)
+        s, res = call("POST", "/api/timetable/import", dict(body, commit=True), self.head)
+        self.assertEqual(res["booked"], 2)
+        got = sorted((e["start_at"], e["title"]) for e in call("GET", "/api/events?from=2099-08-04&to=2099-08-05", token=self.head)[1]
+                     if e["batch_id"] == b["id"])
+        self.assertEqual(got, [("2099-08-04 09:30:00", "Activity hour"), ("2099-08-04 10:00:00", fac["subject"])])
+
+        # the same from a real Excel file, with Excel dates and times
+        from datetime import date, time
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["Date", "Start", "End", "Batch", "Type", "Title"])
+        ws.append([date(2099, 8, 10), time(14, 0), time(16, 30), "DM Offline 1", "Class", "Afternoon shift"])
+        buf = io.BytesIO()
+        wb.save(buf)
+        s, res = call("POST", "/api/timetable/import", {"filename": "t.xlsx", "data": base64.b64encode(buf.getvalue()).decode(), "commit": True}, self.head)
+        self.assertEqual((s, res["booked"]), (200, 1), res)
+        self.assertEqual((res["rows"][0]["date"], res["rows"][0]["start"], res["rows"][0]["end"]), ("2099-08-10", "14:00", "16:30"))
+
+        # files it can't read, and people who can't schedule
+        self.assertEqual(call("POST", "/api/timetable/import", {"filename": "a.pdf", "data": "aGVsbG8="}, self.head)[0], 400)
+        self.assertEqual(call("POST", "/api/timetable/import", {"filename": "a.csv", "data": base64.b64encode(b"Name,Phone\nx,y").decode()}, self.head)[0], 400)
+        self.assertEqual(call("POST", "/api/timetable/import", body, self.student)[0], 403)
+        # faculty can't import into a batch they don't work with
+        other = next(x for x in meta["batches"] if x["name"] != "DM Offline 1" and not x["name"].startswith("DM"))
+        s, res = call("POST", "/api/timetable/import", {"filename": "o.csv", "data": base64.b64encode(
+            f"Date,Start,End,Batch,Title\n06-08-2099,10:00,11:00,{other['name']},X".encode()).decode()}, self.faculty)
+        self.assertEqual(res["rows"][0]["status"], "error")
 
     def test_timetable_generator_no_double_booking(self):
         s, meta = call("GET", "/api/meta", token=self.head)

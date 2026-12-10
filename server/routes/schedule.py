@@ -2,11 +2,11 @@
 from datetime import timedelta
 
 from .. import clock
-from .. import auth, scheduler
+from .. import auth, scheduler, timetable_import
 from ..db import bump_version, row
-from ..schemas import AnnouncementIn, EventIn, TimetableIn
+from ..schemas import AnnouncementIn, EventIn, TimetableImportIn, TimetableIn
 from ..announcements import announcements_for
-from .common import ApiError, Ctx, DbRouter, Depends, _int, require, require_roles, signed_in
+from .common import ApiError, Ctx, DbRouter, Depends, RawResponse, _int, require, require_roles, signed_in
 
 router = DbRouter(tags=["schedule"])
 
@@ -60,6 +60,29 @@ def gen_timetable(b: TimetableIn, ctx: Ctx = Depends(require_roles("admin", "aca
                                             activity_hours=b.activity_hours is None or bool(b.activity_hours))
     except (ValueError, KeyError) as e:
         raise ApiError(400, str(e))
+
+
+@router.get("/api/timetable/template")
+def timetable_template(ctx: Ctx = Depends(require_roles(auth.STAFF_ROLES))):
+    """An Excel file to fill in: the columns, three example rows, and a sheet with help and the batch names."""
+    body = timetable_import.template_xlsx(ctx.conn, auth.visible_batch_ids(ctx.conn, ctx.user))
+    return RawResponse(body, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       {"Content-Disposition": 'attachment; filename="timetable-template.xlsx"'})
+
+
+@router.post("/api/timetable/import")
+def timetable_import_file(b: TimetableImportIn, ctx: Ctx = Depends(require_roles(auth.STAFF_ROLES))):
+    """Check an Excel / CSV timetable and show what it would book; with commit, book the good rows."""
+    try:
+        items = timetable_import.read_rows(b.filename, b.data)
+    except timetable_import.FileProblem as e:
+        raise ApiError(400, str(e))
+    if not items:
+        raise ApiError(400, "The file has no sessions under the heading row.")
+    lines = timetable_import.check(ctx.conn, ctx.user, items, auth.visible_batch_ids(ctx.conn, ctx.user))
+    count = {k: sum(1 for x in lines if x["status"] == k) for k in ("ok", "clash", "error")}
+    booked = timetable_import.book(ctx.conn, ctx.user, lines, bool(b.include_clashes)) if b.commit else 0
+    return {"rows": lines, "count": count, "booked": booked}
 
 
 @router.get("/api/announcements")

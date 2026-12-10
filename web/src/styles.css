@@ -675,3 +675,10 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .pw-eye { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border: 0; background: transparent; box-shadow: none; color: var(--muted, #6b7280); border-radius: 8px; cursor: pointer; }
 .pw-eye:hover, .pw-eye:focus-visible { color: var(--teal-2); background: var(--teal-soft); }
 .pw-eye svg { width: 18px; height: 18px; }
+
+/* timetable import */
+.import-steps { margin: 0 0 12px; padding-left: 18px; display: grid; gap: 2px; }
+.import-preview { max-height: 42vh; overflow: auto; margin-bottom: 10px; }
+.import-preview td { vertical-align: top; }
+.i.flip { transform: rotate(180deg); }
+.nowrap { white-space: nowrap; }

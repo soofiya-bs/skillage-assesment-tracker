@@ -73,6 +73,12 @@ export function Schedule() {
                   </button>
                 )}
                 {isStaff && (
+                  <button onClick={() => open((close) => <ImportModal close={close} />)}>
+                    <Icon n="download" className="flip" />
+                    Import from Excel
+                  </button>
+                )}
+                {isStaff && (
                   <button className="primary" onClick={() => open((close) => <EventModal close={close} batchId={bid} />)}>
                     <Icon n="plus" />
                     Schedule class / meeting
@@ -571,6 +577,146 @@ function EventModal({ close, day, batchId, kind, extra }: { close: () => void; d
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const TIMING_WORD: Record<string, string> = { morning: "morning", afternoon: "afternoon", full_day: "full-day" };
+
+// ---------------------------------------------------------------- import a timetable from Excel / CSV
+const IMPORT_STATUS: Record<string, [string, string]> = { ok: ["Ready", "b-evaluated"], clash: ["Clash", "b-pending"], error: ["Problem", "b-missed"] };
+
+function readBase64(f: File) {
+  return new Promise<string>((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] || "");
+    r.onerror = () => fail(new Error("Couldn't read that file."));
+    r.readAsDataURL(f);
+  });
+}
+
+function ImportModal({ close }: { close: () => void }) {
+  const toast = useToast();
+  const changed = useChanged();
+  const [busy, run] = useBusy();
+  const [file, setFile] = useState<{ name: string; data: string } | null>(null);
+  const [res, setRes] = useState<any>(null);
+  const [withClashes, setWithClashes] = useState(false);
+  const pick = (f?: File) => {
+    if (!f) return;
+    if (f.size > 2 * 1024 * 1024) return toast("The file is over 2 MB. Split it into smaller files.", "error");
+    run(async () => {
+      try {
+        const data = await readBase64(f);
+        setFile({ name: f.name, data });
+        setRes(await post("/api/timetable/import", { filename: f.name, data, commit: false }));
+      } catch (err: any) {
+        setFile(null);
+        setRes(null);
+        toast(err.message, "error");
+      }
+    });
+  };
+  const n = res ? res.count.ok + (withClashes ? res.count.clash : 0) : 0;
+  return (
+    <>
+      <h2>Import a timetable from Excel</h2>
+      <ol className="small muted import-steps">
+        <li>
+          <a href="/api/timetable/template" download>
+            Download the template
+          </a>{" "}
+          (one session per row: date, start, end, batch, type, title, module, host, mode, location).
+        </li>
+        <li>Fill it in Excel or Google Sheets and save it as .xlsx (or .csv).</li>
+        <li>Upload it here, check the preview, then book.</li>
+      </ol>
+      <div className="field">
+        <label htmlFor="tt-file">Timetable file</label>
+        <input id="tt-file" type="file" accept=".xlsx,.xlsm,.csv" disabled={busy} onChange={(e) => pick(e.target.files?.[0])} />
+      </div>
+      {res && (
+        <>
+          <div className="chips quick mb">
+            <span className="badge b-evaluated">{res.count.ok} ready</span>
+            {res.count.clash > 0 && <span className="badge b-pending">{res.count.clash} clash</span>}
+            {res.count.error > 0 && <span className="badge b-missed">{res.count.error} skipped</span>}
+          </div>
+          <div className="tablewrap import-preview">
+            <table>
+              <thead>
+                <tr>
+                  <th>Row</th>
+                  <th>When</th>
+                  <th>Session</th>
+                  <th>Batch · host</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {res.rows.map((x: any) => (
+                  <tr key={x.row}>
+                    <td className="muted">{x.row}</td>
+                    <td>
+                      {x.date ? (
+                        <>
+                          {fmtDate(x.date)}
+                          <div className="small muted nowrap">
+                            {fmt12(x.start)} – {fmt12(x.end)}
+                          </div>
+                        </>
+                      ) : (
+                        "–"
+                      )}
+                    </td>
+                    <td>
+                      {x.title || "–"}
+                      {x.kind && x.kind !== "class" && <div className="small muted">{KINDS.find((k) => k[0] === x.kind)?.[1]}</div>}
+                    </td>
+                    <td>
+                      {[x.batch_name, x.host_name].filter(Boolean).join(" · ") || "–"}
+                      {(x.mode || x.location) && <div className="small muted">{[x.mode, x.location].filter(Boolean).join(" · ")}</div>}
+                    </td>
+                    <td>
+                      <span className={"badge " + IMPORT_STATUS[x.status][1]}>{IMPORT_STATUS[x.status][0]}</span>
+                      {x.message && <div className="small muted">{x.message}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {res.count.clash > 0 && (
+            <label className="check">
+              <input type="checkbox" checked={withClashes} onChange={(e) => setWithClashes(e.target.checked)} />
+              Also book the {res.count.clash} session{res.count.clash === 1 ? "" : "s"} that clash
+            </label>
+          )}
+        </>
+      )}
+      <div className="modal-actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <BusyButton
+          busy={busy}
+          className="primary"
+          disabled={!file || !res || n === 0}
+          onClick={() =>
+            run(async () => {
+              try {
+                const r = await post("/api/timetable/import", { filename: file!.name, data: file!.data, commit: true, include_clashes: withClashes });
+                close();
+                toast(`Booked ${r.booked} session${r.booked === 1 ? "" : "s"}`);
+                changed();
+              } catch (err: any) {
+                toast(err.message, "error");
+              }
+            })
+          }
+        >
+          <Icon n="check" />
+          {n ? `Book ${n} session${n === 1 ? "" : "s"}` : "Book"}
+        </BusyButton>
+      </div>
+    </>
+  );
+}
 
 function TimetableModal({ week, close }: { week: string; close: () => void }) {
   const { meta } = useSession();

@@ -6,6 +6,13 @@ can be rolled back without losing data.
 
 ## Unreleased
 
+### Import a timetable from Excel
+- **Import from Excel** on the Timetable page: download the template, fill one session per row (date, start, end,
+  batch, type, title, module, host, mode, location), upload it as .xlsx or .csv, check the preview, then book.
+- The preview marks each row Ready, Clash or Problem with the reason; it also catches rows of the file that
+  overlap each other. Problem rows are skipped, and clashes are booked only when ticked.
+- Excel dates and times, and text like 14-12-2026, 14 Dec 2026, 10:00 or 2 pm, are understood.
+
 ### Refer & Earn: ₹2,000, then ₹3,000; no rewards for staff
 - A student's **first friend** who enrols earns **₹2,000**; **every friend after that** earns **₹3,000**. The card,
   the My referrals page and each enrolled referral show the right amount. Both amounts are in **Settings**

@@ -121,6 +121,13 @@ class EventIn(Body):
     force: Any = None
 
 
+class TimetableImportIn(Body):
+    filename: Text = None
+    data: Any = None  # the file, base64
+    commit: Any = None  # false: check and preview only; true: book the rows
+    include_clashes: Any = None  # also book rows that clash
+
+
 class TimetableIn(Body):
     batch_id: Id = None
     week_start: Text = None
