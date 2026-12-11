@@ -43,7 +43,14 @@ class FileProblem(ValueError):
 
 # ---------------------------------------------------------------- reading the file
 def read_rows(filename, data_b64):
-    """[(row number, {column: value})] from an uploaded file (base64)."""
+    """[(row number, {column: value})] from an uploaded timetable file (base64)."""
+    return read_table(filename, data_b64, _ALIASES, ("date", "start"),
+                      "Date, Start, End, Batch, Type, Title, Module, Host, Mode, Location", "sessions")
+
+
+def read_table(filename, data_b64, aliases, required, columns_hint, what="rows"):
+    """[(row number, {column: value})] from an uploaded .xlsx / .csv (base64). The heading row is the first one
+    naming every `required` column (via `aliases`, heading text -> key)."""
     try:
         raw = base64.b64decode(data_b64 or "", validate=True)
     except ValueError:
@@ -61,18 +68,18 @@ def read_rows(filename, data_b64):
         raise FileProblem("Upload an Excel file (.xlsx) or a CSV file. Old .xls files: save them as .xlsx first.")
     # the heading row: the first row that names a Date and a Start column
     for i, cells in enumerate(table[:20]):
-        keys = [_ALIASES.get(_norm_head(c)) for c in cells]
-        if "date" in keys and "start" in keys:
+        keys = [aliases.get(_norm_head(c)) for c in cells]
+        if all(k in keys for k in required):
             break
     else:
-        raise FileProblem("No heading row found. Use the template: Date, Start, End, Batch, Type, Title, Module, Host, Mode, Location.")
+        raise FileProblem(f"No heading row found. Use the template: {columns_hint}.")
     out = []
     for n, cells in enumerate(table[i + 1:], start=i + 2):
         rec = {k: v for k, v in zip(keys, cells) if k and v not in (None, "")}
         if any(str(v).strip() for v in rec.values()):
             out.append((n, rec))
     if len(out) > MAX_ROWS:
-        raise FileProblem(f"The file has {len(out)} sessions; import at most {MAX_ROWS} at a time.")
+        raise FileProblem(f"The file has {len(out)} {what}; import at most {MAX_ROWS} at a time.")
     return out
 
 

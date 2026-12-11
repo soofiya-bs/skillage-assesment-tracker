@@ -65,11 +65,27 @@ def _enrollment_history(conn, pg):
     conn.execute("CREATE INDEX IF NOT EXISTS ix_enroll_hist_student ON enrollment_history(student_id)")
 
 
+def _module_progress(conn, pg):
+    """Each batch module's planned hours, hours taken so far, and when it was marked complete."""
+    real = "DOUBLE PRECISION" if pg else "REAL"
+    n = "BIGINT" if pg else "INTEGER"
+    if pg:
+        have = {r["column_name"] for r in conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'batch_subjects'").fetchall()}
+    else:
+        have = {r[1] for r in conn.execute("PRAGMA table_info(batch_subjects)").fetchall()}
+    for col, typ in (("planned_hours", real), ("hours_taken", real), ("completed_at", "TEXT"),
+                     ("completed_by", f"{n} REFERENCES users(id)")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE batch_subjects ADD COLUMN {col} {typ}")
+
+
 # (version, description, step(conn, pg)) - append only; never edit or renumber a released step
 MIGRATIONS = [
     (1, "Baseline schema (tables, change triggers, reporting view) as of 2026-12-08", _baseline),
     (2, "Keep only a hash of each session token", _hash_session_tokens),
     (3, "Enrollment history: the batches a student was in before", _enrollment_history),
+    (4, "Module progress: planned hours, hours taken, completed", _module_progress),
 ]
 LATEST = MIGRATIONS[-1][0]
 

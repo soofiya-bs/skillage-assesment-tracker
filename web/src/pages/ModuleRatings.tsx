@@ -128,6 +128,12 @@ type CatMod = {
   can_rate: boolean;
   activity_on: boolean;
   mine: boolean;
+  planned_hours: number | null;
+  hours_taken: number | null;
+  completed_at: string | null;
+  completed_by_name: string | null;
+  can_complete: boolean;
+  listed: boolean;
 };
 type CatBatch = {
   batch_id: number;
@@ -299,6 +305,246 @@ function CoveredCell({ b, m }: { b: CatBatch; m: CatMod }) {
   );
 }
 
+const hrs = (h: number | null) => (h == null ? "–" : `${Math.round(h * 10) / 10}`);
+
+function readBase64(f: File) {
+  return new Promise<string>((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] || "");
+    r.onerror = () => fail(new Error("Couldn't read that file."));
+    r.readAsDataURL(f);
+  });
+}
+
+/** The mentor uploads the batch's modules (module, faculty, planned hours) from Excel; a preview first. */
+function ModuleImportModal({ b, close }: { b: CatBatch; close: () => void }) {
+  const toast = useToast();
+  const changed = useChanged();
+  const [busy, run] = useBusy();
+  const [file, setFile] = useState<{ name: string; data: string } | null>(null);
+  const [res, setRes] = useState<any>(null);
+  const url = `/api/batches/${b.batch_id}/modules/import`;
+  const pick = (f?: File) => {
+    if (!f) return;
+    if (f.size > 2 * 1024 * 1024) return toast("The file is over 2 MB.", "error");
+    run(async () => {
+      try {
+        const data = await readBase64(f);
+        setFile({ name: f.name, data });
+        setRes(await post(url, { filename: f.name, data, commit: false }));
+      } catch (err: any) {
+        setFile(null);
+        setRes(null);
+        toast(err.message, "error");
+      }
+    });
+  };
+  return (
+    <>
+      <h2>Import modules · {b.batch_name}</h2>
+      <ol className="small muted import-steps">
+        <li>
+          <a href={`/api/batches/${b.batch_id}/modules/template`} download>
+            Download the module sheet
+          </a>{" "}
+          (this batch's modules as they are now: Module, Faculty, Hours).
+        </li>
+        <li>Edit it in Excel or Google Sheets: one module per row, in teaching order; faculty by email or name; planned hours.</li>
+        <li>Upload it, check the preview, then save. The file replaces this batch's module list.</li>
+      </ol>
+      <div className="field">
+        <label htmlFor="mod-file">Modules file</label>
+        <input id="mod-file" type="file" accept=".xlsx,.xlsm,.csv" disabled={busy} onChange={(e) => pick(e.target.files?.[0])} />
+      </div>
+      {res && (
+        <>
+          <div className="chips quick mb">
+            <span className="badge b-evaluated">{res.count.ok} modules</span>
+            {res.count.error > 0 && <span className="badge b-missed">{res.count.error} skipped</span>}
+            {res.removed.length > 0 && <span className="badge b-pending">{res.removed.length} taken off the batch</span>}
+          </div>
+          <div className="tablewrap import-preview">
+            <table>
+              <thead>
+                <tr>
+                  <th>Row</th>
+                  <th>Module</th>
+                  <th>Faculty</th>
+                  <th className="num">Hours</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {res.rows.map((x: any) => (
+                  <tr key={x.row}>
+                    <td className="muted">{x.row}</td>
+                    <td>{x.module || "–"}</td>
+                    <td>{x.faculty?.length ? x.faculty.map((f: any) => f.name).join(", ") : <span className="muted">{x.status === "ok" ? "unchanged" : "–"}</span>}</td>
+                    <td className="num">{x.hours == null ? "–" : hrs(x.hours)}</td>
+                    <td>
+                      <span className={"badge " + (x.status === "ok" ? "b-evaluated" : "b-missed")}>{x.status === "ok" ? "Ready" : "Problem"}</span>
+                      {x.message && <div className="small muted">{x.message}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {res.removed.length > 0 && (
+            <p className="small warn-text">
+              Not in the file, so taken off this batch (with its teachers here): {res.removed.join(", ")}.
+            </p>
+          )}
+        </>
+      )}
+      <div className="modal-actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <BusyButton
+          busy={busy}
+          className="primary"
+          disabled={!file || !res || !res.count.ok}
+          onClick={() =>
+            run(async () => {
+              try {
+                const r = await post(url, { filename: file!.name, data: file!.data, commit: true });
+                close();
+                toast(`Saved ${r.saved} module${r.saved === 1 ? "" : "s"} for ${b.batch_name}`);
+                changed();
+              } catch (err: any) {
+                toast(err.message, "error");
+              }
+            })
+          }
+        >
+          <Icon n="check" />
+          {res?.count.ok ? `Save ${res.count.ok} module${res.count.ok === 1 ? "" : "s"}` : "Save"}
+        </BusyButton>
+      </div>
+    </>
+  );
+}
+
+/** The mentor enters a module's planned hours and the hours taken so far. */
+function HoursModal({ b, m, close }: { b: CatBatch; m: CatMod; close: () => void }) {
+  const toast = useToast();
+  const changed = useChanged();
+  const [busy, run] = useBusy();
+  const [planned, setPlanned] = useState(m.planned_hours == null ? "" : String(m.planned_hours));
+  const [taken, setTaken] = useState(m.hours_taken == null ? "" : String(m.hours_taken));
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          try {
+            await put(`/api/batches/${b.batch_id}/modules/progress`, { subject: m.subject, planned_hours: planned, hours_taken: taken });
+            close();
+            toast(`Hours saved for ${m.subject}`);
+            changed();
+          } catch (err: any) {
+            toast(err.message, "error");
+          }
+        });
+      }}
+    >
+      <h2>Hours · {m.subject}</h2>
+      <p className="small muted">{b.batch_name}</p>
+      <div className="grid2">
+        <div className="field">
+          <label htmlFor="h-taken">Hours taken so far</label>
+          <input id="h-taken" inputMode="decimal" autoFocus value={taken} onChange={(e) => setTaken(e.target.value)} placeholder="e.g. 12 or 12.5" />
+        </div>
+        <div className="field">
+          <label htmlFor="h-planned">Planned hours</label>
+          <input id="h-planned" inputMode="decimal" value={planned} onChange={(e) => setPlanned(e.target.value)} placeholder="e.g. 30" />
+        </div>
+      </div>
+      <div className="modal-actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <BusyButton busy={busy} className="primary">
+          Save hours
+        </BusyButton>
+      </div>
+    </form>
+  );
+}
+
+/** A module's progress: hours taken of planned, or complete (marked by its faculty or the mentor). */
+function ProgressCell({ b, m }: { b: CatBatch; m: CatMod }) {
+  const toast = useToast();
+  const changed = useChanged();
+  const { open, confirm } = useModal();
+  const [busy, run] = useBusy();
+  const done = !!m.completed_at;
+  if (!m.listed)
+    return (
+      <td className="mod-progress">
+        <span className="small muted">Not in the module list; shown for this month's classes</span>
+      </td>
+    );
+  const pct = m.planned_hours ? Math.min(100, Math.round(((m.hours_taken || 0) / m.planned_hours) * 100)) : null;
+  const setComplete = (on: boolean) =>
+    run(async () => {
+      try {
+        await put(`/api/batches/${b.batch_id}/modules/progress`, { subject: m.subject, complete: on });
+        toast(on ? `${m.subject} marked complete` : `${m.subject} is no longer complete`);
+        changed();
+      } catch (err: any) {
+        toast(err.message, "error");
+      }
+    });
+  return (
+    <td className="mod-progress">
+      {done ? (
+        <>
+          <span className="badge b-evaluated">
+            <Icon n="check" /> Complete
+          </span>
+          <div className="small muted">
+            {m.completed_by_name ? `by ${m.completed_by_name}, ` : ""}
+            {fmtDate(m.completed_at!.slice(0, 10))}
+            {m.hours_taken != null && ` · ${hrs(m.hours_taken)} h`}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="nowrap">
+            <b>{hrs(m.hours_taken ?? (m.planned_hours != null ? 0 : null))}</b>
+            {m.planned_hours != null && <span className="muted"> / {hrs(m.planned_hours)} h</span>}
+            {m.planned_hours == null && m.hours_taken != null && <span className="muted"> h</span>}
+          </div>
+          {pct != null && (
+            <div className={cls("bar", pct >= 100 && "green")} title={`${pct}% of the planned hours`}>
+              <i style={{ width: pct + "%" }} />
+            </div>
+          )}
+        </>
+      )}
+      <div className="row mod-actions">
+        {b.can_manage && (
+          <button className="btn sm" disabled={busy} onClick={() => open((close) => <HoursModal b={b} m={m} close={close} />, "sm")}>
+            Hours
+          </button>
+        )}
+        {m.can_complete &&
+          (done ? (
+            <button className="btn sm" disabled={busy} onClick={() => confirm(`Reopen ${m.subject}?`, "It will no longer show as complete for this batch.", "Reopen", async () => setComplete(false))}>
+              Reopen
+            </button>
+          ) : (
+            <button className="btn sm" disabled={busy} onClick={() => setComplete(true)}>
+              Mark complete
+            </button>
+          ))}
+      </div>
+    </td>
+  );
+}
+
 /** Every module of each batch, in the batch's order, with its assigned faculty, coverage and evaluation for the month. */
 function ModuleCatalog() {
   const [qs] = useSearchParams();
@@ -323,7 +569,7 @@ function ModuleCatalog() {
               </p>
             )}
             {list.map((b) => {
-              const unassigned = b.modules.filter((m) => !m.faculty.length).length;
+              const unassigned = b.modules.filter((m) => m.listed && !m.faculty.length).length;
               const short = monthLabel(b.month).split(" ")[0];
               return (
                 <div className="card mb" key={b.batch_id}>
@@ -338,13 +584,19 @@ function ModuleCatalog() {
                     <span className="spacer" />
                     {!b.own_modules_only && unassigned > 0 && <span className="badge b-missed">{unassigned} without a teacher in this batch</span>}
                     {b.can_manage && (
+                      <button className="btn sm" onClick={() => open((close) => <ModuleImportModal b={b} close={close} />)}>
+                        <Icon n="download" className="flip" />
+                        Import from Excel
+                      </button>
+                    )}
+                    {b.can_manage && b.modules.length > 0 && (
                       <button className="btn sm" onClick={() => open((close) => <BatchModulesModal bid={b.batch_id} close={close} />)}>
                         Module order
                       </button>
                     )}
                   </div>
                   {!b.modules.length ? (
-                    <EmptyState msg="No modules yet. Use Module order to set this batch's modules." ic="cap" />
+                    <EmptyState msg={b.can_manage ? "No modules yet. Use Import from Excel to add this batch's modules, their faculty and hours." : "No modules yet. The batch's mentor adds them."} ic="cap" />
                   ) : (
                     <div className="tablewrap">
                       <table>
@@ -353,6 +605,7 @@ function ModuleCatalog() {
                             <th className="num">#</th>
                             <th>Module</th>
                             <th>Assigned faculty</th>
+                            <th>Progress</th>
                             <th>{short}</th>
                             <th>Evaluation</th>
                             <th className="num">Evaluated</th>
@@ -378,11 +631,14 @@ function ModuleCatalog() {
                                       {names(m.managers)}
                                       <div className="small muted">manages the module; not assigned to this batch</div>
                                     </>
-                                  ) : (
+                                  ) : m.listed ? (
                                     <span className="att-low">No faculty assigned</span>
+                                  ) : (
+                                    <span className="muted">–</span>
                                   )}
                                   {others.length > 0 && <div className="small muted">also taught by {names(others)}</div>}
                                 </td>
+                                <ProgressCell b={b} m={m} />
                                 <CoveredCell b={b} m={m} />
                                 <td>{m.status === "not_taught" ? <span className="small muted">–</span> : <StatusBadge status={m.status} due={m.due} />}</td>
                                 <td className={cls("num", m.status !== "not_taught" && m.rated < m.students && "warn-text")}>

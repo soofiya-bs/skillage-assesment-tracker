@@ -682,3 +682,6 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .import-preview td { vertical-align: top; }
 .i.flip { transform: rotate(180deg); }
 .nowrap { white-space: nowrap; }
+.mod-progress { min-width: 150px; }
+.mod-progress .bar { margin-top: 4px; max-width: 140px; }
+.mod-actions { gap: 4px; margin-top: 6px; flex-wrap: wrap; }

@@ -409,6 +409,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/batches/{bid}/modules/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Batch Modules
+         * @description Check a modules file and show what it would set; with commit, make it the batch's module list.
+         */
+        post: operations["import_batch_modules_api_batches__bid__modules_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/batches/{bid}/modules/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Module Progress
+         * @description A module's progress in a batch: the mentor sets the planned hours and the hours taken so far; the module's
+         *     faculty or the mentor marks it complete (or not).
+         */
+        put: operations["set_module_progress_api_batches__bid__modules_progress_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/batches/{bid}/modules/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Batch Modules Template
+         * @description An Excel file of the batch's modules (Module, Faculty, Hours) to edit and upload, with help and the staff list.
+         */
+        get: operations["batch_modules_template_api_batches__bid__modules_template_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/batches/{bid}/overview": {
         parameters: {
             query?: never;
@@ -1882,6 +1943,15 @@ export interface components {
             /** Subject */
             subject?: string | null;
         };
+        /** ModuleImportIn */
+        ModuleImportIn: {
+            /** Commit */
+            commit?: unknown;
+            /** Data */
+            data?: unknown;
+            /** Filename */
+            filename?: string | null;
+        };
         /** ModuleIn */
         ModuleIn: {
             /** Faculty Ids */
@@ -1893,6 +1963,17 @@ export interface components {
         ModuleOrderIn: {
             /** Ids */
             ids?: unknown;
+        };
+        /** ModuleProgressIn */
+        ModuleProgressIn: {
+            /** Complete */
+            complete?: unknown;
+            /** Hours Taken */
+            hours_taken?: unknown;
+            /** Planned Hours */
+            planned_hours?: unknown;
+            /** Subject */
+            subject?: string | null;
         };
         /** ModuleRating */
         ModuleRating: {
@@ -2984,6 +3065,107 @@ export interface operations {
                 "application/json": components["schemas"]["BatchModulesIn"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_batch_modules_api_batches__bid__modules_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModuleImportIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_module_progress_api_batches__bid__modules_progress_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModuleProgressIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_modules_template_api_batches__bid__modules_template_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

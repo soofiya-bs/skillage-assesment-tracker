@@ -1719,6 +1719,92 @@ class ApiTest(unittest.TestCase):
             s, r = call("POST", "/api/events", dict(ev, start_at="2099-07-01T10:00", end_at="2099-07-01T11:00", repeat=bad), self.head)
             self.assertEqual(s, 400, (bad, r))
 
+    def test_mentor_imports_modules_and_tracks_hours(self):
+        import base64
+        import io
+        from openpyxl import load_workbook
+        from server import auth, db as dbm
+        c = dbm.connect()
+        try:
+            me = auth.user_from_token(c, self.mentor)
+            b = c.execute("SELECT id, name FROM batches WHERE mentor_id = ? ORDER BY id LIMIT 1", (me["id"],)).fetchone()
+            bid, bname = b["id"], b["name"]
+            ravi = c.execute("SELECT id, name FROM users WHERE email = 'ravi@skillage.in'").fetchone()
+            other = c.execute("""SELECT id, name, email FROM users WHERE role = 'faculty' AND active = 1 AND id != ?
+                                 ORDER BY id LIMIT 1""", (ravi["id"],)).fetchone()
+        finally:
+            c.close()
+        def cat(tok=self.mentor, listed=True):
+            """The batch in the Modules tab; listed: only its module list (not modules shown because classes of
+            them were held this month, which stay up for evaluation)."""
+            b = next(x for x in call("GET", f"/api/module-catalog?batch_id={bid}", token=tok)[1] if x["batch_id"] == bid)
+            if listed:
+                b["modules"] = [m for m in b["modules"] if m["subject"].startswith("Imported") or not (m["sessions"] or m["marked"])]
+            return b
+        before = [m["subject"] for m in cat(listed=False)["modules"]]
+        self.assertTrue(before)
+
+        # the module sheet starts from the batch's list
+        req = urllib.request.Request(BASE + f"/api/batches/{bid}/modules/template", headers={"Authorization": f"Bearer {self.mentor}"})
+        with urllib.request.urlopen(req) as r:
+            wb = load_workbook(io.BytesIO(r.read()))
+        self.assertEqual([c.value for c in wb["Modules"][1]], ["Module", "Faculty", "Hours"])
+        sheet = [r[0] for r in wb["Modules"].iter_rows(min_row=2, values_only=True)]
+        self.assertTrue(sheet and set(sheet) <= set(before))
+
+        csv_text = "\n".join([
+            "Module,Faculty,Hours",
+            f"Imported Basics,ravi@skillage.in,20",
+            f"Imported Advanced,\"{ravi['name']}, {other['email']}\",30.5",
+            "Imported Basics,,10",            # duplicate
+            "Bad Hours,,lots",                # bad hours
+            "Ghost,nobody@nowhere.in,5",      # unknown teacher
+        ])
+        body = {"filename": "m.csv", "data": base64.b64encode(csv_text.encode()).decode()}
+        s, res = call("POST", f"/api/batches/{bid}/modules/import", body, self.mentor)
+        self.assertEqual(s, 200, res)
+        self.assertEqual([x["status"] for x in res["rows"]], ["ok", "ok", "error", "error", "error"])
+        self.assertEqual(sorted(res["removed"]), sorted(sheet))
+        self.assertEqual(res["saved"], 0)
+        self.assertEqual([m["subject"] for m in cat(listed=False)["modules"]], before)  # the preview changed nothing
+        # only the batch's mentor or a head
+        self.assertEqual(call("POST", f"/api/batches/{bid}/modules/import", body, self.faculty)[0], 403)
+        s, res = call("POST", f"/api/batches/{bid}/modules/import", dict(body, commit=True), self.mentor)
+        self.assertEqual((s, res["saved"]), (200, 2), res)
+        mods = cat()["modules"]
+        self.assertEqual([m["subject"] for m in mods], ["Imported Basics", "Imported Advanced"])
+        self.assertEqual([m["planned_hours"] for m in mods], [20, 30.5])
+        self.assertEqual({f["id"] for f in mods[1]["faculty"]}, {ravi["id"], other["id"]})
+        self.assertEqual([f["id"] for f in mods[0]["faculty"]], [ravi["id"]])
+
+        # the mentor enters hours; the faculty can't, but can mark their module complete
+        url = f"/api/batches/{bid}/modules/progress"
+        s, r = call("PUT", url, {"subject": "imported basics", "hours_taken": "12.5"}, self.mentor)
+        self.assertEqual((s, r["hours_taken"], r["planned_hours"]), (200, 12.5, 20), r)
+        self.assertEqual(call("PUT", url, {"subject": "Imported Basics", "hours_taken": 3}, self.faculty)[0], 403)
+        self.assertEqual(call("PUT", url, {"subject": "Imported Basics", "hours_taken": "x"}, self.mentor)[0], 400)
+        self.assertEqual(call("PUT", url, {"subject": "Not a module", "complete": True}, self.mentor)[0], 400)
+        s, r = call("PUT", url, {"subject": "Imported Basics", "complete": True}, self.faculty)
+        self.assertEqual(s, 200, r)
+        self.assertTrue(r["completed_at"])
+        self.assertEqual(r["completed_by_name"], ravi["name"])
+        m = next(x for x in cat(self.faculty)["modules"] if x["subject"] == "Imported Basics")
+        self.assertTrue(m["can_complete"] and m["completed_at"])
+        s, r = call("PUT", url, {"subject": "Imported Basics", "complete": False}, self.mentor)
+        self.assertIsNone(r["completed_at"])
+        self.assertEqual(r["hours_taken"], 12.5)
+        # clearing the planned hours
+        self.assertIsNone(call("PUT", url, {"subject": "Imported Basics", "planned_hours": ""}, self.mentor)[1]["planned_hours"])
+        self.assertIn(call("PUT", url, {"subject": "Imported Basics", "complete": True}, self.student)[0], (403, 404))
+
+        # importing again keeps the hours of modules still in the file
+        again = "Module,Faculty,Hours\nImported Advanced,,\nImported Basics,,25\n"
+        call("POST", f"/api/batches/{bid}/modules/import", {"filename": "m.csv", "data": base64.b64encode(again.encode()).decode(), "commit": True}, self.mentor)
+        mods = cat()["modules"]
+        self.assertEqual([(m["subject"], m["planned_hours"], m["hours_taken"]) for m in mods],
+                         [("Imported Advanced", 30.5, None), ("Imported Basics", 25, 12.5)])
+        self.assertEqual({f["id"] for f in mods[0]["faculty"]}, {ravi["id"], other["id"]})  # empty Faculty keeps them
+
     def test_timetable_import_from_excel_and_csv(self):
         import base64
         import io

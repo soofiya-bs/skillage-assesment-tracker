@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS batch_subjects (
     batch_id    INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
     subject     TEXT NOT NULL,
     position    INTEGER,          -- the batch's own module order (NULL: after the ordered ones)
+    planned_hours REAL,           -- hours the module should take (from the mentor's import)
+    hours_taken REAL,             -- hours taught so far, entered by the mentor
+    completed_at TEXT,            -- when the module's faculty or the mentor marked it complete
+    completed_by INTEGER REFERENCES users(id),
     PRIMARY KEY (batch_id, subject)
 );
 

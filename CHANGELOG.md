@@ -6,6 +6,14 @@ can be rolled back without losing data.
 
 ## Unreleased
 
+### Import a batch's modules; hours taken and complete
+- Mentors import a batch's modules from Excel or CSV (**Tasks & Evaluation → Modules → Import from Excel**): module,
+  faculty and planned hours, one row per module in teaching order. The module sheet to download starts from the
+  batch's current list; a preview shows problems and the modules the file would remove before saving.
+- Each module shows its progress: hours taken of planned hours. The mentor enters the hours; the module's faculty or
+  the mentor marks it **complete** (and can reopen it).
+- Database migration 4 adds the planned hours, hours taken and completion to each batch's modules (additive).
+
 ### Import a timetable from Excel
 - **Import from Excel** on the Timetable page: download the template, fill one session per row (date, start, end,
   batch, type, title, module, host, mode, location), upload it as .xlsx or .csv, check the preview, then book.

@@ -235,6 +235,10 @@ CREATE TABLE IF NOT EXISTS module_coverage (
     UNIQUE (batch_id, month, subject));
 -- each batch's own module order
 ALTER TABLE batch_subjects ADD COLUMN IF NOT EXISTS position BIGINT;
+ALTER TABLE batch_subjects ADD COLUMN IF NOT EXISTS planned_hours DOUBLE PRECISION;
+ALTER TABLE batch_subjects ADD COLUMN IF NOT EXISTS hours_taken DOUBLE PRECISION;
+ALTER TABLE batch_subjects ADD COLUMN IF NOT EXISTS completed_at TEXT;
+ALTER TABLE batch_subjects ADD COLUMN IF NOT EXISTS completed_by BIGINT REFERENCES users(id);
 -- enrollment_history: the batches a student was in before their current one (enrollments holds the current one)
 CREATE TABLE IF NOT EXISTS enrollment_history (
     id BIGSERIAL PRIMARY KEY, student_id BIGINT NOT NULL REFERENCES users(id),

@@ -16,13 +16,13 @@ evaluate too, e.g. when a teacher has left. Results show on the student's profil
 """
 import re
 
-from .. import auth
+from .. import auth, module_import, timetable_import
 from ..db import bump_version, row, rows
 from ..module_scores import CRITERIA, calc, due_at, month_end, score10
-from ..schemas import BatchModulesIn, ModuleActivityIn, ModuleCoverageIn, ModuleRatingsIn
+from ..schemas import BatchModulesIn, ModuleActivityIn, ModuleCoverageIn, ModuleImportIn, ModuleProgressIn, ModuleRatingsIn
 from ..clock import now_ist
 from ..catalog import batch_modules, batch_subjects, module_teachers, module_teachers_for_new_subjects, modules_of_batches, sees_all_modules
-from .common import ApiError, Ctx, DbRouter, Depends, _int, require, signed_in
+from .common import ApiError, Ctx, DbRouter, Depends, RawResponse, _int, require, signed_in
 
 router = DbRouter(tags=["module evaluation"])
 
@@ -392,6 +392,102 @@ def set_batch_modules(bid: int, body: BatchModulesIn, ctx: Ctx = Depends(signed_
     return {"ok": True, "modules": batch_modules(c, b)}
 
 
+@router.get("/api/batches/{bid:int}/modules/template")
+def batch_modules_template(bid: int, ctx: Ctx = Depends(signed_in)):
+    """An Excel file of the batch's modules (Module, Faculty, Hours) to edit and upload, with help and the staff list."""
+    b = _batch(ctx.conn, bid)
+    require(can_manage_modules(ctx.conn, ctx.user, b), "Only the batch's mentor or a head can import its modules.")
+    safe = re.sub(r"[^A-Za-z0-9]+", "-", b["name"]).strip("-").lower() or "batch"
+    return RawResponse(module_import.template_xlsx(ctx.conn, b), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       {"Content-Disposition": f'attachment; filename="modules-{safe}.xlsx"'})
+
+
+@router.post("/api/batches/{bid:int}/modules/import")
+def import_batch_modules(bid: int, body: ModuleImportIn, ctx: Ctx = Depends(signed_in)):
+    """Check a modules file and show what it would set; with commit, make it the batch's module list."""
+    c = ctx.conn
+    b = _batch(c, bid)
+    require(can_manage_modules(c, ctx.user, b), "Only the batch's mentor or a head can import its modules.")
+    try:
+        items = module_import.read_rows(body.filename, body.data)
+    except timetable_import.FileProblem as e:
+        raise ApiError(400, str(e))
+    if not items:
+        raise ApiError(400, "The file has no modules under the heading row.")
+    lines, removed = module_import.check(c, b, items)
+    count = {k: sum(1 for x in lines if x["status"] == k) for k in ("ok", "error")}
+    saved = 0
+    if body.commit:
+        if not count["ok"]:
+            raise ApiError(400, "No module in the file can be imported.")
+        saved = module_import.apply(c, b, lines)
+        c.commit()
+        bump_version()
+    return {"rows": lines, "count": count, "removed": removed, "saved": saved}
+
+
+def _ensure_own_list(c, b):
+    """Give a batch that shows its department's syllabus a module list of its own (same modules, same order), so a
+    module's hours can be stored on it."""
+    if not row(c, "SELECT 1 x FROM batch_subjects WHERE batch_id = ?", (b["id"],)):
+        for i, n in enumerate(batch_modules(c, b), 1):
+            c.execute("INSERT INTO batch_subjects(batch_id, subject, position) VALUES (?,?,?)", (b["id"], n, i))
+
+
+def can_complete(c, u, b, subject):
+    """The batch's mentor or a head, or a faculty member teaching the module in the batch."""
+    return can_manage_modules(c, u, b) or any(t["id"] == u["id"] for t in module_teachers(c, b, subject))
+
+
+@router.put("/api/batches/{bid:int}/modules/progress")
+def set_module_progress(bid: int, body: ModuleProgressIn, ctx: Ctx = Depends(signed_in)):
+    """A module's progress in a batch: the mentor sets the planned hours and the hours taken so far; the module's
+    faculty or the mentor marks it complete (or not)."""
+    c, u = ctx.conn, ctx.user
+    b = _batch(c, bid)
+    if bid not in _visible_bids(c, u):
+        raise ApiError(404, "Batch not found.")
+    sent = body.model_fields_set
+    name = next((n for n in batch_modules(c, b) if n.lower() == (body.subject or "").strip().lower()), None)
+    if not name:
+        raise ApiError(400, "Pick one of this batch's modules.")
+    if {"planned_hours", "hours_taken"} & sent:
+        require(can_manage_modules(c, u, b), "Only the batch's mentor or a head can enter the hours.")
+    if "complete" in sent:
+        require(can_complete(c, u, b, name), "Only the module's faculty or the batch's mentor can mark it complete.")
+    if not ({"planned_hours", "hours_taken", "complete"} & sent):
+        raise ApiError(400, "Nothing to change.")
+    _ensure_own_list(c, b)
+    if not row(c, "SELECT 1 x FROM batch_subjects WHERE batch_id = ? AND subject = ?", (bid, name)):
+        last = row(c, "SELECT MAX(position) p FROM batch_subjects WHERE batch_id = ?", (bid,))
+        c.execute("INSERT INTO batch_subjects(batch_id, subject, position) VALUES (?,?,?)", (bid, name, (last["p"] or 0) + 1))
+    for col in ("planned_hours", "hours_taken"):
+        if col in sent:
+            try:
+                v = module_import.parse_hours(getattr(body, col))
+            except ValueError as e:
+                raise ApiError(400, str(e))
+            c.execute(f"UPDATE batch_subjects SET {col} = ? WHERE batch_id = ? AND subject = ?", (v, bid, name))
+    if "complete" in sent:
+        if body.complete:
+            c.execute("""UPDATE batch_subjects SET completed_at = ?, completed_by = ? WHERE batch_id = ? AND subject = ?
+                         AND completed_at IS NULL""", (_now(), u["id"], bid, name))
+        else:
+            c.execute("UPDATE batch_subjects SET completed_at = NULL, completed_by = NULL WHERE batch_id = ? AND subject = ?",
+                      (bid, name))
+    c.commit()
+    bump_version()
+    return {"ok": True, **progress_of(c, bid).get(name.lower(), {})}
+
+
+def progress_of(c, bid):
+    """{module (lower case): its planned hours, hours taken and completion} for a batch."""
+    return {r["subject"].lower(): {"planned_hours": r["planned_hours"], "hours_taken": r["hours_taken"],
+                                   "completed_at": r["completed_at"], "completed_by_name": r["completed_by_name"]}
+            for r in rows(c, """SELECT bs.subject, bs.planned_hours, bs.hours_taken, bs.completed_at, u.name completed_by_name
+                                FROM batch_subjects bs LEFT JOIN users u ON u.id = bs.completed_by WHERE bs.batch_id = ?""", (bid,))}
+
+
 @router.get("/api/module-catalog")
 def module_catalog(ctx: Ctx = Depends(signed_in)):
     """Every module of each batch, in the batch's own order, with its assigned faculty, whether it was covered in the
@@ -419,9 +515,11 @@ def module_catalog(ctx: Ctx = Depends(signed_in)):
                             WHERE fb.batch_id = ? AND u.active = 1 ORDER BY u.name""", (bid,)):
             teachers.setdefault(r["subject"].strip().lower(), []).append({"id": r["id"], "name": r["name"]})
         names = batch_modules(c, b)
-        names += sorted({e["subject"] for k, e in evals.items() if k not in {n.lower() for n in names}}, key=str.lower)
+        listed = {n.lower() for n in names}
+        names += sorted({e["subject"] for k, e in evals.items() if k not in listed}, key=str.lower)
         all_ = sees_all_modules(c, u, b)
         manage = can_manage_modules(c, u, b)
+        prog = progress_of(c, bid)
         mods = []
         for i, name in enumerate(names, 1):
             key = name.lower()
@@ -436,6 +534,9 @@ def module_catalog(ctx: Ctx = Depends(signed_in)):
                     "students": len(students), "avg_pct": ev["avg_pct"] if ev else None, "due": month_end(month),
                     "can_rate": ev["can_rate"] if ev else False, "activity_on": ev["activity_on"] if ev else False}
             item["mine"] = any(f["id"] == u["id"] for f in fac + taught + mgr)
+            item.update(prog.get(key) or {"planned_hours": None, "hours_taken": None, "completed_at": None, "completed_by_name": None})
+            item["listed"] = key in listed  # False: off the batch's list, shown for this month's classes
+            item["can_complete"] = item["listed"] and (manage or any(f["id"] == u["id"] for f in (fac or mgr)))
             if (mine or not all_) and not item["mine"]:
                 continue
             mods.append(item)

@@ -238,6 +238,19 @@ class ModuleCoverageIn(Body):
     covered: bool = True
 
 
+class ModuleImportIn(Body):
+    filename: Text = None
+    data: Any = None  # the file, base64
+    commit: Any = None  # false: check and preview only; true: replace the batch's modules
+
+
+class ModuleProgressIn(Body):
+    subject: Text = None
+    planned_hours: Any = None  # sent = set (empty clears it); not sent = unchanged
+    hours_taken: Any = None
+    complete: Any = None  # true / false marks the module complete or not; not sent = unchanged
+
+
 class BatchModulesIn(Body):
     modules: List[Any] = []  # the batch's module names, in order
 
