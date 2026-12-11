@@ -277,11 +277,13 @@ class GroupAutoIn(Body):
 class ModuleIn(Body):
     name: Text = None
     faculty_ids: Any = None  # who manages the module
+    days: Any = None  # how many days it takes (empty: not set)
 
 
 class ModuleUpdateIn(Body):
     name: Text = None
     faculty_ids: Any = None
+    days: Any = None
 
 
 class ModuleOrderIn(Body):

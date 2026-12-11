@@ -149,6 +149,7 @@ CREATE TABLE IF NOT EXISTS department_modules (
     id BIGSERIAL PRIMARY KEY, department_id BIGINT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
     name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (__NOW__));
+ALTER TABLE department_modules ADD COLUMN IF NOT EXISTS days DOUBLE PRECISION;
 CREATE INDEX IF NOT EXISTS ix_modules_dept ON department_modules(department_id, position);
 CREATE TABLE IF NOT EXISTS module_faculty (
     module_id BIGINT NOT NULL REFERENCES department_modules(id) ON DELETE CASCADE,

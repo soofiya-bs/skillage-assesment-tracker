@@ -1719,6 +1719,25 @@ class ApiTest(unittest.TestCase):
             s, r = call("POST", "/api/events", dict(ev, start_at="2099-07-01T10:00", end_at="2099-07-01T11:00", repeat=bad), self.head)
             self.assertEqual(s, 400, (bad, r))
 
+    def test_department_module_days(self):
+        s, meta = call("GET", "/api/meta", token=self.head)
+        d = meta["departments"][0]["id"]
+        s, r = call("POST", f"/api/departments/{d}/modules", {"name": "Days Test Module", "days": "18"}, self.head)
+        self.assertEqual(s, 200, r)
+        mid = r["id"]
+        mods = call("GET", f"/api/departments/{d}/modules", token=self.head)[1]["modules"]
+        self.assertEqual(next(m["days"] for m in mods if m["id"] == mid), 18)
+        # the list of every module (for suggestions) has the days too
+        self.assertEqual(next(m["days"] for m in call("GET", "/api/modules", token=self.head)[1] if m["id"] == mid), 18)
+        self.assertEqual(call("PUT", f"/api/modules/{mid}", {"days": "1.5"}, self.head)[0], 200)
+        self.assertEqual(next(m["days"] for m in call("GET", f"/api/departments/{d}/modules", token=self.head)[1]["modules"] if m["id"] == mid), 1.5)
+        for bad in ("lots", "0", "1.3", "400"):
+            self.assertEqual(call("PUT", f"/api/modules/{mid}", {"days": bad}, self.head)[0], 400, bad)
+        self.assertEqual(call("PUT", f"/api/modules/{mid}", {"days": ""}, self.head)[0], 200)
+        self.assertIsNone(next(m["days"] for m in call("GET", f"/api/departments/{d}/modules", token=self.head)[1]["modules"] if m["id"] == mid))
+        self.assertEqual(call("GET", "/api/modules", token=self.faculty)[0], 403)
+        call("DELETE", f"/api/modules/{mid}", token=self.head)
+
     def test_modules_filter_by_department(self):
         s, meta = call("GET", "/api/meta", token=self.head)
         dept_of = {b["id"]: b["department_id"] for b in meta["batches"]}

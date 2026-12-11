@@ -535,6 +535,7 @@ th.crit-h { min-width: 90px; max-width: 140px; white-space: normal; line-height:
 td.mod-n { white-space: nowrap; color: var(--muted); font-weight: 600; width: 1%; }
 .mod-add { gap: 8px; margin-top: 14px; }
 .mod-add input { max-width: 420px; }
+.mod-add .suggest { max-width: 420px; }
 .tag.mod-tag { background: var(--teal-soft); color: var(--teal-2); }
 ol.mod-list { margin: 0 0 6px 18px; padding: 0; columns: 2; column-gap: 24px; font-size: 13px; }
 @media (max-width: 560px) { ol.mod-list { columns: 1; } }
@@ -685,3 +686,11 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .mod-progress { min-width: 150px; }
 .mod-progress .bar { margin-top: 4px; max-width: 140px; }
 .mod-actions { gap: 4px; margin-top: 6px; flex-wrap: wrap; }
+/* module name suggestions */
+.suggest { position: relative; flex: 1; min-width: 200px; }
+.suggest > input { width: 100%; }
+.suggest-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;
+  background: var(--panel, #fff); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(15, 30, 50, .14); max-height: 300px; overflow: auto; }
+.suggest-list li { display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 7px; cursor: pointer; }
+.suggest-list li.on { background: var(--teal-soft, #e6f6f1); }
+.days-in { width: 80px; flex: none; }

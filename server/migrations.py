@@ -80,12 +80,21 @@ def _module_progress(conn, pg):
             conn.execute(f"ALTER TABLE batch_subjects ADD COLUMN {col} {typ}")
 
 
+def _module_days(conn, pg):
+    """How many days each department module takes."""
+    if pg:
+        conn.execute("ALTER TABLE department_modules ADD COLUMN IF NOT EXISTS days DOUBLE PRECISION")
+    elif "days" not in {r[1] for r in conn.execute("PRAGMA table_info(department_modules)").fetchall()}:
+        conn.execute("ALTER TABLE department_modules ADD COLUMN days REAL")
+
+
 # (version, description, step(conn, pg)) - append only; never edit or renumber a released step
 MIGRATIONS = [
     (1, "Baseline schema (tables, change triggers, reporting view) as of 2026-12-08", _baseline),
     (2, "Keep only a hash of each session token", _hash_session_tokens),
     (3, "Enrollment history: the batches a student was in before", _enrollment_history),
     (4, "Module progress: planned hours, hours taken, completed", _module_progress),
+    (5, "Department modules: days", _module_days),
 ]
 LATEST = MIGRATIONS[-1][0]
 

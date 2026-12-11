@@ -231,7 +231,8 @@ CREATE INDEX IF NOT EXISTS ix_sugg_msg ON suggestion_messages(suggestion_id);
 CREATE TABLE IF NOT EXISTS department_modules (
     id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
     name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    days REAL);                   -- how many days the module takes (the syllabus plan)
 CREATE INDEX IF NOT EXISTS ix_modules_dept ON department_modules(department_id, position);
 CREATE TABLE IF NOT EXISTS module_faculty (
     module_id INTEGER NOT NULL REFERENCES department_modules(id) ON DELETE CASCADE,

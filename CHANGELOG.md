@@ -6,6 +6,13 @@ can be rolled back without losing data.
 
 ## Unreleased
 
+### Department modules: days, and suggestions as you type
+- Each department module has its length in **days**, shown on the Modules page and set when adding or editing one
+  (**Rename** is now **Edit**: name and days).
+- Typing a new module's name lists matching modules from every department as soon as the first letter is typed
+  (names starting with it first), with their days; picking one fills in the name and days.
+- Database migration 5 adds the days to department modules (additive).
+
 ### Modules: filter by department
 - Tasks & Evaluation → Modules has a **Department** choice (when there is more than one): both views show only that
   department's batches, and the batch list narrows to them.

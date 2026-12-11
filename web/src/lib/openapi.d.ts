@@ -1098,7 +1098,8 @@ export interface paths {
         };
         /**
          * All Modules
-         * @description Every department's modules (for choosing someone's modules); admin, academic head and department heads.
+         * @description Every department's modules (for choosing someone's modules, and suggestions when adding one); admin,
+         *     academic head and department heads.
          */
         get: operations["all_modules_api_modules_get"];
         put?: never;
@@ -1954,6 +1955,8 @@ export interface components {
         };
         /** ModuleIn */
         ModuleIn: {
+            /** Days */
+            days?: unknown;
             /** Faculty Ids */
             faculty_ids?: unknown;
             /** Name */
@@ -2002,6 +2005,8 @@ export interface components {
         };
         /** ModuleUpdateIn */
         ModuleUpdateIn: {
+            /** Days */
+            days?: unknown;
             /** Faculty Ids */
             faculty_ids?: unknown;
             /** Name */

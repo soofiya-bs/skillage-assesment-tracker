@@ -93,14 +93,28 @@ def _taken(c, dept_id, name, not_id=None):
                (dept_id, name, not_id or -1))
 
 
-def add_module(c, dept_id, name, faculty=()):
+def parse_days(v):
+    """A module's length in days: a number from 0.5 to 365 (half days allowed), or None when empty."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    try:
+        d = float(str(v).strip().lower().removesuffix("days").removesuffix("day").strip())
+    except ValueError:
+        raise ApiError(400, "Days must be a number, e.g. 3 or 1.5.")
+    if not 0.5 <= d <= 365 or (d * 2) != int(d * 2):
+        raise ApiError(400, "Days must be between 0.5 and 365, in half days.")
+    return d
+
+
+def add_module(c, dept_id, name, faculty=(), days=None):
     name = _clean_name(name)
     if _taken(c, dept_id, name):
         raise ApiError(400, f"{name} is already a module of this department.")
     if row(c, "SELECT COUNT(*) n FROM department_modules WHERE department_id = ?", (dept_id,))["n"] >= MAX_MODULES:
         raise ApiError(400, f"A department can have at most {MAX_MODULES} modules.")
     pos = row(c, "SELECT COALESCE(MAX(position), 0) + 1 n FROM department_modules WHERE department_id = ?", (dept_id,))["n"]
-    mid = c.execute("INSERT INTO department_modules(department_id, name, position) VALUES (?,?,?)", (dept_id, name, pos)).lastrowid
+    mid = c.execute("INSERT INTO department_modules(department_id, name, position, days) VALUES (?,?,?,?)",
+                    (dept_id, name, pos, days)).lastrowid
     for bid in _dept_batch_ids(c, dept_id):  # a new module goes on every batch of the department
         _batch_subject(c, bid, name)
     _set_faculty(c, mid, list(faculty))
@@ -131,7 +145,7 @@ def _module(ctx, mid):
 @router.get("/api/departments/{did:int}/modules")
 def list_modules(did: int, ctx: Ctx = Depends(signed_in)):
     d = _dept(ctx, did)
-    mods = rows(ctx.conn, "SELECT id, name, position FROM department_modules WHERE department_id = ? ORDER BY position, id", (did,))
+    mods = rows(ctx.conn, "SELECT id, name, position, days FROM department_modules WHERE department_id = ? ORDER BY position, id", (did,))
     heads = rows(ctx.conn, "SELECT name FROM users WHERE role = 'dept_head' AND department_id = ? AND active = 1 ORDER BY name", (did,))
     return {"department": d, "heads": [h["name"] for h in heads], "can_manage": can_manage(ctx.user, did),
             "modules": _with_faculty(ctx.conn, mods)}
@@ -141,7 +155,7 @@ def list_modules(did: int, ctx: Ctx = Depends(signed_in)):
 def create_module(did: int, b: ModuleIn, ctx: Ctx = Depends(signed_in)):
     _dept(ctx, did)
     require(can_manage(ctx.user, did), "Only the department head (or the admin / academic head) can add modules.")
-    mid = add_module(ctx.conn, did, b.name, _faculty_ids(ctx.conn, b.faculty_ids))
+    mid = add_module(ctx.conn, did, b.name, _faculty_ids(ctx.conn, b.faculty_ids), parse_days(b.days))
     ctx.conn.commit()
     bump_version()
     return {"id": mid}
@@ -173,6 +187,8 @@ def update_module(mid: int, b: ModuleUpdateIn, ctx: Ctx = Depends(signed_in)):
                 ctx.conn.execute(f"UPDATE {t} SET subject = ? WHERE batch_id = ? AND LOWER(subject) = LOWER(?)", (name, bid, m["name"]))
     if given(b, "faculty_ids"):
         _set_faculty(ctx.conn, mid, _faculty_ids(ctx.conn, b.faculty_ids))
+    if given(b, "days"):
+        ctx.conn.execute("UPDATE department_modules SET days = ? WHERE id = ?", (parse_days(b.days), mid))
     ctx.conn.commit()
     bump_version()
     return {"ok": True}
@@ -189,9 +205,10 @@ def delete_module(mid: int, ctx: Ctx = Depends(signed_in)):
 
 @router.get("/api/modules")
 def all_modules(ctx: Ctx = Depends(signed_in)):
-    """Every department's modules (for choosing someone's modules); admin, academic head and department heads."""
+    """Every department's modules (for choosing someone's modules, and suggestions when adding one); admin,
+    academic head and department heads."""
     require(ctx.user["role"] in auth.HEAD_ROLES | {"dept_head"}, "Only heads can see every department's modules.")
-    mods = rows(ctx.conn, """SELECT dm.id, dm.name, dm.position, dm.department_id, d.name department_name
+    mods = rows(ctx.conn, """SELECT dm.id, dm.name, dm.position, dm.days, dm.department_id, d.name department_name
                              FROM department_modules dm JOIN departments d ON d.id = dm.department_id
                              ORDER BY d.name, dm.position, dm.id""")
     n = {}
