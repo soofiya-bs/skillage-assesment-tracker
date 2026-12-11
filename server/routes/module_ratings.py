@@ -488,15 +488,22 @@ def progress_of(c, bid):
                                 FROM batch_subjects bs LEFT JOIN users u ON u.id = bs.completed_by WHERE bs.batch_id = ?""", (bid,))}
 
 
+def _in_department(c, bids, dept_id):
+    """The batches among these that belong to a department (all of them when no department is chosen)."""
+    if not dept_id:
+        return bids
+    return bids & {r["id"] for r in rows(c, "SELECT id FROM batches WHERE department_id = ?", (dept_id,))}
+
+
 @router.get("/api/module-catalog")
 def module_catalog(ctx: Ctx = Depends(signed_in)):
     """Every module of each batch, in the batch's own order, with its assigned faculty, whether it was covered in the
     month (classes on the timetable, or marked by the mentor) and how its evaluation stands.
-    ?batch_id= &month=YYYY-MM (default this month) &mine=1. Faculty see only their own modules."""
+    ?department_id= &batch_id= &month=YYYY-MM (default this month) &mine=1. Faculty see only their own modules."""
     c, u = ctx.conn, ctx.user
     if u["role"] not in auth.REPORT_ROLES:
         return []
-    bids = _visible_bids(c, u)
+    bids = _in_department(c, _visible_bids(c, u), _int(ctx.q("department_id")))
     want = _int(ctx.q("batch_id"))
     if want:
         bids &= {want}
@@ -550,11 +557,11 @@ def module_catalog(ctx: Ctx = Depends(signed_in)):
 @router.get("/api/module-evaluations")
 def list_module_evaluations(ctx: Ctx = Depends(signed_in)):
     """Module evaluations across the batches this person can see, for the Tasks & Evaluation page.
-    ?batch_id= &month=YYYY-MM (default: the last three months) &status=open|overdue|complete|todo &mine=1"""
+    ?department_id= &batch_id= &month=YYYY-MM (default: the last three months) &status=open|overdue|complete|todo &mine=1"""
     c, u = ctx.conn, ctx.user
     if u["role"] not in auth.REPORT_ROLES:
         return []
-    bids = _visible_bids(c, u)
+    bids = _in_department(c, _visible_bids(c, u), _int(ctx.q("department_id")))
     want = _int(ctx.q("batch_id"))
     if want:
         bids &= {want}

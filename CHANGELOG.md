@@ -6,6 +6,10 @@ can be rolled back without losing data.
 
 ## Unreleased
 
+### Modules: filter by department
+- Tasks & Evaluation → Modules has a **Department** choice (when there is more than one): both views show only that
+  department's batches, and the batch list narrows to them.
+
 ### Import a batch's modules; hours taken and complete
 - Mentors import a batch's modules from Excel or CSV (**Tasks & Evaluation → Modules → Import from Excel**): module,
   faculty and planned hours, one row per module in teaching order. The module sheet to download starts from the

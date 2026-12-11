@@ -1037,7 +1037,7 @@ export interface paths {
          * Module Catalog
          * @description Every module of each batch, in the batch's own order, with its assigned faculty, whether it was covered in the
          *     month (classes on the timetable, or marked by the mentor) and how its evaluation stands.
-         *     ?batch_id= &month=YYYY-MM (default this month) &mine=1. Faculty see only their own modules.
+         *     ?department_id= &batch_id= &month=YYYY-MM (default this month) &mine=1. Faculty see only their own modules.
          */
         get: operations["module_catalog_api_module_catalog_get"];
         put?: never;
@@ -1058,7 +1058,7 @@ export interface paths {
         /**
          * List Module Evaluations
          * @description Module evaluations across the batches this person can see, for the Tasks & Evaluation page.
-         *     ?batch_id= &month=YYYY-MM (default: the last three months) &status=open|overdue|complete|todo &mine=1
+         *     ?department_id= &batch_id= &month=YYYY-MM (default: the last three months) &status=open|overdue|complete|todo &mine=1
          */
         get: operations["list_module_evaluations_api_module_evaluations_get"];
         put?: never;

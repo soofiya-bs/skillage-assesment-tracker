@@ -11,11 +11,11 @@ import { BATCH_TYPES, cls, DAYS, daysOf, ROLE_LABEL, TIMING_LABEL } from "../lib
 import { Meta } from "../lib/types";
 
 // ------------------------------------------------------------------ option lists
-export function BatchOptions({ meta, all = false }: { meta: Meta; all?: boolean }) {
+export function BatchOptions({ meta, all = false, departmentId }: { meta: Meta; all?: boolean; departmentId?: number }) {
   return (
     <>
       {all && <option value="">All batches</option>}
-      {meta.batches.map((b) => (
+      {meta.batches.filter((b) => !departmentId || b.department_id === departmentId).map((b) => (
         <option key={b.id} value={b.id}>
           {b.name} ({b.mode})
         </option>

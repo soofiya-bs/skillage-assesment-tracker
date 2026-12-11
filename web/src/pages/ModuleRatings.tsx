@@ -550,7 +550,7 @@ function ModuleCatalog() {
   const [qs] = useSearchParams();
   const { open } = useModal();
   const params = new URLSearchParams();
-  ["batch_id", "month", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
+  ["department_id", "batch_id", "month", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
   const q = useQuery({ queryKey: ["module-catalog", params.toString()], queryFn: () => api<CatBatch[]>("/api/module-catalog?" + params) });
   const names = (l: { name: string }[]) => l.map((f) => f.name).join(", ");
   return (
@@ -678,7 +678,7 @@ export function ModuleEvaluationsPanel() {
   const [qs, setQs] = useSearchParams();
   const view = qs.get("view") === "evaluations" ? "evaluations" : "all";
   const params = new URLSearchParams();
-  ["batch_id", "month", "status", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
+  ["department_id", "batch_id", "month", "status", "mine"].forEach((k) => qs.get(k) && params.set(k, qs.get(k)!));
   const q = useQuery({
     queryKey: ["module-evaluations", params.toString()],
     queryFn: () => api<EvalItem[]>("/api/module-evaluations?" + params),
@@ -692,6 +692,17 @@ export function ModuleEvaluationsPanel() {
   };
   const list = q.data || [];
   const overdue = list.filter((t) => t.status === "overdue").length;
+  // the departments of the batches this person sees (the choice shows when there is more than one)
+  const depts = meta.departments.filter((d) => meta.batches.some((b) => b.department_id === d.id));
+  const dept = Number(qs.get("department_id")) || undefined;
+  const pickDept = (v: string) => {
+    const n = new URLSearchParams(qs);
+    if (v) n.set("department_id", v);
+    else n.delete("department_id");
+    const b = meta.batches.find((x) => String(x.id) === qs.get("batch_id"));
+    if (v && b && String(b.department_id) !== v) n.delete("batch_id"); // that batch is in another department
+    setQs(n, { replace: true });
+  };
   return (
     <>
       <div className="seg mb sub-seg" role="tablist" aria-label="Modules view">
@@ -704,8 +715,18 @@ export function ModuleEvaluationsPanel() {
       </div>
       <div className="card mb">
         <div className="filters">
+          {depts.length > 1 && (
+            <select aria-label="Department" value={qs.get("department_id") || ""} onChange={(e) => pickDept(e.target.value)}>
+              <option value="">All departments</option>
+              {depts.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          )}
           <select aria-label="Batch" value={qs.get("batch_id") || ""} onChange={(e) => apply("batch_id", e.target.value)}>
-            <BatchOptions meta={meta} all />
+            <BatchOptions meta={meta} all departmentId={dept} />
           </select>
           <select aria-label="Month" value={qs.get("month") || ""} onChange={(e) => apply("month", e.target.value)}>
             <option value="">{view === "all" ? "This month" : "Last 3 months"}</option>

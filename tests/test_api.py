@@ -1719,6 +1719,21 @@ class ApiTest(unittest.TestCase):
             s, r = call("POST", "/api/events", dict(ev, start_at="2099-07-01T10:00", end_at="2099-07-01T11:00", repeat=bad), self.head)
             self.assertEqual(s, 400, (bad, r))
 
+    def test_modules_filter_by_department(self):
+        s, meta = call("GET", "/api/meta", token=self.head)
+        dept_of = {b["id"]: b["department_id"] for b in meta["batches"]}
+        everyone = call("GET", "/api/module-catalog", token=self.head)[1]
+        self.assertGreater(len({dept_of[b["batch_id"]] for b in everyone}), 1)
+        for d in meta["departments"]:
+            got = call("GET", f"/api/module-catalog?department_id={d['id']}", token=self.head)[1]
+            self.assertEqual({b["batch_id"] for b in got}, {b["batch_id"] for b in everyone if dept_of[b["batch_id"]] == d["id"]})
+            ev = call("GET", f"/api/module-evaluations?department_id={d['id']}", token=self.head)[1]
+            self.assertTrue(all(dept_of[e["batch_id"]] == d["id"] for e in ev))
+        # a batch from another department gives nothing
+        b = everyone[0]["batch_id"]
+        other = next(d["id"] for d in meta["departments"] if d["id"] != dept_of[b])
+        self.assertEqual(call("GET", f"/api/module-catalog?department_id={other}&batch_id={b}", token=self.head)[1], [])
+
     def test_mentor_imports_modules_and_tracks_hours(self):
         import base64
         import io
