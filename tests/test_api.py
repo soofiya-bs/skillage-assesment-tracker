@@ -1169,6 +1169,27 @@ class ApiTest(unittest.TestCase):
         self.assertAlmostEqual(d["composite"], sum(parts) / len(parts), delta=0.15)  # equal weights by default
         self.assertEqual(float(meta["settings"]["w_attendance"]), 0.5)
 
+    def test_team_ranking(self):
+        me = call("GET", "/api/me", token=self.mentor)[1]
+        meta = call("GET", "/api/meta", token=self.head)[1]
+        bid = next(b["id"] for b in meta["batches"] if b.get("mentor_id") == me["id"])
+        r = call("GET", f"/api/batches/{bid}/groups", token=self.mentor)[1]
+        if not r["groups"]:
+            self.assertEqual(call("POST", f"/api/batches/{bid}/groups/auto", {"count": 3}, token=self.mentor)[0], 200)
+            r = call("GET", f"/api/batches/{bid}/groups", token=self.mentor)[1]
+        rank = r["ranking"]
+        self.assertEqual(sorted(g["id"] for g in rank), sorted(g["id"] for g in r["groups"]))
+        scored = [g for g in rank if g["score"] is not None]
+        self.assertTrue(scored)
+        self.assertEqual([g["position"] for g in scored], list(range(1, len(scored) + 1)))
+        self.assertEqual([g["score"] for g in scored], sorted((g["score"] for g in scored), reverse=True))
+        # a team's score is its scored members' average overall score
+        top = r["groups"][[g["id"] for g in r["groups"]].index(scored[0]["id"])]
+        comps = [call("GET", f"/api/students/{m['id']}", token=self.mentor)[1]["composite"] for m in top["members"]]
+        comps = [x for x in comps if x is not None]
+        self.assertAlmostEqual(scored[0]["score"], sum(comps) / len(comps), delta=0.11)
+        self.assertEqual(scored[0]["best"]["id"] in [m["id"] for m in top["members"]], True)
+
     def test_activity_shows_module_giver_and_evaluator(self):
         me = call("GET", "/api/me", token=self.mentor)[1]
         meta = call("GET", "/api/meta", token=self.head)[1]

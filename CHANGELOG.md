@@ -6,6 +6,13 @@ can be rolled back without losing data.
 
 ## 2026-12-19
 
+### 12:29 · Team ranking
+- A batch's groups (teams) are ranked by their members' average overall score (Modules, Activity hour and
+  Attendance); ties go to the better mark in group-wise activities. Each team shows its leader, its group-activity
+  average and its best member.
+- Shown on the batch's **Groups** page and in **Best students → By team**, where students see their own batch's
+  teams with theirs highlighted.
+
 ### 12:14 · Change who evaluated an activity
 - **Edit** on an activity's page now also has **Evaluated by** (the batch's mentor or a head): every mark of the
   activity is then recorded as entered by that person. When several people entered marks, it is left as is unless

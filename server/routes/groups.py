@@ -9,7 +9,7 @@ import random
 from .. import auth
 from ..db import bump_version, row, rows
 from ..schemas import GroupAutoIn, GroupIn, given
-from ..batch_groups import batch_groups, group_of
+from ..batch_groups import batch_groups, group_of, group_ranking
 from .common import ApiError, Ctx, DbRouter, Depends, _int, require, signed_in
 
 router = DbRouter(tags=["groups"])
@@ -89,7 +89,8 @@ def list_groups(bid: int, ctx: Ctx = Depends(signed_in)):
     groups = batch_groups(c, bid)
     grouped = {m["id"] for g in groups for m in g["members"]}
     out = {"batch": {"id": b["id"], "name": b["name"]}, "groups": groups,
-           "can_manage": ctx.user["role"] != "student" and can_manage(ctx.user, b)}
+           "can_manage": ctx.user["role"] != "student" and can_manage(ctx.user, b),
+           "ranking": group_ranking(c, bid)}
     if ctx.user["role"] == "student":
         out["my_group_id"] = next((g["id"] for g in groups if ctx.user["id"] in [m["id"] for m in g["members"]]), None)
     else:

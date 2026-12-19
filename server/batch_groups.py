@@ -22,3 +22,33 @@ def batch_groups(c, bid):
 def group_of(c, bid, student_id):
     """The group a student is in within this batch (with its members), or None."""
     return next((g for g in batch_groups(c, bid) if any(m["id"] == student_id for m in g["members"])), None)
+
+
+def group_ranking(c, bid):
+    """The batch's teams (groups) ranked by their members' average overall score, best first. Each also has its
+    average mark in group-wise activities (%), how many members are scored, and its best member."""
+    from .scoring import compute_all  # (scoring imports nothing from here; kept local to avoid a cycle later)
+    scores = compute_all(c)
+    graded = rows(c, """SELECT t.id task_id, t.max_score, s.student_id, s.score FROM tasks t
+                        JOIN submissions s ON s.task_id = t.id
+                        WHERE t.batch_id = ? AND t.group_wise = 1 AND s.score IS NOT NULL""", (bid,))
+    out = []
+    for g in batch_groups(c, bid):
+        ids = {m["id"] for m in g["members"]}
+        mine = [scores[i] for i in ids if i in scores and scores[i].get("composite") is not None]
+        per_task = {}
+        for r in graded:
+            if r["student_id"] in ids and r["max_score"]:
+                per_task.setdefault(r["task_id"], []).append(100 * r["score"] / r["max_score"])
+        acts = [sum(v) / len(v) for v in per_task.values()]
+        best = max(mine, key=lambda s: s["composite"], default=None)
+        out.append({"id": g["id"], "name": g["name"], "leader_name": g["leader_name"], "members": len(ids),
+                    "scored": len(mine),
+                    "score": round(sum(s["composite"] for s in mine) / len(mine), 1) if mine else None,
+                    "group_activity_pct": round(sum(acts) / len(acts), 1) if acts else None,
+                    "group_activities": len(acts),
+                    "best": {"id": best["id"], "name": best["name"], "score": round(best["composite"], 1)} if best else None})
+    out.sort(key=lambda g: (g["score"] is None, -(g["score"] or 0), -(g["group_activity_pct"] or 0), g["name"].lower()))
+    for i, g in enumerate(out, 1):
+        g["position"] = i if g["score"] is not None else None
+    return out

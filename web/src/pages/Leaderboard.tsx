@@ -6,6 +6,7 @@ import { Champ, LbTable } from "../components/widgets";
 import { api } from "../lib/api";
 import { cls, num } from "../lib/format";
 import { BatchOptions } from "./manageModals";
+import { TeamRanking } from "./Groups";
 
 export function Leaderboard() {
   const { meta, institute } = useSession();
@@ -16,8 +17,15 @@ export function Leaderboard() {
   const p = new URLSearchParams({ scope, limit: "50" });
   if (id) p.set("id", id);
   if (mode) p.set("mode", mode);
+  const team = scope === "team";
   const needsId = scope !== "skillage" && !id;
-  const lq = useQuery({ queryKey: ["leaderboard", p.toString()], queryFn: () => api<any[]>("/api/leaderboard?" + p), enabled: !needsId, placeholderData: (prev) => prev });
+  const lq = useQuery({
+    queryKey: ["leaderboard", p.toString()],
+    queryFn: () => (team ? api<any>(`/api/batches/${id}/groups`).then((r) => r.ranking) : api<any[]>("/api/leaderboard?" + p)),
+    enabled: !needsId,
+    placeholderData: (prev) => prev,
+  });
+  const tq = useQuery({ queryKey: ["groups", id], queryFn: () => api<any>(`/api/batches/${id}/groups`), enabled: team && !!id });
   const bq = useQuery({ queryKey: ["best"], queryFn: () => api("/api/best") });
   const go = (o: Record<string, string>) => {
     const n = new URLSearchParams({ scope, ...(id ? { id } : {}), ...(mode ? { mode } : {}), ...o });
@@ -45,6 +53,7 @@ export function Leaderboard() {
               ["skillage", `Whole ${institute}`],
               ["department", "By department"],
               ["batch", "By batch"],
+              ["team", "By team"],
             ].map(([k, l]) => (
               <Link key={k} to={`/leaderboard?scope=${k}`} className={cls(scope === k && "active")}>
                 {l}
@@ -67,7 +76,7 @@ export function Leaderboard() {
                   )}
                 </select>
               )}
-              {scope !== "batch" && (
+              {scope !== "batch" && !team && (
                 <div className="seg">
                   {[
                     ["", "All"],
@@ -81,12 +90,20 @@ export function Leaderboard() {
                 </div>
               )}
               <span className="spacer" />
-              <span className="small muted">
+              <span className="small muted" hidden={team}>
                 Eligible: ≥ {num(meta.settings.min_closed_tasks, 0)} evaluated activities and ≥ {num(meta.settings.min_completion * 100, 0)}% completion
               </span>
             </div>
           </div>
-          <div className="card">{needsId ? <EmptyState msg={"Choose a " + scope + " above to see its ranking."} ic="trophy" /> : <LbTable list={list} showDept={scope !== "batch"} />}</div>
+          <div className="card">
+            {needsId ? (
+              <EmptyState msg={team ? "Choose a batch above to see how its teams rank." : "Choose a " + scope + " above to see its ranking."} ic="trophy" />
+            ) : team ? (
+              <TeamRanking list={list} mine={tq.data?.my_group_id} links={!!tq.data?.ungrouped} />
+            ) : (
+              <LbTable list={list} showDept={scope !== "batch"} />
+            )}
+          </div>
         </>
       )}
     </Loaded>

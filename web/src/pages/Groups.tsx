@@ -187,6 +187,17 @@ export function GroupsPage() {
                 </form>
               </div>
             )}
+            {groups.length > 0 && (
+              <div className="card mb">
+                <div className="card-h">
+                  <h2>
+                    <Icon n="trophy" />
+                    Team ranking
+                  </h2>
+                </div>
+                <TeamRanking list={r.ranking || []} mine={r.my_group_id} links={!!r.ungrouped} />
+              </div>
+            )}
             {groups.length ? (
               <div className="grid g3 mb group-grid">
                 {groups.map((g) => (
@@ -260,6 +271,75 @@ export function GroupsPage() {
         );
       }}
     </Loaded>
+  );
+}
+
+export type TeamRank = {
+  id: number;
+  name: string;
+  leader_name: string | null;
+  members: number;
+  scored: number;
+  score: number | null;
+  group_activity_pct: number | null;
+  group_activities: number;
+  position: number | null;
+  best: { id: number; name: string; score: number } | null;
+};
+
+/** A batch's teams ranked by their members' average overall score (Groups page and Best students → By team). */
+export function TeamRanking({ list, mine, links }: { list: TeamRank[]; mine?: number | null; links?: boolean }) {
+  if (!list.length) return <EmptyState msg="This batch has no groups yet." ic="users" />;
+  return (
+    <>
+      <div className="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th className="num">#</th>
+              <th>Team</th>
+              <th>Leader</th>
+              <th className="num">Average score</th>
+              <th className="num">Group activities</th>
+              <th>Best member</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((g) => (
+              <tr key={g.id} className={g.id === mine ? "group-mine" : undefined}>
+                <td className="num">{g.position ? <b>{g.position === 1 ? "🏆 1" : g.position}</b> : "–"}</td>
+                <td>
+                  <b>{g.name}</b>
+                  {g.id === mine && <span className="badge b-evaluated" style={{ marginLeft: 6 }}>Your team</span>}
+                  <div className="small muted">
+                    {g.members} member{g.members === 1 ? "" : "s"}
+                    {g.scored < g.members ? ` · ${g.scored} scored` : ""}
+                  </div>
+                </td>
+                <td>{g.leader_name || <span className="muted">–</span>}</td>
+                <td className="num">{g.score !== null ? <b>{g.score.toFixed(1)}</b> : <span className="muted">no scores yet</span>}</td>
+                <td className="num">
+                  {g.group_activity_pct !== null ? `${g.group_activity_pct.toFixed(0)}%` : "–"}
+                  {g.group_activities > 0 && <div className="small muted">{g.group_activities} graded</div>}
+                </td>
+                <td>
+                  {g.best ? (
+                    <>
+                      {links ? <StudentLink id={g.best.id}>{g.best.name}</StudentLink> : g.best.name} <span className="small muted">{g.best.score.toFixed(1)}</span>
+                    </>
+                  ) : (
+                    "–"
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="small muted" style={{ marginTop: 8 }}>
+        Ranked by the average overall score of the team's members (Modules, Activity hour and Attendance); ties go to the better group-activity mark.
+      </div>
+    </>
   );
 }
 
