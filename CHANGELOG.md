@@ -4,20 +4,28 @@ Every release of the Skillage AI Assessment Tracker, newest first. Times are whe
 (India Standard Time). Each release keeps the database compatible with the one before it, so any release
 can be rolled back without losing data.
 
-## Unreleased
+## 2026-12-19
 
-### Department modules: days, and suggestions as you type
+### 10:53 · Mentors can upload module marks after the deadline
+- Once a month's module evaluation deadline has passed, the **batch's mentor** can enter or complete the marks
+  for any module of their batch (Tasks & Evaluation → Modules → Evaluate). They are marked late, as before.
+  Before the deadline it stays with the module's faculty (and the heads). Task marks were already open to the
+  mentor at any time.
+
+## 2026-12-11
+
+### 15:23 · Department modules: days, and suggestions as you type
 - Each department module has its length in **days**, shown on the Modules page and set when adding or editing one
   (**Rename** is now **Edit**: name and days).
 - Typing a new module's name lists matching modules from every department as soon as the first letter is typed
   (names starting with it first), with their days; picking one fills in the name and days.
 - Database migration 5 adds the days to department modules (additive).
 
-### Modules: filter by department
+### 14:56 · Modules: filter by department
 - Tasks & Evaluation → Modules has a **Department** choice (when there is more than one): both views show only that
   department's batches, and the batch list narrows to them.
 
-### Import a batch's modules; hours taken and complete
+### 14:41 · Import a batch's modules; hours taken and complete
 - Mentors import a batch's modules from Excel or CSV (**Tasks & Evaluation → Modules → Import from Excel**): module,
   faculty and planned hours, one row per module in teaching order. The module sheet to download starts from the
   batch's current list; a preview shows problems and the modules the file would remove before saving.
@@ -25,14 +33,16 @@ can be rolled back without losing data.
   the mentor marks it **complete** (and can reopen it).
 - Database migration 4 adds the planned hours, hours taken and completion to each batch's modules (additive).
 
-### Import a timetable from Excel
+## 2026-12-10
+
+### 11:04 · Import a timetable from Excel
 - **Import from Excel** on the Timetable page: download the template, fill one session per row (date, start, end,
   batch, type, title, module, host, mode, location), upload it as .xlsx or .csv, check the preview, then book.
 - The preview marks each row Ready, Clash or Problem with the reason; it also catches rows of the file that
   overlap each other. Problem rows are skipped, and clashes are booked only when ticked.
 - Excel dates and times, and text like 14-12-2026, 14 Dec 2026, 10:00 or 2 pm, are understood.
 
-### Refer & Earn: ₹2,000, then ₹3,000; no rewards for staff
+### 10:23 · Refer & Earn: ₹2,000, then ₹3,000; no rewards for staff
 - A student's **first friend** who enrols earns **₹2,000**; **every friend after that** earns **₹3,000**. The card,
   the My referrals page and each enrolled referral show the right amount. Both amounts are in **Settings**
   (replacing the single reward amount).

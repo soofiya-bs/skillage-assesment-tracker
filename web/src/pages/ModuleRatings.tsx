@@ -1044,7 +1044,11 @@ function EvalSheet({ d, mod }: { d: Data; mod: Mod }) {
         )}
         <span className="small muted">Total out of {max}.</span>
       </div>
-      {ro && <div className="rate-ro mb">Only the faculty assigned to this module (or the academic head) can evaluate it.</div>}
+      {ro && (
+        <div className="rate-ro mb">
+          Only the faculty assigned to this module (or the academic head) can evaluate it. The batch mentor can also enter the marks once the deadline ({fmtDate(mod.due)}) has passed.
+        </div>
+      )}
       {mod.status === "overdue" && !ro && <div className="warnbox mb">The deadline ({fmtDate(mod.due)}) has passed. Evaluations entered now are marked late.</div>}
       {d.students.length ? (
         <div className="tablewrap">

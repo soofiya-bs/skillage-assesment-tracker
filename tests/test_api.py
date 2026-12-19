@@ -1169,6 +1169,34 @@ class ApiTest(unittest.TestCase):
         self.assertAlmostEqual(d["composite"], sum(parts) / len(parts), delta=0.15)  # equal weights by default
         self.assertEqual(float(meta["settings"]["w_attendance"]), 0.5)
 
+    def test_mentor_enters_module_marks_after_the_deadline(self):
+        me = call("GET", "/api/me", token=self.mentor)[1]
+        meta = call("GET", "/api/meta", token=self.head)[1]
+        bid = next(b["id"] for b in meta["batches"] if b.get("mentor_id") == me["id"])
+        fb = next(x for x in meta["faculty_batches"] if x["batch_id"] == bid and x["faculty_id"] != me["id"])
+        subject, fid = fb["subject"], fb["faculty_id"]
+        this = call("GET", f"/api/batches/{bid}/module-ratings", token=self.head)[1]["this_month"]
+        y, m = int(this[:4]), int(this[5:])
+        pm = f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
+        for month in (pm, this):  # a class of the module last month and this month
+            r = call("POST", "/api/events", {"title": subject, "subject": subject, "kind": "class", "batch_id": bid, "host_id": fid,
+                                             "force": True, "start_at": f"{month}-01T07:00", "end_at": f"{month}-01T07:30"}, self.head)[1]
+            self.assertTrue(r["created"], r)
+        url = f"/api/batches/{bid}/module-ratings"
+        sheet = lambda month: call("GET", f"{url}?month={month}", token=self.mentor)[1]
+        mod = lambda month: next(x for x in sheet(month)["modules"] if x["subject"].lower() == subject.lower())
+        stu = sheet(pm)["students"][0]["id"]
+        body = lambda month: {"month": month, "subject": subject, "ratings": [{"student_id": stu, "engagement": 4, "understanding": 4}]}
+        # before the deadline it is the faculty's to do
+        self.assertFalse(mod(this)["can_rate"])
+        self.assertEqual(call("POST", url, body(this), token=self.mentor)[0], 403)
+        # once the deadline has passed, the batch's mentor can upload the marks (they count as late)
+        self.assertTrue(mod(pm)["can_rate"])
+        s, r = call("POST", url, body(pm), token=self.mentor)
+        self.assertEqual((s, r.get("saved")), (200, 1), r)
+        self.assertTrue(mod(pm)["ratings"][str(stu)]["late"])
+        # (a mentor of another batch still can't: see test_module_ratings_from_the_timetable)
+
     def test_module_ratings_from_the_timetable(self):
         import calendar
         module_end = lambda m: f"{m}-{calendar.monthrange(int(m[:4]), int(m[5:]))[1]:02d}"

@@ -108,12 +108,15 @@ def _batch(c, bid):
     return b
 
 
-def can_rate(c, user, batch, module):
-    """The faculty assigned to the module (taught it that month, or teaches it in the batch); heads as a fallback."""
+def can_rate(c, user, batch, module, month=None):
+    """The faculty assigned to the module (taught it that month, or teaches it in the batch); heads as a fallback.
+    Once the month's deadline has passed, the batch's mentor can enter (or complete) the marks too."""
     role, uid = user["role"], user["id"]
     if role not in RATERS:
         return False
     if role in auth.HEAD_ROLES or any(f["id"] == uid for f in module["faculty"]):
+        return True
+    if month and batch.get("mentor_id") == uid and _now() > due_at(month):
         return True
     return any(t["id"] == uid for t in module_teachers(c, batch, module["subject"]))
 
@@ -169,7 +172,7 @@ def month_summary(c, bid, month, user=None, students=None):
                         avg_pct=round(sum(pcts) / len(pcts)) if pcts else None,
                         status=_status(month, len(done) >= len(students) > 0),
                         assigned=[{"id": k, "name": v} for k, v in assigned.items()],
-                        can_rate=can_rate(c, user, batch, m) if user else False))
+                        can_rate=can_rate(c, user, batch, m, month) if user else False))
     return out
 
 
@@ -235,7 +238,8 @@ def save_module_ratings(bid: int, body: ModuleRatingsIn, ctx: Ctx = Depends(sign
     b = _batch(c, bid)
     month = _month(body.month)
     module = _module(c, bid, month, body.subject)
-    require(can_rate(c, u, b, module), "Only the faculty assigned to this module can evaluate it.")
+    require(can_rate(c, u, b, module, month),
+            "Only the faculty assigned to this module can evaluate it (the batch mentor too, once the deadline has passed).")
     on = activity_flags(c, bid, month).get(module["subject"].lower(), False)
     roster = {s["id"] for s in _students(c, bid)}
     stamp = _now()
@@ -276,7 +280,7 @@ def set_activity_criterion(bid: int, body: ModuleActivityIn, ctx: Ctx = Depends(
     b = _batch(c, bid)
     month = _month(body.month)
     module = _module(c, bid, month, body.subject)
-    require(can_rate(c, u, b, module), "Only the faculty assigned to this module can change its criteria.")
+    require(can_rate(c, u, b, module, month), "Only the faculty assigned to this module can change its criteria.")
     on = 1 if body.on else 0
     c.execute("""INSERT INTO module_evals(batch_id, month, subject, activity_on, updated_by, updated_at) VALUES (?,?,?,?,?,?)
                  ON CONFLICT(batch_id, month, subject) DO UPDATE SET activity_on=excluded.activity_on,
