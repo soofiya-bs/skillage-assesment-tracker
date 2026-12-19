@@ -1169,6 +1169,47 @@ class ApiTest(unittest.TestCase):
         self.assertAlmostEqual(d["composite"], sum(parts) / len(parts), delta=0.15)  # equal weights by default
         self.assertEqual(float(meta["settings"]["w_attendance"]), 0.5)
 
+    def test_mentor_marks_work_as_submitted(self):
+        me = call("GET", "/api/me", token=self.mentor)[1]
+        meta = call("GET", "/api/meta", token=self.head)[1]
+        bid = next(b["id"] for b in meta["batches"] if b.get("mentor_id") == me["id"])
+        tasks = [x for x in call("GET", "/api/tasks", token=self.mentor)[1] if x["batch_id"] == bid and x["kind"] == "assignment"]
+        t = None
+        for x in tasks:
+            d = call("GET", f"/api/tasks/{x['id']}", token=self.mentor)[1]
+            if not d.get("group_wise") and any(not r["submitted_at"] for r in d["roster"]):
+                t = d
+                break
+        self.assertIsNotNone(t, "no assignment with a missing submission in the mentor's batch")
+        self.assertTrue(t["can_mark_submitted"])
+        missing = [r["student_id"] for r in t["roster"] if not r["submitted_at"]]
+        a = missing[0]
+        url = f"/api/tasks/{t['id']}/mark-submitted"
+        # it can't be graded until it is marked as submitted
+        call("POST", f"/api/tasks/{t['id']}/evaluate", {"grades": [{"student_id": a, "score": 5}]}, self.mentor)
+        row_of = lambda sid: next(r for r in call("GET", f"/api/tasks/{t['id']}", token=self.mentor)[1]["roster"] if r["student_id"] == sid)
+        self.assertIsNone(row_of(a)["score"])
+        # only the batch's mentor (or a head)
+        self.assertIn(call("POST", url, {"student_ids": [a]}, token=self.faculty)[0], (403, 404))
+        self.assertEqual(call("POST", url, {"student_ids": [a]}, token=self.student)[0], 403)
+        s, r = call("POST", url, {"student_ids": [a]}, token=self.mentor)
+        self.assertEqual((s, r.get("changed")), (200, 1), r)
+        self.assertIsNotNone(row_of(a)["submitted_at"])
+        self.assertEqual(call("POST", url, {"student_ids": [999999]}, token=self.mentor)[0], 403)
+        # undo while ungraded; then mark again and grade it
+        self.assertEqual(call("POST", url, {"student_ids": [a], "submitted": False}, token=self.mentor)[0], 200)
+        self.assertIsNone(row_of(a)["submitted_at"])
+        call("POST", url, {"student_ids": missing}, token=self.mentor)
+        self.assertTrue(all(row_of(x)["submitted_at"] for x in missing))
+        s, r = call("POST", f"/api/tasks/{t['id']}/evaluate", {"grades": [{"student_id": a, "score": 5}]}, self.mentor)
+        self.assertEqual((s, r["evaluated"]), (200, 1), r)
+        self.assertEqual(row_of(a)["score"], 5)
+        self.assertEqual(call("POST", url, {"student_ids": [a], "submitted": False}, token=self.mentor)[0], 400)  # graded
+        # a student's own submission is never undone here
+        own = next((r["student_id"] for r in t["roster"] if r["submitted_at"] and r["score"] is None), None)
+        if own:
+            self.assertEqual(call("POST", url, {"student_ids": [own], "submitted": False}, token=self.mentor)[0], 400)
+
     def test_mentor_enters_module_marks_after_the_deadline(self):
         me = call("GET", "/api/me", token=self.mentor)[1]
         meta = call("GET", "/api/meta", token=self.head)[1]

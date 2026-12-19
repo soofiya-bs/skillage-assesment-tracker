@@ -7,7 +7,7 @@ import json
 
 from .. import auth
 from ..db import bump_version, row, rows
-from ..schemas import EvaluateIn, SubmissionIn, TaskIn, TaskUpdateIn, given
+from ..schemas import EvaluateIn, MarkSubmittedIn, SubmissionIn, TaskIn, TaskUpdateIn, given
 from .common import ApiError, Ctx, DbRouter, Depends, _int, _now, require, require_roles, signed_in
 from ..batch_groups import batch_groups, group_of
 from ..catalog import modules_of_batches, sees_all_modules
@@ -193,6 +193,7 @@ def _can_grade(user, t):
 def get_task(task_id: int, ctx: Ctx = Depends(signed_in)):
     t = _task_for(ctx, int(task_id))
     t["can_evaluate"] = ctx.user["role"] != "student" and _can_grade(ctx.user, t)
+    t["can_mark_submitted"] = t["kind"] == "assignment" and _can_mark_submitted(ctx.conn, ctx.user, t)
     if ctx.user["role"] == "student":
         t["my"] = row(ctx.conn, "SELECT * FROM submissions WHERE task_id=? AND student_id=?",
                       (t["id"], ctx.user["id"]))
@@ -294,6 +295,67 @@ def submit_task(task_id: int, b: SubmissionIn, ctx: Ctx = Depends(require_roles(
     bump_version()
     late = bool(t["due_date"] and _now() > t["due_date"])
     return {"ok": True, "late": late}
+
+
+# ---------------------------------------------------------------- mark as submitted (temporary)
+# For work handed in before the app was in use: the batch's mentor (or a head) marks a student's assignment as
+# submitted, so it can be graded. Self-contained (this block, MarkSubmittedIn, the can_mark_submitted flag and the
+# button on the task page) so it can be removed once the old marks are in.
+MARKED_SUBMITTED = "(Marked as submitted by the mentor)"
+
+
+def _can_mark_submitted(c, user, t):
+    if user["role"] in auth.HEAD_ROLES:
+        return True
+    b = row(c, "SELECT mentor_id FROM batches WHERE id = ?", (t["batch_id"],))
+    return bool(b and b["mentor_id"] == user["id"])
+
+
+@router.post("/api/tasks/{task_id:int}/mark-submitted")
+def mark_submitted(task_id: int, b: MarkSubmittedIn, ctx: Ctx = Depends(signed_in)):
+    """Mark a student's assignment as submitted (submitted=False undoes it, while it is ungraded)."""
+    c = ctx.conn
+    t = _task_for(ctx, int(task_id))
+    require(_can_mark_submitted(c, ctx.user, t), "Only the batch mentor (or a head) can mark work as submitted.")
+    if t["kind"] != "assignment":
+        raise ApiError(400, "Class activities have nothing to submit.")
+    ids = [_int(x) for x in (b.student_ids or [])] + ([_int(b.student_id)] if b.student_id else [])
+    roster = {r["student_id"] for r in rows(c, "SELECT student_id FROM enrollments WHERE batch_id = ?", (t["batch_id"],))}
+    require(ids and all(i in roster for i in ids), "Choose students of this batch.")
+    n = 0
+    for sid in dict.fromkeys(ids):
+        n += _mark_one(c, t, sid, b.submitted is not False)
+    c.commit()
+    bump_version()
+    return {"ok": True, "changed": n}
+
+
+def _mark_one(c, t, sid, on):
+    who = [sid]
+    if t["group_wise"]:  # one hand-in for the whole group, as when a student submits
+        g = group_of(c, t["batch_id"], sid)
+        if g:
+            who = [m["id"] for m in g["members"]]
+    marks = ",".join("?" * len(who))
+    subs = rows(c, f"SELECT * FROM submissions WHERE task_id = ? AND student_id IN ({marks})", (t["id"], *who))
+    if not on:
+        if any(x["score"] is not None for x in subs):
+            raise ApiError(400, "It has been graded already; clear the marks first.")
+        if any(x["submitted_at"] and x["content"] != MARKED_SUBMITTED for x in subs):
+            raise ApiError(400, "The student submitted this themselves; it can't be undone here.")
+        c.execute(f"DELETE FROM submissions WHERE task_id = ? AND student_id IN ({marks}) AND content = ?",
+                  (t["id"], *who, MARKED_SUBMITTED))
+        return 1
+    n = 0
+    when = t["due_date"] if t["due_date"] and _now() > t["due_date"] else _now()  # on time: the due date once passed
+    for one in who:
+        if any(x["student_id"] == one and x["submitted_at"] for x in subs):
+            continue  # already submitted
+        c.execute("""INSERT INTO submissions(task_id, student_id, content, submitted_at) VALUES (?,?,?,?)
+                     ON CONFLICT(task_id, student_id) DO UPDATE SET content=excluded.content,
+                     submitted_at=excluded.submitted_at""", (t["id"], one, MARKED_SUBMITTED, when))
+        n += 1
+    return n
 
 
 @router.post("/api/tasks/{task_id:int}/evaluate")

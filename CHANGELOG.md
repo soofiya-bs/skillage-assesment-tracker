@@ -6,6 +6,12 @@ can be rolled back without losing data.
 
 ## 2026-12-19
 
+### 11:08 · Mentors can mark work as submitted (temporary)
+- For marks from before the app was in use: on an assignment's page the batch's **mentor** (or the academic head /
+  admin) can **Mark as submitted** a student who hasn't submitted, or **Mark all not submitted as submitted**, and
+  then enter their marks. It counts as handed in on time (dated the due date) and can be undone until it is graded.
+  A student's own submission is never changed. This option is meant to be removed once the old marks are in.
+
 ### 10:53 · Mentors can upload module marks after the deadline
 - Once a month's module evaluation deadline has passed, the **batch's mentor** can enter or complete the marks
   for any module of their batch (Tasks & Evaluation → Modules → Evaluate). They are marked late, as before.

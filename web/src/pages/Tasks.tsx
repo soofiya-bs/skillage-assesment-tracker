@@ -478,6 +478,20 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
     if (out) out.textContent = vals.every((v) => v === "") ? "–" : num(vals.reduce((a, v) => a + (Number(v) || 0), 0));
   };
   const done = t.roster.filter((r: any) => r.score !== null).length;
+  // temporary: the batch mentor (or a head) marks work handed in before the app as submitted, so it can be graded
+  const MARKED = "(Marked as submitted by the mentor)";
+  const canMark = isA && !!t.can_mark_submitted;
+  const notIn = t.roster.filter((r: any) => !r.submitted_at).map((r: any) => r.student_id);
+  const markSubmitted = (ids: number[], submitted: boolean) =>
+    run(async () => {
+      try {
+        const r = await post(`/api/tasks/${t.id}/mark-submitted`, { student_ids: ids, submitted });
+        toast(submitted ? `Marked ${r.changed} as submitted. You can now enter their marks.` : "No longer marked as submitted");
+        await changed();
+      } catch (e: any) {
+        toast(e.message, "error");
+      }
+    });
   const gw = !!t.group_wise;
   // the rows to grade: each group once (showing a member's submission and marks), then students with no group
   const units: { key: string; group?: any; r: any }[] = gw
@@ -618,6 +632,12 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
               Fill blanks with full marks
             </button>
           )}
+          {canMark && notIn.length > 0 && (
+            <BusyButton busy={busy} onClick={() => markSubmitted(notIn, true)}>
+              <Icon n="check" />
+              Mark all not submitted as submitted ({notIn.length})
+            </BusyButton>
+          )}
           {canEval && (
             <BusyButton busy={busy} className="primary" onClick={save}>
               <Icon n="check" />
@@ -631,6 +651,11 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
             Group-wise: each group is graded once and every member gets the group's mark.
             {(t.groups || []).length ? "" : " This batch has no groups yet; students are listed one by one."}{" "}
             <Link to={`/batch/${t.batch_id}/groups`}>See the groups</Link>
+          </div>
+        )}
+        {canMark && notIn.length > 0 && (
+          <div className="infobox mb">
+            Work handed in before the app? Mark it as submitted (one by one, or all at once), then enter the marks. Save any marks you have typed first.
           </div>
         )}
         {canEval && !isA && !gw && <div className="infobox mb">Leave a student blank if absent; once any score is saved, blanks count as 0 (absent).</div>}
@@ -705,9 +730,27 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
                                 </>
                               )}
                               <span className="small">{(r.content || "").slice(0, 80)}</span>
+                              {canMark && r.content === MARKED && (r.score === null || r.score === undefined) && (
+                                <>
+                                  {" "}
+                                  <button type="button" className="btn sm" disabled={busy} onClick={() => markSubmitted([r.student_id], false)}>
+                                    Undo
+                                  </button>
+                                </>
+                              )}
                             </>
                           ) : (
-                            <span className="muted">Not submitted</span>
+                            <>
+                              <span className="muted">Not submitted</span>
+                              {canMark && (
+                                <>
+                                  {" "}
+                                  <button type="button" className="btn sm" disabled={busy} onClick={() => markSubmitted([r.student_id], true)}>
+                                    Mark as submitted
+                                  </button>
+                                </>
+                              )}
+                            </>
                           )}
                         </td>
                         <td>

@@ -128,6 +128,12 @@ class TimetableImportIn(Body):
     include_clashes: Any = None  # also book rows that clash
 
 
+class MarkSubmittedIn(Body):  # temporary: mark work handed in before the app as submitted
+    student_id: Id = None
+    student_ids: Any = None  # several at once
+    submitted: Any = None
+
+
 class TimetableIn(Body):
     batch_id: Id = None
     week_start: Text = None
