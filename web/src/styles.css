@@ -694,3 +694,7 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .suggest-list li { display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 7px; cursor: pointer; }
 .suggest-list li.on { background: var(--teal-soft, #e6f6f1); }
 .days-in { width: 80px; flex: none; }
+
+/* who an activity belongs to: module, who gave it, who evaluated it */
+.task-who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 8px; font-size: 13px; }
+.task-who b { color: var(--navy); font-weight: 600; }

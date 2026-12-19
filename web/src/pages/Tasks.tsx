@@ -32,7 +32,9 @@ function TaskRow({ t }: { t: any }) {
       </td>
       <td>
         {t.batch_name}
-        <div className="small muted">{t.category || "–"}</div>
+        <div className="small">
+          <span className="muted">Module:</span> {t.category || "–"}
+        </div>
       </td>
       <td>{t.created_by_name}</td>
       <td>{fmtDate(t.assigned_on)}</td>
@@ -40,6 +42,7 @@ function TaskRow({ t }: { t: any }) {
       <td className="num">{isA ? `${t.submitted}/${t.roster}` : "in class"}</td>
       <td className="num">
         {t.evaluated}/{isA ? t.submitted : t.roster}
+        {!!t.evaluated_by_names?.length && <div className="small muted">by {t.evaluated_by_names.join(", ")}</div>}
       </td>
       <td>
         {needs > 0 && (
@@ -293,6 +296,93 @@ function CriteriaModal({ t, close }: { t: any; close: () => void }) {
           Save criteria
         </BusyButton>
       </div>
+    </>
+  );
+}
+
+/** Edit an activity: its title, its module and (the mentor / a head) who gave it. */
+function EditTaskModal({ t, close }: { t: any; close: () => void }) {
+  const { meta } = useSession();
+  const toast = useToast();
+  const changed = useChanged();
+  const [busy, run] = useBusy();
+  const [title, setTitle] = useState<string>(t.title);
+  const [module, setModule] = useState<string>(t.category || "General");
+  const [giver, setGiver] = useState<string>(String(t.created_by));
+  const mods = taskModules(meta, t.batch_id);
+  const everyModule = (meta.module_scope || {})[String(t.batch_id)] === "all";
+  const known = mods.some((m) => m.subject === module) || (everyModule && module === "General");
+  // who can have given it: the batch's mentor and the module's teachers in the batch (any teacher for General)
+  const mod = (meta.batch_modules || []).find((m) => String(m.batch_id) === String(t.batch_id) && m.subject === module);
+  const batch = meta.batches.find((b) => b.id === t.batch_id);
+  const allowed = new Set<number>([t.created_by, ...(batch?.mentor_id ? [batch.mentor_id] : [])]);
+  (module === "General" ? (meta.batch_modules || []).filter((m) => String(m.batch_id) === String(t.batch_id)) : mod ? [mod] : []).forEach((m) =>
+    m.faculty.forEach((f) => allowed.add(f.id)),
+  );
+  const pool = new Map<number, { id: number; name: string }>();
+  [...(t.givers || []), ...meta.staff].forEach((g: any) => !pool.has(g.id) && pool.set(g.id, g));
+  const givers = [...pool.values()].filter((g) => allowed.has(g.id)).sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <>
+      <h2>Edit activity</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(async () => {
+            try {
+              const body: any = { title, category: module };
+              if (t.can_change_giver) body.created_by = +giver;
+              await put("/api/tasks/" + t.id, body);
+              close();
+              toast("Activity updated");
+              changed();
+            } catch (err: any) {
+              toast(err.message, "error");
+            }
+          });
+        }}
+      >
+        <div className="field">
+          <label htmlFor="edit-title">Title</label>
+          <input id="edit-title" required value={title} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="edit-module">Module</label>
+          <select id="edit-module" required value={module} onChange={(e) => setModule(e.target.value)}>
+            {!known && <option value={module}>{module} (current)</option>}
+            {mods.map((m) => (
+              <option key={m.subject} value={m.subject}>
+                Module {m.n}: {m.subject}
+                {m.faculty.length ? " · " + m.faculty.map((f) => f.name).join(", ") : ""}
+              </option>
+            ))}
+            {everyModule && <option value="General">General (not a module)</option>}
+          </select>
+        </div>
+        {t.can_change_giver && (
+          <div className="field">
+            <label htmlFor="edit-giver">Given by</label>
+            <select id="edit-giver" value={giver} onChange={(e) => setGiver(e.target.value)}>
+              {givers.map((g: any) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                  {g.id === batch?.mentor_id ? " (mentor)" : ""}
+                </option>
+              ))}
+            </select>
+            <div className="small muted">The batch's mentor or a teacher of this module in the batch.</div>
+          </div>
+        )}
+        <div className="modal-actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <BusyButton busy={busy} className="primary">
+            <Icon n="check" />
+            Save
+          </BusyButton>
+        </div>
+      </form>
     </>
   );
 }
@@ -554,8 +644,24 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
           </Link>
           <h1>{t.title}</h1>
           <div className="muted">
-            <Badge s={t.kind} /> {gw && <span className="badge b-good">Group evaluation</span>} {t.batch_name} · {t.category || "General"} · by {t.created_by_name} · max {num(t.max_score)} · weight {num(t.weight)}
+            <Badge s={t.kind} /> {gw && <span className="badge b-good">Group evaluation</span>} {t.batch_name} · max {num(t.max_score)} · weight {num(t.weight)}
             {t.due_date ? " · due " + fmtDT(t.due_date) : ""}
+          </div>
+          <div className="task-who">
+            <span>
+              <span className="muted">Module</span> <b>{t.category || "General"}</b>
+            </span>
+            <span>
+              <span className="muted">Given by</span> <b>{t.created_by_name}</b>
+            </span>
+            <span>
+              <span className="muted">Evaluated by</span> <b>{t.evaluated_by_names?.length ? t.evaluated_by_names.join(", ") : "not yet"}</b>
+            </span>
+            {t.can_edit && (
+              <button className="btn sm" onClick={() => open((c) => <EditTaskModal t={t} close={c} />)}>
+                Edit
+              </button>
+            )}
           </div>
         </div>
         <div className="row">
@@ -799,6 +905,7 @@ function EvaluateTask({ t, stamp }: { t: any; stamp: number }) {
                     )}
                     <td>
                       <input className="fb" defaultValue={r.feedback || ""} disabled={!can} placeholder="optional" />
+                      {r.evaluated_by_name && r.score !== null && r.score !== undefined && <div className="small muted">by {r.evaluated_by_name}</div>}
                     </td>
                   </tr>
                 );
@@ -859,6 +966,7 @@ function StudentTasks() {
                       <tr key={t.id}>
                         <td>
                           <Link to={`/task/${t.id}`}>{t.title}</Link>
+                          <div className="small muted">Module: {t.category || "General"}</div>
                         </td>
                         <td>
                           <Badge s={t.kind} />
@@ -868,7 +976,10 @@ function StudentTasks() {
                         <td>
                           <Badge s={status(t)} />
                         </td>
-                        <td className="num">{t.my_score !== null ? `${num(t.my_score)}/${num(t.max_score)}` : "–"}</td>
+                        <td className="num">
+                          {t.my_score !== null ? `${num(t.my_score)}/${num(t.max_score)}` : "–"}
+                          {t.my_score !== null && t.my_evaluated_by_name && <div className="small muted">by {t.my_evaluated_by_name}</div>}
+                        </td>
                       </tr>
                     ))
                   ) : (

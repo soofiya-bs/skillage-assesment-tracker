@@ -83,6 +83,7 @@ class TaskUpdateIn(Body):
     category: Text = None  # the module the task belongs to
     criteria: Any = None
     group_wise: Any = None  # switch to / from group evaluation (only before anyone is graded)
+    created_by: Id = None  # who gave it (the batch mentor or a head can correct it)
 
 
 class SubmissionIn(Body):

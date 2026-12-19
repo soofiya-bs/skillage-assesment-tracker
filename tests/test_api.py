@@ -1169,6 +1169,38 @@ class ApiTest(unittest.TestCase):
         self.assertAlmostEqual(d["composite"], sum(parts) / len(parts), delta=0.15)  # equal weights by default
         self.assertEqual(float(meta["settings"]["w_attendance"]), 0.5)
 
+    def test_activity_shows_module_giver_and_evaluator(self):
+        me = call("GET", "/api/me", token=self.mentor)[1]
+        meta = call("GET", "/api/meta", token=self.head)[1]
+        bid = next(b["id"] for b in meta["batches"] if b.get("mentor_id") == me["id"])
+        mods = [m for m in meta["batch_modules"] if m["batch_id"] == bid and m["faculty"]]
+        mod = mods[0]
+        teacher = mod["faculty"][0]["id"]
+        s, t = call("POST", "/api/tasks", {"title": "Who did what", "kind": "class_activity", "batch_id": bid,
+                                           "category": mod["subject"], "max_score": 10, "weight": 1}, self.mentor)
+        self.assertEqual(s, 200, t)
+        tid = t["id"]
+        d = call("GET", f"/api/tasks/{tid}", token=self.mentor)[1]
+        self.assertEqual((d["category"], d["created_by"], d["evaluated_by_names"]), (mod["subject"], me["id"], []))
+        self.assertTrue(d["can_edit"] and d["can_change_giver"])
+        self.assertIn(teacher, [g["id"] for g in d["givers"]])
+        # evaluated: the task, its list row and each mark say who entered it
+        stu = d["roster"][0]["student_id"]
+        self.assertEqual(call("POST", f"/api/tasks/{tid}/evaluate", {"grades": [{"student_id": stu, "score": 7}]}, self.mentor)[0], 200)
+        d = call("GET", f"/api/tasks/{tid}", token=self.mentor)[1]
+        self.assertEqual(d["evaluated_by_names"], [me["name"]])
+        self.assertEqual(next(r for r in d["roster"] if r["student_id"] == stu)["evaluated_by_name"], me["name"])
+        row_ = next(x for x in call("GET", f"/api/tasks?batch_id={bid}", token=self.mentor)[1] if x["id"] == tid)
+        self.assertEqual(row_["evaluated_by_names"], [me["name"]])
+        # the mentor corrects who gave it (a teacher of its module), but not to just anyone
+        self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"created_by": stu}, token=self.mentor)[0], 400)
+        self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"created_by": teacher}, token=self.mentor)[0], 200)
+        self.assertEqual(call("GET", f"/api/tasks/{tid}", token=self.mentor)[1]["created_by"], teacher)
+        # and the module
+        if len(mods) > 1:
+            self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"category": mods[1]["subject"]}, token=self.mentor)[0], 200)
+            self.assertEqual(call("GET", f"/api/tasks/{tid}", token=self.mentor)[1]["category"], mods[1]["subject"])
+
     def test_mentor_marks_work_as_submitted(self):
         me = call("GET", "/api/me", token=self.mentor)[1]
         meta = call("GET", "/api/meta", token=self.head)[1]

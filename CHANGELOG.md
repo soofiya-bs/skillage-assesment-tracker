@@ -6,6 +6,12 @@ can be rolled back without losing data.
 
 ## 2026-12-19
 
+### 12:06 · Each activity shows its module, who gave it and who evaluated it
+- An activity's page shows its **Module**, **Given by** and **Evaluated by**; each student's mark says who entered it.
+  The task lists show the module and who evaluated, and a student's list shows the module and who marked them.
+- **Edit** on the page changes the title and the module. The batch's mentor (or a head) can also change **who gave
+  it**: the mentor or a teacher of that module in the batch.
+
 ### 11:08 · Mentors can mark work as submitted (temporary)
 - For marks from before the app was in use: on an assignment's page the batch's **mentor** (or the academic head /
   admin) can **Mark as submitted** a student who hasn't submitted, or **Mark all not submitted as submitted**, and
