@@ -84,6 +84,7 @@ class TaskUpdateIn(Body):
     criteria: Any = None
     group_wise: Any = None  # switch to / from group evaluation (only before anyone is graded)
     created_by: Id = None  # who gave it (the batch mentor or a head can correct it)
+    evaluated_by: Id = None  # who entered its marks (the batch mentor or a head can correct it)
 
 
 class SubmissionIn(Body):

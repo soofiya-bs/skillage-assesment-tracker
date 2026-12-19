@@ -1196,6 +1196,13 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"created_by": stu}, token=self.mentor)[0], 400)
         self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"created_by": teacher}, token=self.mentor)[0], 200)
         self.assertEqual(call("GET", f"/api/tasks/{tid}", token=self.mentor)[1]["created_by"], teacher)
+        # ...and who evaluated it: every mark is then recorded as entered by them
+        self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"evaluated_by": stu}, token=self.mentor)[0], 400)
+        self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"evaluated_by": teacher}, token=self.mentor)[0], 200)
+        d = call("GET", f"/api/tasks/{tid}", token=self.mentor)[1]
+        self.assertEqual(next(r for r in d["roster"] if r["student_id"] == stu)["evaluated_by"], teacher)
+        self.assertEqual(len(d["evaluated_by_names"]), 1)
+        self.assertNotEqual(d["evaluated_by_names"], [me["name"]])
         # and the module
         if len(mods) > 1:
             self.assertEqual(call("PUT", f"/api/tasks/{tid}", {"category": mods[1]["subject"]}, token=self.mentor)[0], 200)

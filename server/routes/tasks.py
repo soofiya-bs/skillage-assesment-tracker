@@ -116,17 +116,24 @@ def _evaluators(c, task_ids):
 
 
 def _givers(c, t, module=None):
-    """Who can be recorded as having given this task: the batch's mentor and the teachers of its module in the
-    batch (any of the batch's teachers for a General task), plus whoever gave it now."""
-    module = (module if module is not None else t["category"]) or ""
+    """Who can be recorded as having given this task: the batch's mentor and any of its teachers (each with the
+    modules they teach there), plus whoever gave it now."""
     b = row(c, "SELECT mentor_id FROM batches WHERE id = ?", (t["batch_id"],))
-    ids = {t["created_by"]} | ({b["mentor_id"]} if b and b["mentor_id"] else set())
+    teaches = {}
     for m in modules_of_batches(c, [t["batch_id"]]).get(t["batch_id"], []):
-        if module.lower() in (m["subject"].lower(), GENERAL.lower()):
-            ids |= {f["id"] for f in m["faculty"]}
+        for f in m["faculty"]:
+            teaches.setdefault(f["id"], []).append(m["subject"])
+    for r in rows(c, "SELECT faculty_id, subject FROM faculty_batches WHERE batch_id = ?", (t["batch_id"],)):
+        if r["subject"] not in teaches.setdefault(r["faculty_id"], []):
+            teaches[r["faculty_id"]].append(r["subject"])
+    ids = {t["created_by"]} | set(teaches) | ({b["mentor_id"]} if b and b["mentor_id"] else set())
     ph = ",".join("?" * len(ids))
-    return rows(c, f"SELECT id, name, role FROM users WHERE id IN ({ph}) AND (active = 1 OR id = ?) ORDER BY name",
-                (*ids, t["created_by"]))
+    out = rows(c, f"""SELECT id, name, role FROM users WHERE id IN ({ph}) AND role != 'student'
+                      AND (active = 1 OR id = ?) ORDER BY name""", (*ids, t["created_by"]))
+    for g in out:
+        g["mentor"] = bool(b and g["id"] == b["mentor_id"])
+        g["modules"] = teaches.get(g["id"], [])
+    return out
 
 
 MAX_CRITERIA = 12
@@ -244,7 +251,7 @@ def get_task(task_id: int, ctx: Ctx = Depends(signed_in)):
         return t
     t["roster"] = rows(ctx.conn, """SELECT u.id student_id, u.name, e.roll_no, s.id submission_id,
                     s.content, s.link, s.submitted_at, s.score, s.feedback, s.evaluated_at, s.criteria_scores,
-                    ev.name evaluated_by_name
+                    s.evaluated_by, ev.name evaluated_by_name
                     FROM enrollments e JOIN users u ON u.id=e.student_id
                     LEFT JOIN submissions s ON s.task_id=? AND s.student_id=u.id
                     LEFT JOIN users ev ON ev.id = s.evaluated_by
@@ -283,10 +290,23 @@ def update_task(task_id: int, b: TaskUpdateIn, ctx: Ctx = Depends(require_roles(
         new = _int(b.created_by)
         if new != t["created_by"]:
             require(_can_change_giver(ctx.user, t), "Only the batch mentor or a head can change who gave this activity.")
-            ok = {g["id"] for g in _givers(c, t, f.get("category"))}
+            ok = {g["id"] for g in _givers(c, t)}
             if new not in ok:
-                raise ApiError(400, "Choose the batch's mentor or a teacher of this module in the batch.")
+                raise ApiError(400, "Choose the batch's mentor or one of its teachers.")
             f["created_by"] = new
+    evaluator = None
+    if given(b, "evaluated_by"):
+        evaluator = _int(b.evaluated_by)
+        cur = {r["evaluated_by"] for r in rows(c, "SELECT DISTINCT evaluated_by FROM submissions WHERE task_id = ? AND score IS NOT NULL",
+                                              (t["id"],))}
+        if cur != {evaluator}:
+            require(_can_change_giver(ctx.user, t), "Only the batch mentor or a head can change who evaluated this activity.")
+            if not cur:
+                raise ApiError(400, "Nobody has been evaluated yet.")
+            if evaluator not in {g["id"] for g in _givers(c, t)} | cur:
+                raise ApiError(400, "Choose the batch's mentor or one of its teachers.")
+        else:
+            evaluator = None
     if given(b, "criteria"):
         crit = _clean_criteria(b.criteria)
         old = t["criteria"] or []
@@ -309,6 +329,9 @@ def update_task(task_id: int, b: TaskUpdateIn, ctx: Ctx = Depends(require_roles(
             f["group_wise"] = gw
     if f:
         c.execute("UPDATE tasks SET " + ", ".join(f"{k} = ?" for k in f) + " WHERE id = ?", (*f.values(), t["id"]))
+    if evaluator:  # every mark of the activity is recorded as entered by them
+        c.execute("UPDATE submissions SET evaluated_by = ? WHERE task_id = ? AND score IS NOT NULL", (evaluator, t["id"]))
+    if f or evaluator:
         c.commit()
         bump_version()
     return {"ok": True}

@@ -312,16 +312,15 @@ function EditTaskModal({ t, close }: { t: any; close: () => void }) {
   const mods = taskModules(meta, t.batch_id);
   const everyModule = (meta.module_scope || {})[String(t.batch_id)] === "all";
   const known = mods.some((m) => m.subject === module) || (everyModule && module === "General");
-  // who can have given it: the batch's mentor and the module's teachers in the batch (any teacher for General)
-  const mod = (meta.batch_modules || []).find((m) => String(m.batch_id) === String(t.batch_id) && m.subject === module);
-  const batch = meta.batches.find((b) => b.id === t.batch_id);
-  const allowed = new Set<number>([t.created_by, ...(batch?.mentor_id ? [batch.mentor_id] : [])]);
-  (module === "General" ? (meta.batch_modules || []).filter((m) => String(m.batch_id) === String(t.batch_id)) : mod ? [mod] : []).forEach((m) =>
-    m.faculty.forEach((f) => allowed.add(f.id)),
-  );
-  const pool = new Map<number, { id: number; name: string }>();
-  [...(t.givers || []), ...meta.staff].forEach((g: any) => !pool.has(g.id) && pool.set(g.id, g));
-  const givers = [...pool.values()].filter((g) => allowed.has(g.id)).sort((a, b) => a.name.localeCompare(b.name));
+  // who can have given it: the batch's mentor or any of its teachers (from the server, with their modules)
+  const givers: any[] = t.givers || [];
+  // who entered the marks: one person for all of them (when several did, nothing changes unless one is chosen)
+  const evaluators: number[] = [...new Set<number>((t.roster || []).filter((r: any) => r.score !== null && r.score !== undefined && r.evaluated_by).map((r: any) => r.evaluated_by))];
+  const [evaluator, setEvaluator] = useState<string>(evaluators.length === 1 ? String(evaluators[0]) : "");
+  const evalChoices = [
+    ...givers,
+    ...evaluators.filter((id) => !givers.some((g) => g.id === id)).map((id) => ({ id, name: t.roster.find((r: any) => r.evaluated_by === id)?.evaluated_by_name || "", modules: [] })),
+  ];
   return (
     <>
       <h2>Edit activity</h2>
@@ -332,6 +331,7 @@ function EditTaskModal({ t, close }: { t: any; close: () => void }) {
             try {
               const body: any = { title, category: module };
               if (t.can_change_giver) body.created_by = +giver;
+              if (t.can_change_giver && evaluator) body.evaluated_by = +evaluator;
               await put("/api/tasks/" + t.id, body);
               close();
               toast("Activity updated");
@@ -366,11 +366,28 @@ function EditTaskModal({ t, close }: { t: any; close: () => void }) {
               {givers.map((g: any) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
-                  {g.id === batch?.mentor_id ? " (mentor)" : ""}
+                  {g.mentor ? " (mentor)" : ""}
+                  {g.modules?.length ? " · " + g.modules.join(", ") : ""}
                 </option>
               ))}
             </select>
-            <div className="small muted">The batch's mentor or a teacher of this module in the batch.</div>
+            <div className="small muted">The batch's mentor or any of its teachers.</div>
+          </div>
+        )}
+        {t.can_change_giver && evaluators.length > 0 && (
+          <div className="field">
+            <label htmlFor="edit-evaluator">Evaluated by</label>
+            <select id="edit-evaluator" value={evaluator} onChange={(e) => setEvaluator(e.target.value)}>
+              {evaluators.length > 1 && <option value="">Leave as is ({t.evaluated_by_names.join(", ")})</option>}
+              {evalChoices.map((g: any) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                  {g.mentor ? " (mentor)" : ""}
+                  {g.modules?.length ? " · " + g.modules.join(", ") : ""}
+                </option>
+              ))}
+            </select>
+            <div className="small muted">Every mark of this activity is recorded as entered by them.</div>
           </div>
         )}
         <div className="modal-actions">

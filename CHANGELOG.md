@@ -6,6 +6,13 @@ can be rolled back without losing data.
 
 ## 2026-12-19
 
+### 12:14 · Change who evaluated an activity
+- **Edit** on an activity's page now also has **Evaluated by** (the batch's mentor or a head): every mark of the
+  activity is then recorded as entered by that person. When several people entered marks, it is left as is unless
+  one is chosen.
+- **Given by** and **Evaluated by** offer the batch's mentor and any of its teachers, each with the modules they
+  teach there (before, only the teachers of the activity's module).
+
 ### 12:06 · Each activity shows its module, who gave it and who evaluated it
 - An activity's page shows its **Module**, **Given by** and **Evaluated by**; each student's mark says who entered it.
   The task lists show the module and who evaluated, and a student's list shows the module and who marked them.
