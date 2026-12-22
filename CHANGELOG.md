@@ -6,6 +6,11 @@ can be rolled back without losing data.
 
 ## 2026-12-22
 
+### 11:08 · One device per student
+- A student can be signed in on one device at a time: signing in on another phone or computer signs the first one
+  out at its next step (within a minute), and its sign-in page says it was *signed in on another device*. Staff can
+  still be signed in on several devices. No database change.
+
 ### 10:23 · QR attendance
 - Teachers start a **QR attendance** session for a batch (and, optionally, a module) and show the code on the
   projector. The code changes every 15 seconds and the session closes 5 minutes after it starts (both in

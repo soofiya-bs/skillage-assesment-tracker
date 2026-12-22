@@ -1525,6 +1525,29 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(any(c.startswith("sk_session=;") for c in h.get_all("Set-Cookie")))
         self.assertEqual(self._raw("GET", "/api/me", headers={"Cookie": jar})[0], 401)
 
+    def test_a_student_is_signed_in_on_one_device_only(self):
+        email = "pooja.das@student.skillage.in"  # a student no other test signs in as
+        phone = login(email, "student123")
+        self.assertEqual(call("GET", "/api/me", token=phone)[0], 200)
+        laptop = login(email, "student123")  # signing in on another device ...
+        self.assertEqual(call("GET", "/api/me", token=laptop)[0], 200)
+        s, r = call("GET", "/api/me", token=phone)  # ... signs the first one out, and it is told why
+        self.assertEqual(s, 401)
+        self.assertIn("signed in on another device", r["error"])
+        self.assertEqual(call("POST", "/api/attendance/device", {"device_id": "x" * 24}, token=phone)[0], 401)
+        # signing in on the first device again moves the student back there
+        phone = login(email, "student123")
+        self.assertEqual(call("GET", "/api/me", token=phone)[0], 200)
+        self.assertEqual(call("GET", "/api/me", token=laptop)[0], 401)
+        # a session that simply ended (sign-out) gets the usual answer
+        self.assertEqual(call("POST", "/api/logout", {}, token=phone)[0], 200)
+        s, r = call("GET", "/api/me", token=phone)
+        self.assertEqual((s, r["error"]), (401, "Please log in."))
+        # staff can still be signed in on several devices (a laptop and the classroom PC)
+        a, b = login("ravi@skillage.in", "staff123"), login("ravi@skillage.in", "staff123")
+        self.assertEqual(call("GET", "/api/me", token=a)[0], 200)
+        self.assertEqual(call("GET", "/api/me", token=b)[0], 200)
+
     def test_security_headers(self):
         s, _, h = self._raw("GET", "/api/config")
         self.assertIn("default-src 'self'", h["Content-Security-Policy"])

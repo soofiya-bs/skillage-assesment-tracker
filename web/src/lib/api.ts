@@ -22,6 +22,21 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
+// why the server ended this session, when it said (e.g. the account signed in on another device);
+// the sign-in page shows it once
+let signOutReason = "";
+export function noteSignOut(status: number, error?: string) {
+  if (status === 401 && error && error !== "Please log in.") signOutReason = error;
+}
+export function signedOutByServer() {
+  onUnauthorized();
+}
+export function takeSignOutReason() {
+  const r = signOutReason;
+  signOutReason = "";
+  return r;
+}
+
 export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
   const method = opts.method || "GET";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -33,6 +48,7 @@ export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (!path.startsWith("/api/login")) noteSignOut(res.status, data && data.error);
   if (res.status === 401 && !opts.quiet401 && !path.startsWith("/api/login")) {
     onUnauthorized();
     throw new ApiError("Please sign in again.", 401);

@@ -743,3 +743,6 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 .reg-table th.reg-col { text-align: center; min-width: 44px; font-size: 12px; }
 .reg-cell { text-align: center; font-weight: 600; font-size: 13px; }
 .reg-P { color: var(--ok); } .reg-L { color: var(--warn); } .reg-A { color: var(--danger); } .reg-LV { color: var(--blue); }
+
+/* sign-in page: why the last session ended (e.g. signed in on another device) */
+.signed-out { background: var(--warn-soft); color: var(--warn); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 0 0 12px; }

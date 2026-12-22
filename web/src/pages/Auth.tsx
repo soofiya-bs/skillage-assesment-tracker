@@ -1,10 +1,10 @@
-import { FormEvent, ReactNode, useEffect, useRef } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth";
 import { Icon, Logo } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
 import { BusyButton, PasswordInput, useBusy } from "../components/ui";
-import { api, formData, post } from "../lib/api";
+import { api, formData, post, takeSignOutReason } from "../lib/api";
 import { User } from "../lib/types";
 
 const PW_HINT = "At least 8 characters, with letters and numbers.";
@@ -71,6 +71,7 @@ export function Login() {
   const { open } = useModal();
   const [busy, run] = useBusy();
   const form = useRef<HTMLFormElement>(null);
+  const [signedOut] = useState(takeSignOutReason);
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -91,6 +92,11 @@ export function Login() {
       <p className="muted" style={{ marginTop: 0 }}>
         Sign in to continue
       </p>
+      {signedOut && (
+        <p className="signed-out" role="alert">
+          {signedOut}
+        </p>
+      )}
       <form ref={form} onSubmit={submit}>
         <div className="field">
           <label htmlFor="le">Email</label>

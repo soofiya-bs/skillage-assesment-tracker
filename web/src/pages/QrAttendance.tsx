@@ -6,7 +6,7 @@ import { useSession } from "../auth";
 import { Icon } from "../components/Icon";
 import { useModal, useToast } from "../components/overlay";
 import { BackButton, BusyButton, EmptyState, Kpi, Loaded, StudentLink, useBusy } from "../components/ui";
-import { api, ApiError, cookie, post } from "../lib/api";
+import { api, ApiError, cookie, noteSignOut, post, signedOutByServer } from "../lib/api";
 import { cls, fmtDate, fmtDT, pct } from "../lib/format";
 
 // QR attendance. Staff start a session for a batch and put its screen on the projector; the code on it changes
@@ -724,7 +724,11 @@ async function send(path: string, body: unknown): Promise<Result> {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) throw new ApiError("Please sign in again.", 401);
+  noteSignOut(res.status, data.error);
+  if (res.status === 401) {
+    signedOutByServer(); // back to the sign-in page, which says why
+    throw new ApiError("Please sign in again.", 401);
+  }
   if (!res.ok) return { ok: false, result: data.result || "error", error: data.error || "Something went wrong." };
   return data;
 }

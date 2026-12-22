@@ -194,6 +194,8 @@ async def signed_in(ctx: Ctx = Depends(public)) -> Ctx:
             raise ApiError(403, "Your session check failed. Please reload the page.")
     ctx.user = await ctx.db.run(auth.user_from_token, ctx.conn, ctx.token)
     if not ctx.user:
+        if ctx.token and await ctx.db.run(auth.was_replaced, ctx.conn, ctx.token):
+            raise ApiError(401, auth.REPLACED_MSG)
         raise ApiError(401, "Please log in.")
     return ctx
 

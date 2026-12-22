@@ -66,10 +66,30 @@ def login(conn, email, password):
     token = secrets.token_urlsafe(32)
     exp = (clock.now() + timedelta(hours=SESSION_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     conn.execute("DELETE FROM sessions WHERE expires_at < datetime('now','localtime')")
+    if u["role"] == "student":
+        end_other_sessions(conn, u["id"])
     conn.execute("INSERT INTO sessions(token, user_id, expires_at) VALUES (?,?,?)",
                  (session_key(token), u["id"], exp))
     conn.commit()
     return token, public_user(conn, u)
+
+
+REPLACED = "replaced:"  # login_attempts key of a session ended by a sign-in elsewhere (kept a day, then cleaned up)
+REPLACED_MSG = "You were signed out because your account was signed in on another device."
+
+
+def end_other_sessions(conn, user_id):
+    """A student can be signed in on one device only: a new sign-in ends the others. Each ended
+    session is remembered for a day, so that device is told why it was signed out."""
+    now = clock.now().strftime("%Y-%m-%d %H:%M:%S")
+    for r in conn.execute("SELECT token FROM sessions WHERE user_id = ?", (user_id,)).fetchall():
+        conn.execute("INSERT INTO login_attempts(key, at) VALUES (?, ?)", (REPLACED + r["token"], now))
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+
+def was_replaced(conn, token):
+    """True when this token's session was ended by a sign-in on another device."""
+    return bool(token) and row(conn, "SELECT 1 x FROM login_attempts WHERE key = ?", (REPLACED + session_key(token),)) is not None
 
 
 def logout(conn, token):
