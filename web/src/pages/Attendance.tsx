@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useSession } from "../auth";
 import { Icon } from "../components/Icon";
 import { useToast } from "../components/overlay";
@@ -9,6 +9,7 @@ import { api, post } from "../lib/api";
 import { cls, fmtDate, fmtDT, pct } from "../lib/format";
 import { LateWarning } from "../components/widgets";
 import { MyLeaves } from "./Leaves";
+import { MethodBadge, MyQrSessions, QrRecords, QrStart } from "./QrAttendance";
 
 const MIN_PCT = 90; // below this, attendance is shown in red (server: reports.ATTENDANCE_MIN_PCT)
 
@@ -40,7 +41,8 @@ export function AttendancePage() {
 }
 
 function StaffAttendance() {
-  const { user } = useSession();
+  const { user, isStaff } = useSession();
+  const canTakeQr = isStaff; // every teaching role; operations only read
   const [qs, setQs] = useSearchParams();
   const bq = useQuery({ queryKey: ["attendance-batches"], queryFn: () => api<any[]>("/api/attendance/batches") });
   const all = bq.data || [];
@@ -50,7 +52,7 @@ function StaffAttendance() {
   const chosen = all.find((b) => String(b.id) === batch);
   const showAll = qs.get("all") === "1" || (!!chosen && !chosen.mine) || !mine.length;
   const list = showAll ? all : mine;
-  const tab = qs.get("tab") === "report" ? "report" : "take";
+  const tab = ["report", "qr", "records"].includes(qs.get("tab") || "") ? (qs.get("tab") as string) : "take";
   const set = (k: string, v: string) => {
     const n = new URLSearchParams(qs);
     n.set(k, v);
@@ -61,7 +63,7 @@ function StaffAttendance() {
       <div className="head">
         <div>
           <h1>Attendance</h1>
-          <div className="muted">Mark each student present, late, absent or on leave, with the time they arrived and left.</div>
+          <div className="muted">Mark each student present, late, absent or on leave by hand, or let students scan a QR code.</div>
         </div>
         <div className="row" style={{ gap: 10 }}>
           {mine.length > 0 && mine.length < all.length && (
@@ -104,19 +106,39 @@ function StaffAttendance() {
         </div>
       )}
       <div className="tabs">
+        {canTakeQr && (
+          <a href="#" className={cls(tab === "qr" && "active")} onClick={(e) => (e.preventDefault(), set("tab", "qr"))}>
+            QR attendance
+          </a>
+        )}
         <a href="#" className={cls(tab === "take" && "active")} onClick={(e) => (e.preventDefault(), set("tab", "take"))}>
           Take attendance
+        </a>
+        <a href="#" className={cls(tab === "records" && "active")} onClick={(e) => (e.preventDefault(), set("tab", "records"))}>
+          Records
         </a>
         <a href="#" className={cls(tab === "report" && "active")} onClick={(e) => (e.preventDefault(), set("tab", "report"))}>
           Report
         </a>
       </div>
-      {bq.isLoading ? null : !batch ? (
+      {bq.isLoading ? null : tab === "qr" && canTakeQr ? (
+        <QrStart bid={Number(batch)} />
+      ) : !batch ? (
         <div className="card">
           <EmptyState msg="You don't have any batches yet." ic="users" />
         </div>
       ) : tab === "take" ? (
-        <TakeAttendance bid={Number(batch)} />
+        <TakeAttendance key={qs.get("day") || ""} bid={Number(batch)} initialDay={qs.get("day")} />
+      ) : tab === "records" ? (
+        <QrRecords
+          bid={Number(batch)}
+          openDay={(day) => {
+            const n = new URLSearchParams(qs);
+            n.set("tab", "take");
+            n.set("day", day);
+            setQs(n, { replace: true });
+          }}
+        />
       ) : (
         <AttendanceReport bid={Number(batch)} />
       )}
@@ -124,13 +146,13 @@ function StaffAttendance() {
   );
 }
 
-type Rec = { id: number; name: string; roll_no: string; late_streak?: number; status: string | null; check_in: string | null; check_out: string | null; note: string | null; marked_by_name?: string; marked_at?: string };
+type Rec = { id: number; name: string; roll_no: string; late_streak?: number; status: string | null; method?: string | null; check_in: string | null; check_out: string | null; note: string | null; marked_by_name?: string; marked_at?: string };
 
-function TakeAttendance({ bid }: { bid: number }) {
+function TakeAttendance({ bid, initialDay }: { bid: number; initialDay?: string | null }) {
   const toast = useToast();
   const qc = useQueryClient();
   const [busy, run] = useBusy();
-  const [day, setDay] = useState(localDay());
+  const [day, setDay] = useState(initialDay || localDay());
   const q = useQuery({ queryKey: ["attendance", bid, day], queryFn: () => api<any>(`/api/batches/${bid}/attendance?day=${day}`) });
   const [rows, setRows] = useState<Rec[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -254,6 +276,12 @@ function TakeAttendance({ bid }: { bid: number }) {
                             <div className="small muted" title={r.marked_at ? `Marked by ${r.marked_by_name || "?"}, ${fmtDT(r.marked_at)}` : undefined}>
                               {r.roll_no}
                               {r.marked_at ? ` · marked ${r.marked_at.slice(11, 16)}` : ""}
+                              {r.method === "qr" && (
+                                <>
+                                  {" "}
+                                  <MethodBadge m="qr" />
+                                </>
+                              )}
                             </div>
                           </td>
                           <td>
@@ -429,6 +457,10 @@ function MyAttendance() {
           <h1>My attendance</h1>
           <div className="muted">Your attendance and the times you checked in and out. Apply for leave here; approved leave days don't count against you.</div>
         </div>
+        <Link className="btn primary" to="/scan">
+          <Icon n="check" />
+          Scan QR
+        </Link>
       </div>
       <Loaded q={q}>
         {(r) => (
@@ -447,6 +479,7 @@ function MyAttendance() {
               <Kpi ic="inbox" l="Leave" v={r.summary.leave} />
             </div>
             <MyLeaves />
+            <MyQrSessions />
             <div className="card">
               {r.records.length ? (
                 <div className="tablewrap">
@@ -455,6 +488,7 @@ function MyAttendance() {
                       <tr>
                         <th>Date</th>
                         <th>Status</th>
+                        <th>How</th>
                         <th>Check-in</th>
                         <th>Check-out</th>
                         <th>Note</th>
@@ -466,6 +500,9 @@ function MyAttendance() {
                           <td>{fmtDate(x.day)}</td>
                           <td>
                             <span className={"badge " + STATUS_CLASS[x.status]}>{STATUS_LABEL[x.status]}</span>
+                          </td>
+                          <td>
+                            <MethodBadge m={x.method} />
                           </td>
                           <td>{x.check_in || "–"}</td>
                           <td>{x.check_out || "–"}</td>

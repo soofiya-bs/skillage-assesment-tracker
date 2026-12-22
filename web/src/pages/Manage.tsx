@@ -72,6 +72,8 @@ function ManageStudents() {
   if (search.trim()) p.set("q", search.trim());
   if (batch) p.set("batch_id", batch);
   const q = useQuery({ queryKey: ["admin-users", p.toString()], queryFn: () => api("/api/admin/users?" + p), placeholderData: keepPreviousData });
+  // when each student registered their phone for QR attendance (admin / academic head)
+  const devQ = useQuery({ queryKey: ["att-devices"], queryFn: () => api<Record<string, string>>("/api/attendance/devices") });
   const r: any = q.data;
   return (
     <>
@@ -172,6 +174,14 @@ function ManageStudents() {
                         </button>
                         <button className="sm ghost" title="Reset password" onClick={() => acts.resetPassword(s)}>
                           Password
+                        </button>
+                        <button
+                          className="sm ghost"
+                          disabled={!devQ.data?.[String(s.id)]}
+                          title={devQ.data?.[String(s.id)] ? `Phone registered for QR attendance on ${fmtDate(devQ.data[String(s.id)])}` : "No phone registered for QR attendance yet"}
+                          onClick={() => acts.resetPhone(s)}
+                        >
+                          Reset phone
                         </button>
                         <button className={cls("sm ghost", s.active && "danger")} onClick={() => acts.toggleActive({ ...s, role: "student" })}>
                           {s.active ? "Deactivate" : "Reactivate"}

@@ -104,10 +104,12 @@ def cron_cleanup(ctx: Ctx = Depends(public)):
     secret = os.environ.get("CRON_SECRET")
     if secret and (ctx.headers.get("Authorization") or "") != f"Bearer {secret}":
         raise ApiError(401, "Not allowed.")
+    from .attendance_qr import finalize_due
+    closed = finalize_due(ctx.conn)  # QR sessions nobody opened again after their time was up
     removed = security.cleanup(ctx.conn)
     started = time.monotonic()
     scored = len(scoring.compute_all(ctx.conn))
-    return {"ok": True, "removed": removed, "scored_students": scored,
+    return {"ok": True, "removed": removed, "closed_sessions": closed, "scored_students": scored,
             "scoring_seconds": round(time.monotonic() - started, 1)}
 
 

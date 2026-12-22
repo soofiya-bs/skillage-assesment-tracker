@@ -193,7 +193,7 @@ def decide_leave(lid: int, b: LeaveDecisionIn, ctx: Ctx = Depends(signed_in)):
                 continue  # they came in after all
             if cur:
                 c.execute("""UPDATE attendance SET status = 'leave', check_in = NULL, check_out = NULL, note = ?,
-                             marked_by = ?, marked_at = ? WHERE batch_id = ? AND student_id = ? AND day = ?""",
+                             marked_by = ?, marked_at = ?, method = 'manual' WHERE batch_id = ? AND student_id = ? AND day = ?""",
                           (note, u["id"], stamp, *key))
             else:
                 c.execute("""INSERT INTO attendance(batch_id, student_id, day, status, note, marked_by, marked_at)

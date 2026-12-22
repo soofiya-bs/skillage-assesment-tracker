@@ -213,6 +213,26 @@ class AttendanceIn(Body):
     records: List[AttendanceRecord] = []
 
 
+class QrStartIn(Body):
+    batch_id: Id = None
+    subject: Text = None  # optional: one of the batch's modules
+
+
+class QrScanIn(Body):
+    code: Text = None  # what the QR holds (the code itself, or the link with it)
+    device_id: Text = None  # the random id this phone keeps for the student
+
+
+class QrDeviceIn(Body):
+    device_id: Text = None
+
+
+class QrMarkIn(Body):
+    student_id: Id = None
+    status: Text = None  # present | absent (absent removes a present mark)
+    reason: Text = None  # required
+
+
 class LeaveIn(Body):
     from_day: Text = None  # "YYYY-MM-DD"
     to_day: Text = None  # defaults to from_day (one day)
@@ -318,6 +338,8 @@ class SettingsIn(Body):
     referral_reward_first: Any = None
     referral_reward_next: Any = None
     ai_daily_limit: Any = None
+    att_window_minutes: Any = None
+    att_rotate_seconds: Any = None
     slots_offline: Any = None
     slots_online: Any = None
     day_plan_morning: Any = None

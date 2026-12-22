@@ -70,7 +70,8 @@ def _plain(v):
 # tables whose rows get an auto id (INSERTs into these return it as lastrowid)
 _ID_TABLES = {"departments", "users", "batches", "tasks", "submissions", "events", "audit_log",
               "announcements", "assistant_log", "referrals", "grievances", "grievance_messages",
-              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings", "module_evals", "module_coverage", "enrollment_history"}
+              "suggestions", "suggestion_messages", "department_modules", "batch_groups", "attendance", "leave_requests", "notifications", "module_ratings", "module_evals", "module_coverage", "enrollment_history",
+              "attendance_sessions", "attendance_marks", "attendance_attempts"}
 _INSERT_RX = re.compile(r"^\s*INSERT\s+(?:OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)", re.I)
 
 
@@ -239,6 +240,10 @@ DEFAULT_SETTINGS = {
     "day_plan_morning": "",
     "day_plan_afternoon": "Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class",
     "day_plan_full_day": "",
+    # QR attendance: how long a session accepts scans, and how often its QR code changes (0 = never).
+    # Each session keeps the values it started with.
+    "att_window_minutes": "5",
+    "att_rotate_seconds": "15",
     # Refer & Earn share message; {institute} and {code} are filled in.
     "referral_message": "Hi! I'm with {institute}. Use my referral code {code} when you join a {institute} course "
                         "(AI integrated, job-ready training). Ask me for details!",

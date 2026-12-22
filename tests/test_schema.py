@@ -72,6 +72,33 @@ class SqliteMigrationsTest(unittest.TestCase):
         db.init_db(self.conn)
         self.assertEqual(migrations.migrate(self.conn), [])
 
+    def test_qr_migrations_keep_existing_attendance_and_roll_back(self):
+        """A database at version 5 with manual attendance: migrating keeps every row exactly as it was and
+        labels it 'manual'; rolling back to 5 gives back the version-5 tables with the same rows."""
+        db.init_db(self.conn)
+        migrations.rollback(self.conn, 5)
+        self.assertEqual(migrations.current_version(self.conn), 5)
+        c = self.conn
+        c.execute("INSERT INTO departments(name, code) VALUES ('D', 'D')")
+        c.execute("INSERT INTO batches(name, department_id, mode) VALUES ('B', 1, 'offline')")
+        c.execute("INSERT INTO users(name, email, password_hash, role) VALUES ('S', 's@x.in', 'x', 'student')")
+        c.execute("INSERT INTO users(name, email, password_hash, role) VALUES ('T', 't@x.in', 'x', 'faculty')")
+        for day, st, cin in (("2026-12-01", "present", "09:30"), ("2026-12-02", "late", "10:05"),
+                             ("2026-12-03", "absent", None), ("2026-12-04", "leave", None)):
+            c.execute("INSERT INTO attendance(batch_id, student_id, day, status, check_in, note, marked_by, marked_at) "
+                      "VALUES (1, 1, ?, ?, ?, 'n', 2, '2026-12-05 10:00:00')", (day, st, cin))
+        c.commit()
+        cols = "id, batch_id, student_id, day, status, check_in, check_out, note, marked_by, marked_at"
+        before = [tuple(r) for r in c.execute(f"SELECT {cols} FROM attendance ORDER BY id")]
+        self.assertEqual([v for v, _ in migrations.migrate(c)], [6, 7])
+        self.assertEqual([tuple(r) for r in c.execute(f"SELECT {cols} FROM attendance ORDER BY id")], before)
+        self.assertEqual({r[0] for r in c.execute("SELECT method FROM attendance")}, {"manual"})
+        self.assertEqual({r[0] for r in c.execute("SELECT session_id FROM attendance")}, {None})
+        self.assertEqual(migrations.rollback(c, 5), [7, 6])
+        self.assertEqual([tuple(r) for r in c.execute(f"SELECT {cols} FROM attendance ORDER BY id")], before)
+        self.assertNotIn("method", {r[1] for r in c.execute("PRAGMA table_info(attendance)")})
+        self.assertIsNone(c.execute("SELECT 1 FROM sqlite_master WHERE name = 'attendance_sessions'").fetchone())
+
     def test_versions_are_unique_and_increasing(self):
         versions = [m[0] for m in migrations.MIGRATIONS]
         self.assertEqual(versions, sorted(set(versions)))

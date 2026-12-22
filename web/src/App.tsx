@@ -22,6 +22,7 @@ import { GrievancePage, GrievancesPage } from "./pages/Grievances";
 import { MyBatchesPage } from "./pages/MyBatches";
 import { GroupsPage } from "./pages/Groups";
 import { AttendancePage } from "./pages/Attendance";
+import { QrScreen, QrSessionPage, ScanPage } from "./pages/QrAttendance";
 import { DepartmentsPage } from "./pages/Departments";
 import { SuggestionPage, SuggestionsPage } from "./pages/Suggestions";
 import { ModulesIndex, ModulesPage, MyModulesPage } from "./pages/Modules";
@@ -37,8 +38,8 @@ import { NotificationsPage, useUnreadNotifications } from "./pages/Notifications
 const seesModules = (a: ReturnType<typeof useSession>) => a.isHead || a.isOps || (a.user.role === "dept_head" && !!a.user.department_id);
 // leave requests go to the batch mentor; department heads and the academic head can decide too, operations can read them (not the admin)
 const seesLeaves = (a: ReturnType<typeof useSession>) => a.user.role === "academic_head" || a.isOps || a.user.role === "mentor" || a.user.role === "dept_head";
-// the admin doesn't take attendance: they see each student's attendance in the student report
-const seesAttendance = (a: ReturnType<typeof useSession>) => (a.isStaff && a.user.role !== "admin") || a.isOps || a.user.role === "student";
+// every teaching role takes attendance (by hand or with a QR code); operations can read it; students see their own
+const seesAttendance = (a: ReturnType<typeof useSession>) => a.isStaff || a.isOps || a.user.role === "student";
 // all suggestions: the admin and operations; mentors and department heads: the ones sent to them
 const hasSuggestions = (a: ReturnType<typeof useSession>) => a.isOps || a.user.role === "admin" || a.user.role === "mentor" || a.user.role === "dept_head";
 
@@ -49,6 +50,7 @@ const NAV: NavItem[] = [
   ["departments", "Departments", "layers", (a) => a.isOps],
   ["my-batches", "My batches", "layers", (a) => a.user.role === "mentor"],
   ["tasks", "Tasks & Evaluation", "tasks", (a) => !a.isSales],
+  ["scan", "Scan QR", "eye", (a) => a.user.role === "student"],
   ["attendance", "Attendance", "check", seesAttendance],
   ["leaves", "Leave requests", "calendar", seesLeaves],
   ["leaderboard", "Best Students", "trophy", (a) => !a.isSales],
@@ -188,6 +190,9 @@ function Shell() {
           <Route path="/batch/:id" element={<BatchOverviewPage />} />
           <Route path="/batch/:id/groups" element={<GroupsPage />} />
           <Route path="/attendance" element={seesAttendance(s) ? <AttendancePage /> : <Navigate to={home} replace />} />
+          <Route path="/attendance/session/:id" element={s.isStaff || s.isOps ? <QrSessionPage /> : <Navigate to={home} replace />} />
+          <Route path="/attendance/session/:id/screen" element={s.isStaff ? <QrScreen /> : <Navigate to={home} replace />} />
+          <Route path="/scan/:code?" element={<ScanPage />} />
           <Route path="/ratings/:id?" element={s.isStaff || s.isOps ? <ModuleRatingsPage /> : <Navigate to={home} replace />} />
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/leaves" element={seesLeaves(s) ? <LeavesPage /> : <Navigate to={home} replace />} />

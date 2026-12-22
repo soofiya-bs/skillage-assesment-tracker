@@ -19,8 +19,11 @@ def put_settings(b: SettingsIn, ctx: Ctx = Depends(require_roles("admin", "acade
     allowed_keys = {"w_activity_hour", "w_modules", "w_attendance", "w_assignment", "w_class_activity", "w_timeliness", "w_absolute", "w_percentile",
                     "min_closed_tasks", "min_completion", "at_risk_below", "institute_name",
                     "referral_reward_first", "referral_reward_next", "ai_daily_limit",
-                    "slots_offline", "slots_online", "day_plan_morning", "day_plan_afternoon", "day_plan_full_day", "referral_message"}
+                    "slots_offline", "slots_online", "day_plan_morning", "day_plan_afternoon", "day_plan_full_day", "referral_message",
+                    "att_window_minutes", "att_rotate_seconds"}
     from ..scheduler import parse_day_plan
+    from .attendance_qr import check_qr_settings
+    check_qr_settings(b.model_dump(exclude_unset=True))
     for k, v in b.model_dump(exclude_unset=True).items():
         if k.startswith("day_plan_") and str(v or "").strip() and not parse_day_plan(v):
             raise ApiError(400, "Write the day plan like: Mon-Thu 13:30-16:00 class, 16:00-16:30 activity; Fri 14:00-16:30 class")

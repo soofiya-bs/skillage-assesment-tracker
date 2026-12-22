@@ -700,3 +700,46 @@ input.bad, .time-in input.bad { border-color: var(--danger); box-shadow: 0 0 0 3
 /* who an activity belongs to: module, who gave it, who evaluated it */
 .task-who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 8px; font-size: 13px; }
 .task-who b { color: var(--navy); font-weight: 600; }
+
+/* QR attendance: the projector screen (covers the whole window; Full screen hides the browser too) */
+.qr-screen { position: fixed; inset: 0; z-index: 40; background: var(--bg); display: flex; align-items: center; justify-content: center; gap: 4vw; padding: 3vh 4vw; overflow: auto; }
+.qr-left { flex: none; }
+.qr-canvas { display: block; border-radius: 18px; box-shadow: var(--shadow-lg); background: #fff; }
+.qr-closed { display: grid; place-content: center; justify-items: center; gap: 10px; background: var(--panel); border-radius: 18px; box-shadow: var(--shadow-lg); text-align: center; padding: 24px; }
+.qr-closed svg { width: 64px; height: 64px; color: var(--teal-2); }
+.qr-closed-t { font-family: var(--display); font-size: clamp(24px, 3.4vw, 44px); font-weight: 700; color: var(--navy); }
+.qr-closed-n { font-size: clamp(18px, 2.2vw, 30px); color: var(--ink-2); }
+.qr-right { flex: 1; min-width: 260px; max-width: 520px; display: flex; flex-direction: column; gap: 10px; }
+.qr-title { font-size: clamp(24px, 3vw, 40px); margin: 0; }
+.qr-count-l { color: var(--muted); font-weight: 600; }
+.qr-countdown { font-family: var(--display); font-size: clamp(56px, 9vw, 128px); font-weight: 700; line-height: 1; color: var(--navy); font-variant-numeric: tabular-nums; }
+.qr-countdown.qr-hurry { color: var(--danger); }
+.qr-countdown.qr-done { color: var(--muted); font-size: clamp(40px, 6vw, 80px); }
+.qr-rot { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; }
+.qr-rot i { display: block; height: 100%; background: var(--teal); transition: width .25s linear; }
+.qr-present { font-size: clamp(20px, 2.4vw, 32px); color: var(--ink-2); }
+.qr-present b { font-family: var(--display); color: var(--teal-2); font-size: 1.4em; }
+.qr-recent { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 32vh; overflow: hidden; }
+.qr-recent li { display: flex; align-items: center; gap: 8px; font-size: clamp(17px, 1.8vw, 24px); font-weight: 500; animation: fade .3s; }
+.qr-recent li svg { color: var(--teal-2); width: 18px; height: 18px; flex: none; }
+.qr-recent li .muted { margin-left: auto; }
+.qr-btns { gap: 8px; margin-top: 8px; }
+@media (max-width: 760px) { .qr-screen { flex-direction: column; } }
+
+/* QR attendance: the student's scanner and result */
+.scan-page { max-width: 520px; margin: 0 auto; }
+.scan-box { position: relative; border-radius: 18px; overflow: hidden; background: #000; aspect-ratio: 3 / 4; box-shadow: var(--shadow); }
+.scan-box video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-frame { position: absolute; inset: 18%; border: 3px solid rgba(255, 255, 255, .9); border-radius: 18px; box-shadow: 0 0 0 999px rgba(0, 0, 0, .35); }
+.scan-result { text-align: center; padding: 28px 20px; }
+.scan-result h2 { margin: 8px 0 4px; font-size: 24px; }
+.scan-ic { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; margin: 0 auto; }
+.scan-ic svg { width: 38px; height: 38px; }
+.scan-ok .scan-ic { background: var(--ok-soft); color: var(--ok); }
+.scan-bad .scan-ic { background: var(--danger-soft); color: var(--danger); }
+.scan-class { font-weight: 600; color: var(--navy); margin-bottom: 4px; }
+
+/* attendance register (students x classes) */
+.reg-table th.reg-col { text-align: center; min-width: 44px; font-size: 12px; }
+.reg-cell { text-align: center; font-weight: 600; font-size: 13px; }
+.reg-P { color: var(--ok); } .reg-L { color: var(--warn); } .reg-A { color: var(--danger); } .reg-LV { color: var(--blue); }

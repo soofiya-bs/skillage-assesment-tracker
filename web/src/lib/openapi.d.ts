@@ -185,6 +185,195 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/attendance/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Device
+         * @description The first time a student opens Scan QR, their phone (a random id it keeps) is registered to them.
+         *     After that, scans from any other phone are refused until an admin resets it.
+         */
+        post: operations["register_device_api_attendance_device_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Devices
+         * @description When each student registered their phone (for Manage → Students).
+         */
+        get: operations["devices_api_attendance_devices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/qr/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Qr Options
+         * @description What the Take attendance (QR) form needs: every active batch (a substitute can take any), with the
+         *     person's own batches marked, each batch's modules, the current settings and the sessions still running.
+         */
+        get: operations["qr_options_api_attendance_qr_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scan */
+        post: operations["scan_api_attendance_scan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Session */
+        post: operations["start_session_api_attendance_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/sessions/{sid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Session Detail */
+        get: operations["session_detail_api_attendance_sessions__sid__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/sessions/{sid}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Close Session */
+        post: operations["close_session_api_attendance_sessions__sid__close_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/sessions/{sid}/csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Session Csv */
+        get: operations["session_csv_api_attendance_sessions__sid__csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/sessions/{sid}/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Screen
+         * @description The projector screen, polled every couple of seconds: the code for the current window (only while open),
+         *     the time left by the server's clock, the count and the latest names.
+         */
+        get: operations["live_screen_api_attendance_sessions__sid__live_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/sessions/{sid}/marks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Manual Mark
+         * @description Mark a student present by hand, or remove their present mark (status absent). A reason is required;
+         *     the mark is flagged as manual, with who did it, in every view and export.
+         */
+        post: operations["manual_mark_api_attendance_sessions__sid__marks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/batches": {
         parameters: {
             query?: never;
@@ -238,6 +427,49 @@ export interface paths {
          * @description Save a day's attendance. A record with a blank status clears that student's mark for the day.
          */
         post: operations["save_sheet_api_batches__bid__attendance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/batches/{bid}/attendance/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Batch Records
+         * @description Every QR session and every day taken by hand (the day sheet, with older records) between ?from and ?to,
+         *     newest first, each labelled with its method.
+         */
+        get: operations["batch_records_api_batches__bid__attendance_records_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/batches/{bid}/attendance/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Register
+         * @description Students x classes between ?from and ?to: a column for each QR session and each day taken by hand
+         *     (older records included), P / L / A / LV, and each student's attendance % (the same figure the reports and
+         *     scores use). ?format=csv downloads it.
+         */
+        get: operations["register_api_batches__bid__attendance_register_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -949,6 +1181,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/attendance/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * My Sessions
+         * @description A student's QR classes: their result in each (their daily attendance, older records included, is
+         *     GET /api/me/attendance).
+         */
+        get: operations["my_sessions_api_me_attendance_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/groups": {
         parameters: {
             query?: never;
@@ -1361,6 +1614,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/students/{uid}/reset-device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Device
+         * @description Forget a student's phone, so the next phone they open Scan QR on becomes theirs.
+         */
+        post: operations["reset_device_api_students__uid__reset_device_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/suggestions": {
         parameters: {
             query?: never;
@@ -1516,6 +1789,26 @@ export interface paths {
          *     for the whole roster at once (blank = absent = 0 once evaluated).
          */
         post: operations["evaluate_task_api_tasks__task_id__evaluate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{task_id}/mark-submitted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Submitted
+         * @description Mark a student's assignment as submitted (submitted=False undoes it, while it is ungraded).
+         */
+        post: operations["mark_submitted_api_tasks__task_id__mark_submitted_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1920,6 +2213,15 @@ export interface components {
             /** Want Token */
             want_token?: unknown;
         };
+        /** MarkSubmittedIn */
+        MarkSubmittedIn: {
+            /** Student Id */
+            student_id?: number | null;
+            /** Student Ids */
+            student_ids?: unknown;
+            /** Submitted */
+            submitted?: unknown;
+        };
         /** ModuleActivityIn */
         ModuleActivityIn: {
             /** Month */
@@ -2051,6 +2353,34 @@ export interface components {
             /** New */
             new?: string | null;
         };
+        /** QrDeviceIn */
+        QrDeviceIn: {
+            /** Device Id */
+            device_id?: string | null;
+        };
+        /** QrMarkIn */
+        QrMarkIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Student Id */
+            student_id?: number | null;
+        };
+        /** QrScanIn */
+        QrScanIn: {
+            /** Code */
+            code?: string | null;
+            /** Device Id */
+            device_id?: string | null;
+        };
+        /** QrStartIn */
+        QrStartIn: {
+            /** Batch Id */
+            batch_id?: number | null;
+            /** Subject */
+            subject?: string | null;
+        };
         /** ReferralIn */
         ReferralIn: {
             /** Course */
@@ -2084,6 +2414,10 @@ export interface components {
             ai_daily_limit?: unknown;
             /** At Risk Below */
             at_risk_below?: unknown;
+            /** Att Rotate Seconds */
+            att_rotate_seconds?: unknown;
+            /** Att Window Minutes */
+            att_window_minutes?: unknown;
             /** Day Plan Afternoon */
             day_plan_afternoon?: unknown;
             /** Day Plan Full Day */
@@ -2183,10 +2517,14 @@ export interface components {
         TaskUpdateIn: {
             /** Category */
             category?: string | null;
+            /** Created By */
+            created_by?: number | null;
             /** Criteria */
             criteria?: unknown;
             /** Description */
             description?: string | null;
+            /** Evaluated By */
+            evaluated_by?: number | null;
             /** Group Wise */
             group_wise?: unknown;
             /** Title */
@@ -2526,6 +2864,304 @@ export interface operations {
             };
         };
     };
+    register_device_api_attendance_device_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QrDeviceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    devices_api_attendance_devices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    qr_options_api_attendance_qr_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    scan_api_attendance_scan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QrScanIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_session_api_attendance_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QrStartIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_detail_api_attendance_sessions__sid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    close_session_api_attendance_sessions__sid__close_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_csv_api_attendance_sessions__sid__csv_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    live_screen_api_attendance_sessions__sid__live_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    manual_mark_api_attendance_sessions__sid__marks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QrMarkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_batch_api_batches_post: {
         parameters: {
             query?: never;
@@ -2670,6 +3306,68 @@ export interface operations {
                 "application/json": components["schemas"]["AttendanceIn"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_records_api_batches__bid__attendance_records_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_api_batches__bid__attendance_register_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -4121,6 +4819,26 @@ export interface operations {
             };
         };
     };
+    my_sessions_api_me_attendance_sessions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     my_groups_api_me_groups_get: {
         parameters: {
             query?: never;
@@ -4733,6 +5451,37 @@ export interface operations {
             };
         };
     };
+    reset_device_api_students__uid__reset_device_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_suggestions_api_suggestions_get: {
         parameters: {
             query?: never;
@@ -5089,6 +5838,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EvaluateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_submitted_api_tasks__task_id__mark_submitted_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkSubmittedIn"];
             };
         };
         responses: {

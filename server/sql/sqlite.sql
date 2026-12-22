@@ -266,9 +266,44 @@ CREATE TABLE IF NOT EXISTS attendance (
     status TEXT NOT NULL CHECK (status IN ('present','late','absent','leave')),
     check_in TEXT, check_out TEXT, note TEXT,
     marked_by INTEGER REFERENCES users(id), marked_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    method TEXT NOT NULL DEFAULT 'manual',  -- 'manual' (day sheet, leave) or 'qr' (worked out from QR sessions)
+    session_id INTEGER,                     -- the QR session that made it present (no FK: see migration 7)
     UNIQUE (batch_id, student_id, day));
 CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(batch_id, day);
 CREATE INDEX IF NOT EXISTS ix_attendance_student ON attendance(student_id, day);
+
+-- attendance_sessions: one QR attendance session (a class), open for window_minutes from started_at (server time).
+-- window_minutes / rotate_seconds are copied from Settings when it starts, so changing Settings never affects it.
+CREATE TABLE IF NOT EXISTS attendance_sessions (
+    id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    subject TEXT, day TEXT NOT NULL,
+    started_by INTEGER REFERENCES users(id), started_at TEXT NOT NULL, ends_at TEXT NOT NULL,
+    closed_at TEXT, closed_by INTEGER REFERENCES users(id),
+    window_minutes INTEGER NOT NULL, rotate_seconds INTEGER NOT NULL,
+    finalized INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ix_att_sessions_batch ON attendance_sessions(batch_id, day);
+CREATE INDEX IF NOT EXISTS ix_att_sessions_open ON attendance_sessions(finalized, ends_at);
+-- attendance_marks: each student's result in a session (a scan, a manual mark with its reason, or absent at closing)
+CREATE TABLE IF NOT EXISTS attendance_marks (
+    id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES attendance_sessions(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL CHECK (status IN ('present','absent')),
+    method TEXT NOT NULL CHECK (method IN ('qr','manual')),
+    marked_at TEXT NOT NULL, seconds_after_start INTEGER,
+    device_id TEXT, ip TEXT, marked_by INTEGER REFERENCES users(id), reason TEXT,
+    UNIQUE (session_id, student_id), UNIQUE (session_id, device_id));
+-- attendance_attempts: every rejected scan (late, expired, invalid, device, batch, removed)
+CREATE TABLE IF NOT EXISTS attendance_attempts (
+    id INTEGER PRIMARY KEY, at TEXT NOT NULL,
+    session_id INTEGER REFERENCES attendance_sessions(id) ON DELETE CASCADE,
+    student_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL, detail TEXT, ip TEXT, device_id TEXT);
+CREATE INDEX IF NOT EXISTS ix_att_attempts_session ON attendance_attempts(session_id);
+CREATE INDEX IF NOT EXISTS ix_att_attempts_student ON attendance_attempts(student_id, at);
+-- student_devices: the one phone each student marks attendance from (an admin can reset it)
+CREATE TABLE IF NOT EXISTS student_devices (
+    student_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL UNIQUE, bound_at TEXT NOT NULL, user_agent TEXT);
 
 -- leave_requests: a student asks for leave; the batch mentor (or a head) approves or rejects it
 CREATE TABLE IF NOT EXISTS leave_requests (

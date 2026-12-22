@@ -102,6 +102,31 @@ python -m server.pgcopy --live --reset --new-passwords
 
 The first command makes the local database empty with one admin (a backup of the old one is kept in `data/`). The last one **replaces all live data** with it and writes the admin's new password to `data/deploy-logins.csv`. It first saves a backup of the live data in `data/backups/` and asks you to confirm with the database host name.
 
+## Required for QR attendance
+
+Add `ATTENDANCE_QR_SECRET` (Vercel → Project → Settings → Environment Variables, Production) before deploying QR
+attendance: a random value of at least 32 characters that signs the QR codes. Make one with
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Keep it private and don't change it while a class is scanning (codes on screen stop working). Without it, QR
+attendance answers "not set up" on the live site; everything else keeps working. Locally a secret is made for you in
+`data/qr-secret.txt`.
+
+## Undoing a database step
+
+Steps 6 and 7 (QR attendance) can be undone. Deploy the earlier code first, take a backup, then:
+
+```bash
+python -m server.migrations --live --rollback-to 5
+```
+
+This removes the QR tables (sessions, scans, rejected scans, registered phones) and the `method` and `session_id`
+columns of `attendance`. Attendance taken by hand is kept as it is; the daily rows that QR sessions wrote stay as
+ordinary attendance rows. Everything else stored by those steps is lost, so only do it to go back to the earlier release.
+
 ## Optional settings (Vercel → Project → Settings → Environment Variables)
 
 - `ANTHROPIC_API_KEY` turns on the Claude engine for free-form voice questions.

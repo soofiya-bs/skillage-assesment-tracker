@@ -1193,6 +1193,16 @@ export function useAccountActions() {
         const r = await post(`/api/users/${u.id}/password`, {});
         setTimeout(() => creds("New password", r.email, r.password), 50);
       }),
+    resetPhone: (u: any) =>
+      confirm(
+        `Reset ${u.name}'s phone?`,
+        "Their registered phone is forgotten. The next phone they open Scan QR on becomes theirs. Their attendance is not changed.",
+        "Reset phone",
+        async () => {
+          await post(`/api/students/${u.id}/reset-device`, {});
+          await after(`${u.name} can now register a new phone.`);
+        },
+      ),
     toggleActive: async (u: any) => {
       if (u.active) {
         confirm(

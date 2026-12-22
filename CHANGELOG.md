@@ -4,6 +4,23 @@ Every release of the Skillage AI Assessment Tracker, newest first. Times are whe
 (India Standard Time). Each release keeps the database compatible with the one before it, so any release
 can be rolled back without losing data.
 
+## 2026-12-22
+
+### 10:23 · QR attendance
+- Teachers start a **QR attendance** session for a batch (and, optionally, a module) and show the code on the
+  projector. The code changes every 15 seconds and the session closes 5 minutes after it starts (both in
+  **Settings**). Every teacher can take it, for any batch, so substitutes can too.
+- Students scan it with **Scan QR**. Their account is tied to one phone and a phone to one student; the admin or
+  academic head can **Reset phone**. Late, expired, forged, wrong-phone and wrong-batch scans are refused and kept
+  with their reason and IP address. Students who didn't scan are marked absent when the time is up.
+- Teachers can mark a student present or remove a mark with a reason; these show as **Manual** everywhere.
+- **Records** lists QR sessions and hand-marked days; a **register** (students × classes, with %) and each session
+  download as CSV. Every attendance row now says how it was taken: existing ones are **Manual**.
+- The admin now has **Attendance** in the menu.
+- Database steps 6 and 7 add four new tables and two columns to `attendance` (existing rows become `manual`);
+  both can be undone with `python -m server.migrations --live --rollback-to 5`. Needs `ATTENDANCE_QR_SECRET`
+  on Vercel (see DEPLOY.md).
+
 ## 2026-12-19
 
 ### 12:29 · Team ranking

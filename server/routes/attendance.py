@@ -89,6 +89,11 @@ def _streaks(c, bid):
     return {sid: late_streak(recs)[0] for sid, recs in by.items()}
 
 
+def finalize_due(c):
+    from .attendance_qr import finalize_due as run
+    return run(c)
+
+
 @router.get("/api/attendance/batches")
 def attendance_batches(ctx: Ctx = Depends(signed_in)):
     """The batches this person may take attendance in, with their own batches marked (shown by default)."""
@@ -107,6 +112,7 @@ def attendance_batches(ctx: Ctx = Depends(signed_in)):
 def day_sheet(bid: int, ctx: Ctx = Depends(signed_in)):
     """The batch's attendance for one day (?day=YYYY-MM-DD, default today)."""
     c = ctx.conn
+    finalize_due(c)  # QR sessions whose time is up write their absences first
     b = _batch(ctx, bid)
     day = _day(ctx.q("day"))
     recs = {r["student_id"]: r for r in rows(c, """SELECT a.*, u.name marked_by_name FROM attendance a
@@ -116,7 +122,8 @@ def day_sheet(bid: int, ctx: Ctx = Depends(signed_in)):
     students = []
     for s in _roster(c, bid):
         r = recs.get(s["id"]) or {}
-        students.append(dict(s, late_streak=streak.get(s["id"], 0), status=r.get("status"), check_in=r.get("check_in"), check_out=r.get("check_out"),
+        students.append(dict(s, late_streak=streak.get(s["id"], 0), status=r.get("status"), method=r.get("method"),
+                             check_in=r.get("check_in"), check_out=r.get("check_out"),
                              note=r.get("note"), marked_by_name=r.get("marked_by_name"), marked_at=r.get("marked_at")))
     marked = [s for s in students if s["status"]]
     weekday = date.fromisoformat(day).weekday()  # Monday = 0, like batches.class_days
@@ -156,10 +163,11 @@ def save_sheet(bid: int, b: AttendanceIn, ctx: Ctx = Depends(signed_in)):
             cin = cout = None  # absent / on leave: no times
         if cin and cout and cout < cin:
             raise ApiError(400, "Check-out can't be before check-in.")
-        c.execute("""INSERT INTO attendance(batch_id, student_id, day, status, check_in, check_out, note, marked_by, marked_at)
-                     VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(batch_id, student_id, day) DO UPDATE SET
+        # saved here by hand: method 'manual', so a QR session never changes it afterwards
+        c.execute("""INSERT INTO attendance(batch_id, student_id, day, status, check_in, check_out, note, marked_by, marked_at, method)
+                     VALUES (?,?,?,?,?,?,?,?,?,'manual') ON CONFLICT(batch_id, student_id, day) DO UPDATE SET
                      status=excluded.status, check_in=excluded.check_in, check_out=excluded.check_out, note=excluded.note,
-                     marked_by=excluded.marked_by, marked_at=excluded.marked_at""",
+                     marked_by=excluded.marked_by, marked_at=excluded.marked_at, method='manual'""",
                   (bid, r.student_id, day, status, cin, cout, (r.note or "").strip()[:200] or None, ctx.user["id"], stamp))
         saved += 1
     c.commit()
@@ -178,6 +186,7 @@ def _range(ctx):
 def batch_report(bid: int, ctx: Ctx = Depends(signed_in)):
     """Per-student totals and per-day counts between ?from and ?to (default: the last 30 days)."""
     c = ctx.conn
+    finalize_due(c)  # QR sessions whose time is up write their absences first
     _batch(ctx, bid)
     frm, to = _range(ctx)
     recs = rows(c, "SELECT student_id, day, status, check_in FROM attendance WHERE batch_id = ? AND day BETWEEN ? AND ?",
@@ -202,7 +211,8 @@ def my_attendance(ctx: Ctx = Depends(signed_in)):
     """A student's own attendance: totals and the days marked (newest first)."""
     if ctx.user["role"] != "student":
         return {"records": [], "summary": _summary([]), "info": None}
-    recs = rows(ctx.conn, """SELECT a.day, a.status, a.check_in, a.check_out, a.note, b.name batch_name FROM attendance a
+    finalize_due(ctx.conn)
+    recs = rows(ctx.conn, """SELECT a.day, a.status, a.check_in, a.check_out, a.note, a.method, b.name batch_name FROM attendance a
                              JOIN batches b ON b.id = a.batch_id WHERE a.student_id = ? ORDER BY a.day DESC LIMIT 400""",
                 (ctx.user["id"],))
     return {"records": recs, "summary": _summary(recs), "info": attendance_info(ctx.conn, ctx.user["id"])}

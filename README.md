@@ -4,7 +4,7 @@ A web app where faculty give tasks, students submit them, faculty evaluate, and 
 
 - finds the best student in each batch, each department and across Skillage (with separate online and offline champions)
 - schedules the timetable, meetings and announcements
-- takes daily attendance with check-in and check-out times, and handles students' leave requests
+- takes daily attendance with check-in and check-out times, by hand or by students scanning a rotating QR code, and handles students' leave requests
 - sends in-app notifications (for example when a leave request is decided)
 - records the modules each batch covered every month from its timetable, each with a monthly evaluation of every student by its faculty
 - lets an academic head ask about any student by voice
@@ -80,6 +80,8 @@ Optional: `set ANTHROPIC_MODEL=claude-sonnet-5-5` (this is the default).
 | Post announcements | | own batches | own batches | | admin: whole Skillage (academic head: read only) |
 | 5 live reports + CSV / PDF | | own scope | own scope | own dept | all |
 | Voice assistant | | | own batches | own dept | all |
+| Take attendance (by hand or QR, any batch as a substitute for QR) | scan QR | ✓ | ✓ | ✓ | ✓ |
+| Reset a student's registered phone | | | | | ✓ |
 | Scoring settings, voice audit log | | | | | ✓ |
 
 Every list, report and voice answer is filtered on the server to the batches the user is allowed to see.
@@ -206,7 +208,11 @@ Reports read straight from SQL views and a scoring cache that refreshes on every
 
 ## 7. Attendance, leave and notifications
 
-- **Taking attendance.** Faculty, mentors and department heads (and the academic head) open **Attendance**, pick a batch and a day, and mark each student **Present**, **Late**, **Absent** or **Leave**, with check-in and check-out times and a note. Each person sees only the batches they work with: the ones they teach or mentor (a department head: the department's; the academic head: all). Their own batches are listed first; **All batches** adds the other batches they teach in. Future days can't be marked. Every record keeps who marked it and when (India time). The Department of Operations can read every batch; the admin sees attendance in each student's report.
+- **Taking attendance.** Faculty, mentors and department heads (and the academic head and admin) open **Attendance**, pick a batch and a day, and mark each student **Present**, **Late**, **Absent** or **Leave**, with check-in and check-out times and a note. Each person sees only the batches they work with: the ones they teach or mentor (a department head: the department's; the academic head: all). Their own batches are listed first; **All batches** adds the other batches they teach in. Future days can't be marked. Every record keeps who marked it and when (India time). The Department of Operations can read every batch.
+- **QR attendance.** Any teacher (faculty, mentor, department head, academic head or admin) opens **Attendance → QR attendance**, picks the batch and, optionally, the module, and presses **Start**. Any active batch can be picked, so a substitute can take the class. The projector screen shows a QR code that changes every **15 seconds** and a countdown; the session is open for **5 minutes** from the start, timed by the server's clock (both can be changed in **Settings → QR attendance**; a running session keeps the values it started with). Students open **Scan QR** on their phone and point it at the screen (or open the link it holds). Each scan is checked on the server: the code's signature (HMAC-SHA256 with `ATTENDANCE_QR_SECRET`), that it is current, that the session is still open, that the student is enrolled in that batch, and the phone. A student's account is tied to the first phone they scan with, and a phone can belong to one student only, so one student can't mark for a friend; the admin or academic head frees a phone with **Reset phone** in **Manage → Students**. A second scan says **Already marked**. Every refused scan (too late, expired or forged code, wrong phone, wrong batch) is kept with the time, reason and IP address and shown on the session's page. When the time is up, everyone who didn't scan is marked absent.
+- **Fixing a QR session by hand.** On a session's page the teacher can mark a student present or remove a mark, always with a reason. These are shown as **Manual** everywhere (on screen, in the CSV and in the register), with who did it and why.
+- **How QR fits the daily attendance.** A student who scanned in any QR session of a day is **Present** that day (check-in: their first scan); one who missed every closed session is **Absent**. A day already marked by hand is never changed by QR. Attendance taken by hand before QR existed stays exactly as it was and shows as **Manual**. **Records** lists a batch's QR sessions and hand-marked days; **Show register** gives a grid of students × classes with a percentage, and both download as CSV.
+- **Phones need HTTPS** for the camera. The live site (Vercel) is HTTPS; `python run.py` opened from a phone over the local network is not, so scan there with the link instead.
 - **Reports and warnings.** The batch report covers any date range, with a percentage per student. Leave days don't count against a student. Attendance below **90%** is shown in red, and **two late days in a row** put a warning on the student's profile.
 - **Leave requests.** Students apply from **My attendance**: the dates, a reason and, if they have one, a supporting document (a PDF or a photo up to 3 MB, e.g. a medical certificate). The request goes to the batch mentor, who sees it under **Leave requests** (with a count in the menu) and on the dashboard, and approves or rejects it with an optional reply. A department head or the academic head can decide too, for example when a batch has no mentor. Approving marks the batch's class days in that range as Leave (days already marked present or late are kept). A student can cancel a request while it's pending.
 - **Notifications.** **Notifications** in the menu lists updates for the signed-in person, with an unread count; students also see new ones on their dashboard. A student is notified when their leave is approved or rejected. Notifications are in-app only (no email or SMS).
@@ -254,7 +260,7 @@ server/
   deps.py           per-request DB thread, auth/CSRF/role dependencies, audit-log hook
   schemas.py        Pydantic request bodies
   routes/           one router per area: account, insights (dashboard/reports), tasks, groups,
-                    attendance, leaves, notifications, schedule (events/announcements), referrals,
+                    attendance, attendance_qr (QR sessions, scans, register), leaves, notifications, schedule (events/announcements), referrals,
                     grievances, suggestions, modules, module_ratings, overview (department/batch
                     reports), admin (settings, overviews), people (users), structure
                     (departments, batches, faculty)
@@ -341,6 +347,8 @@ GitHub runs all of these, plus the frontend build and the request-type check, on
 ### Main API endpoints
 
 `POST /api/login` · `GET /api/dashboard` · `GET|POST /api/tasks` · `POST /api/tasks/{id}/submit` · `POST /api/tasks/{id}/evaluate` · `GET /api/leaderboard?scope=skillage|department|batch&id=&mode=` · `GET /api/batches/{id}/groups` (with the team `ranking`) · `GET /api/best` · `GET /api/reports/{mentors|faculty|students|batches|departments}[.csv]` · `GET /api/students/{id}` · `GET|POST /api/events` · `POST /api/timetable/generate` · `GET|POST /api/batches/{id}/module-ratings?month=YYYY-MM` · `GET /api/module-ratings/todo` · `GET /api/module-evaluations?batch_id=&month=&status=&mine=1` · `GET /api/module-catalog?batch_id=&month=&mine=1` · `GET|POST /api/announcements` · `POST /api/assistant/ask`
+
+QR attendance: `POST /api/attendance/sessions` · `GET /api/attendance/sessions/{id}[/live|/csv]` · `POST /api/attendance/sessions/{id}/close` · `POST /api/attendance/sessions/{id}/marks` · `POST /api/attendance/device` · `POST /api/attendance/scan` · `GET /api/me/attendance/sessions` · `GET /api/batches/{id}/attendance/records` · `GET /api/batches/{id}/attendance/register[?format=csv]` · `GET /api/attendance/devices` · `POST /api/students/{id}/reset-device`
 
 Admin: `GET /api/admin/overview` · `GET /api/admin/users?kind=students|staff` · `GET /api/admin/batches` · `POST /api/users` · `PUT /api/users/{id}` · `POST /api/users/{id}/password` · `POST /api/users/import` · `POST|PUT|DELETE /api/batches[/{id}]` · `POST|DELETE /api/batches/{id}/faculty` · `POST|PUT|DELETE /api/departments[/{id}]`
 

@@ -143,6 +143,23 @@ export function SettingsPage() {
                 </div>
               </div>
             </div>
+            <h3>QR attendance</h3>
+            <div className="form-grid">
+              <div className="field">
+                <label>Attendance window (minutes)</label>
+                <input name="att_window_minutes" type="number" min="1" max="60" defaultValue={s.att_window_minutes ?? 5} />
+                <div className="small muted" style={{ marginTop: 4 }}>
+                  Scans are accepted for this long after Start; then the session closes.
+                </div>
+              </div>
+              <div className="field">
+                <label>QR code changes every (seconds)</label>
+                <input name="att_rotate_seconds" type="number" min="0" max="300" defaultValue={s.att_rotate_seconds ?? 15} />
+                <div className="small muted" style={{ marginTop: 4 }}>
+                  0 = never. A photo of the code stops working after about two changes. A class already running keeps its own settings.
+                </div>
+              </div>
+            </div>
             <h3>Timetable &amp; Refer &amp; Earn</h3>
             <div className="form-grid">
               <div className="field">
